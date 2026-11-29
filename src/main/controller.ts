@@ -1,0 +1,207 @@
+import type {
+  BrowserKind,
+  CaptureOptions,
+  RecordFinishRequest,
+  RecordFinishResult,
+  RecordStartRequest,
+  ReplayResult,
+  Report,
+  Step
+} from '../shared/types'
+import type { BrowserHandle } from './browsers'
+import type { CdpSession } from './cdp'
+import { snapshotDatabase } from './db'
+import { NetworkCapture } from './network'
+import { Recorder } from './recorder'
+import { replay, StepError } from './replayer'
+import { Store } from './store'
+
+export type Launcher = (kind: BrowserKind) => Promise<BrowserHandle>
+export type Emit = (channel: string, payload?: unknown) => void
+
+interface ActiveRecording {
+  req: RecordStartRequest & { startUrl: string }
+  handle: BrowserHandle
+  recorder: Recorder
+  network?: NetworkCapture
+  closed: boolean
+}
+
+export function normalizeUrl(input: string): string {
+  const v = input.trim()
+  if (!v) throw new Error('Enter a start URL.')
+  const url = new URL(/^[a-z][a-z\d+.-]*:/i.test(v) ? v : `https://${v}`)
+  return url.toString()
+}
+
+/** Owns the recording and replay lifecycle. Independent of Electron so it can be tested. */
+export class Controller {
+  private active?: ActiveRecording
+  private replaying = false
+
+  constructor(
+    private store: Store,
+    private launch: Launcher,
+    private emit: Emit
+  ) {}
+
+  get isRecording(): boolean {
+    return !!this.active
+  }
+
+  async startRecording(input: RecordStartRequest): Promise<void> {
+    if (this.active) throw new Error('A recording is already in progress.')
+    if (!input.name.trim()) throw new Error('Give the test a name.')
+    const req = { ...input, name: input.name.trim(), startUrl: normalizeUrl(input.startUrl) }
+    const handle = await this.launch(req.browser)
+    const recorder = new Recorder(handle.session)
+    const active: ActiveRecording = { req, handle, recorder, closed: false }
+    this.active = active
+    handle.onClosed(() => {
+      active.closed = true
+      if (this.active === active) this.emit('record:closed')
+    })
+    recorder.onStep((step) => this.emit('record:step', step))
+    try {
+      if (req.capture.network) {
+        active.network = new NetworkCapture(handle.session)
+        await active.network.start()
+      }
+      await recorder.start(req.startUrl)
+    } catch (err) {
+      this.active = undefined
+      await handle.close()
+      throw err
+    }
+  }
+
+  async finishRecording({ verdict, qaNote }: RecordFinishRequest): Promise<RecordFinishResult> {
+    const a = this.active
+    if (!a) throw new Error('No recording in progress.')
+    if (verdict === 'fail' && !qaNote.trim()) throw new Error('Describe what failed.')
+    this.active = undefined
+    try {
+      if (verdict === 'pass') {
+        const test = {
+          id: Store.newId(),
+          name: a.req.name,
+          startUrl: a.req.startUrl,
+          browser: a.req.browser,
+          steps: a.recorder.steps,
+          capture: a.req.capture,
+          createdAt: Date.now()
+        }
+        await this.store.saveTest(test)
+        return { kind: 'test', test }
+      }
+      const report = await this.buildReport({
+        testName: a.req.name,
+        source: 'recording',
+        browser: a.req.browser,
+        startUrl: a.req.startUrl,
+        qaNote: qaNote.trim(),
+        steps: a.recorder.steps,
+        session: a.closed ? undefined : a.handle.session,
+        network: a.network,
+        capture: a.req.capture
+      })
+      await this.store.saveReport(report)
+      return { kind: 'report', report: summary(report) }
+    } finally {
+      await a.handle.close()
+    }
+  }
+
+  async cancelRecording(): Promise<void> {
+    const a = this.active
+    this.active = undefined
+    await a?.handle.close()
+  }
+
+  async replayTest(id: string): Promise<ReplayResult> {
+    if (this.replaying) throw new Error('A replay is already running.')
+    const test = await this.store.getTest(id)
+    this.replaying = true
+    let handle: BrowserHandle | undefined
+    let network: NetworkCapture | undefined
+    try {
+      handle = await this.launch(test.browser)
+      if (test.capture.network) {
+        network = new NetworkCapture(handle.session)
+        await network.start()
+      }
+      await replay(handle.session, test.steps, {
+        onStep: (index) => this.emit('replay:progress', { testId: id, index, total: test.steps.length })
+      })
+      return { ok: true }
+    } catch (err) {
+      const failedStepIndex = err instanceof StepError ? err.stepIndex : undefined
+      const error = (err as Error).message
+      const report = await this.buildReport({
+        testId: test.id,
+        testName: test.name,
+        source: 'replay',
+        browser: test.browser,
+        startUrl: test.startUrl,
+        qaNote:
+          failedStepIndex !== undefined
+            ? `Automated replay failed at step ${failedStepIndex + 1}: ${error}`
+            : `Automated replay could not run: ${error}`,
+        steps: test.steps,
+        failedStepIndex,
+        error,
+        session: handle?.session,
+        network,
+        capture: test.capture
+      })
+      await this.store.saveReport(report)
+      return { ok: false, error, failedStepIndex, reportId: report.id }
+    } finally {
+      this.replaying = false
+      await handle?.close()
+    }
+  }
+
+  private async buildReport(o: {
+    testId?: string
+    testName: string
+    source: Report['source']
+    browser: BrowserKind
+    startUrl: string
+    qaNote: string
+    steps: Step[]
+    failedStepIndex?: number
+    error?: string
+    session?: CdpSession
+    network?: NetworkCapture
+    capture: CaptureOptions
+  }): Promise<Report> {
+    let screenshot: string | undefined
+    if (o.session) {
+      screenshot = await o.session
+        .send<{ data: string }>('Page.captureScreenshot', { format: 'png' })
+        .then((r) => r.data)
+        .catch(() => undefined)
+    }
+    return {
+      id: Store.newId(),
+      testId: o.testId,
+      testName: o.testName,
+      source: o.source,
+      browser: o.browser,
+      startUrl: o.startUrl,
+      qaNote: o.qaNote,
+      steps: o.steps,
+      failedStepIndex: o.failedStepIndex,
+      error: o.error,
+      screenshot,
+      network: o.capture.network ? (o.network?.snapshot() ?? []) : undefined,
+      database: o.capture.database ? await snapshotDatabase(o.capture.database) : undefined,
+      createdAt: Date.now()
+    }
+  }
+}
+
+function summary(r: Report) {
+  return { id: r.id, testName: r.testName, source: r.source, qaNote: r.qaNote, createdAt: r.createdAt }
+}

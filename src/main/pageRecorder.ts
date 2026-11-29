@@ -1,0 +1,126 @@
+/**
+ * Runs inside the page under test. It is serialised with toString(), so it
+ * must not reference anything outside its own body.
+ * Steps are sent as JSON through the `__retoraRecord` CDP binding.
+ */
+export function pageRecorder(): void {
+  const w = window as unknown as Record<string, unknown>
+  if (w.__retoraInstalled) return
+  w.__retoraInstalled = true
+
+  const send = (step: Record<string, unknown>): void => {
+    const binding = w.__retoraRecord as ((payload: string) => void) | undefined
+    if (binding) binding(JSON.stringify(step))
+  }
+
+  const quote = (v: string): string => '"' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
+  const unique = (sel: string): boolean => {
+    try {
+      return document.querySelectorAll(sel).length === 1
+    } catch {
+      return false
+    }
+  }
+
+  const selectorFor = (el: Element): string => {
+    const tag = el.tagName.toLowerCase()
+    for (const attr of ['data-testid', 'data-test', 'data-qa']) {
+      const v = el.getAttribute(attr)
+      if (v && unique(`[${attr}=${quote(v)}]`)) return `[${attr}=${quote(v)}]`
+    }
+    if (el.id && unique('#' + CSS.escape(el.id))) return '#' + CSS.escape(el.id)
+    for (const attr of ['name', 'aria-label']) {
+      const v = el.getAttribute(attr)
+      if (v && unique(`${tag}[${attr}=${quote(v)}]`)) return `${tag}[${attr}=${quote(v)}]`
+    }
+    const parts: string[] = []
+    let cur: Element | null = el
+    while (cur && cur !== document.documentElement) {
+      if (cur !== el && cur.id && unique('#' + CSS.escape(cur.id))) {
+        parts.unshift('#' + CSS.escape(cur.id))
+        break
+      }
+      let part = cur.tagName.toLowerCase()
+      const parent: Element | null = cur.parentElement
+      if (parent) {
+        const same = Array.from(parent.children).filter((c) => c.tagName === cur!.tagName)
+        if (same.length > 1) part += `:nth-of-type(${same.indexOf(cur) + 1})`
+      }
+      parts.unshift(part)
+      cur = parent
+    }
+    return parts.join(' > ')
+  }
+
+  const isTextField = (el: Element): el is HTMLInputElement | HTMLTextAreaElement => {
+    if (el instanceof HTMLTextAreaElement) return true
+    if (!(el instanceof HTMLInputElement)) return false
+    return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color'].includes(el.type)
+  }
+
+  // Typing is recorded as one fill per field, flushed before any other step.
+  const pending = new Map<Element, string>()
+  const flush = (): void => {
+    pending.forEach((value, el) => send({ type: 'fill', selector: selectorFor(el), value }))
+    pending.clear()
+  }
+
+  document.addEventListener(
+    'input',
+    (e) => {
+      const el = e.target as Element
+      if (el && isTextField(el)) pending.set(el, el.value)
+    },
+    true
+  )
+  document.addEventListener(
+    'change',
+    (e) => {
+      const el = e.target as Element
+      if (el instanceof HTMLSelectElement) {
+        flush()
+        send({ type: 'select', selector: selectorFor(el), value: el.value })
+      } else if (el && isTextField(el)) {
+        flush()
+      }
+    },
+    true
+  )
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      const el = e.target as Element
+      if (e.key === 'Enter' && el && isTextField(el) && !(el instanceof HTMLTextAreaElement)) {
+        flush()
+        send({ type: 'press', selector: selectorFor(el), key: 'Enter' })
+      }
+    },
+    true
+  )
+  let lastLabel: HTMLLabelElement | null = null
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!e.isTrusted) return
+      const raw = e.target as Element | null
+      if (!raw || !(raw instanceof Element)) return
+      if (raw instanceof HTMLSelectElement || raw instanceof HTMLOptionElement) return
+      // Clicking a <label> also fires a synthetic click on its control; record only the label.
+      const el =
+        raw.closest('a,button,input,textarea,label,summary,[role=button],[role=link],[role=tab],[role=menuitem],[onclick]') ??
+        raw
+      if (lastLabel && lastLabel.control === el) return
+      if (el instanceof HTMLLabelElement) {
+        lastLabel = el
+        setTimeout(() => (lastLabel = null), 0)
+      }
+      flush()
+      const text = (el.textContent ?? '').trim().slice(0, 60)
+      send({ type: 'click', selector: selectorFor(el), text: text || undefined })
+    },
+    true
+  )
+  window.addEventListener('pagehide', flush, true)
+}
+
+export const pageRecorderSource = `(${pageRecorder.toString()})()`
