@@ -8,7 +8,6 @@ const MAX_BYTES = 12 * 1024 * 1024
 export class Screencast {
   private frames: (Frame & { pinned?: boolean })[] = []
   private bytes = 0
-  private stopped = false
 
   constructor(
     private session: CdpSession,
@@ -19,7 +18,6 @@ export class Screencast {
     const s = this.session
     s.on('Page.screencastFrame', (p) => {
       s.send('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => undefined)
-      if (this.stopped) return
       this.frames.push({ at: Date.now(), data: p.data })
       this.bytes += p.data.length
       if (this.bytes > this.maxBytes) this.thin()
@@ -36,11 +34,6 @@ export class Screencast {
 
   snapshot(): Frame[] {
     return this.frames.map(({ at, data }) => ({ at, data }))
-  }
-
-  async stop(): Promise<void> {
-    this.stopped = true
-    await this.session.send('Page.stopScreencast').catch(() => undefined)
   }
 
   /** Drops every other unpinned frame, halving the video's frame rate. */

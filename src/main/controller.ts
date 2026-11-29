@@ -227,7 +227,6 @@ export class Controller {
         .then((r) => r.data)
         .catch(() => undefined)
     }
-    await o.screencast?.stop()
     return {
       id: Store.newId(),
       testId: o.testId,
