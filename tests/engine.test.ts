@@ -163,6 +163,11 @@ describe('record → judge → replay in Chrome', () => {
       { type: 'fill', selector: '#b', value: 'abcdefgh', secret: true, at: 0 }
     ]
     expect(maskSecrets('a=abcd&b=abcdefgh', overlapping)).toBe('a=••••••&b=••••••')
+    const partial: Step[] = [
+      { type: 'fill', selector: '#a', value: 'abcd', secret: true, at: 0 },
+      { type: 'fill', selector: '#b', value: 'password=ab', secret: true, at: 0 }
+    ]
+    expect(maskSecrets('password=abcd&x=1', partial)).toBe('••••••&x=1')
     const lone: Step[] = [{ type: 'fill', selector: '#c', value: 'x\ud800y', secret: true, at: 0 }]
     expect(() => maskSecrets('c=x', lone)).not.toThrow()
   })

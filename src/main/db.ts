@@ -90,18 +90,27 @@ async function connect(cfg: DbConfig, timeoutMs = QUERY_TIMEOUT_MS) {
   const uri = new URL(cfg.connectionString)
   for (const key of [...uri.searchParams.keys()]) if (/^(multiplestatements|flags)$/i.test(key)) uri.searchParams.delete(key)
   const c = await mysql.createConnection({ uri: uri.toString(), connectTimeout: 5000 })
+  // A stalled command keeps the connection busy, so on timeout drop it and later calls fail fast.
+  const withDeadline = async <T>(op: Promise<T>): Promise<T> => {
+    let timer: NodeJS.Timeout | undefined
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        c.destroy()
+        reject(new Error(`Query timed out after ${timeoutMs} ms`))
+      }, timeoutMs)
+    })
+    try {
+      return await Promise.race([op, expired])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   return {
-    exec: async (sql: string): Promise<void> => void (await c.query(sql)),
+    exec: async (sql: string): Promise<void> => void (await withDeadline(c.query(sql))),
     // execute() prepares the query, which allows exactly one statement
     run: async (sql: string): Promise<Record<string, unknown>[]> => {
-      try {
-        const [rows] = await c.execute({ sql, timeout: timeoutMs })
-        return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []
-      } catch (err) {
-        // a timed-out query keeps the connection busy; drop it so later calls fail fast
-        if ((err as { code?: string }).code === 'PROTOCOL_SEQUENCE_TIMEOUT') c.destroy()
-        throw err
-      }
+      const [rows] = await withDeadline(c.execute(sql))
+      return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []
     },
     close: async () => c.destroy() // the server rolls back the open transaction
   }

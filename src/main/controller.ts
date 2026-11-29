@@ -244,10 +244,20 @@ export function maskSecrets(body: string, steps: Step[]): string {
     forms.add(new URLSearchParams({ v: s.value }).toString().slice(2))
     forms.add(JSON.stringify(s.value).slice(1, -1))
   }
-  // longest first, so a password that is a prefix of another does not leave the rest behind
-  let out = body
-  for (const f of [...forms].sort((a, b) => b.length - a.length)) out = out.split(f).join('••••••')
-  return out
+  // Find every match in the original body and merge overlapping ones, so no characters leak.
+  const spans: [number, number][] = []
+  for (const f of forms) {
+    for (let i = body.indexOf(f); i !== -1; i = body.indexOf(f, i + 1)) spans.push([i, i + f.length])
+  }
+  spans.sort((a, b) => a[0] - b[0])
+  let out = ''
+  let pos = 0
+  for (const [start, end] of spans) {
+    if (end <= pos) continue
+    if (start >= pos) out += body.slice(pos, start) + '••••••'
+    pos = end
+  }
+  return out + body.slice(pos)
 }
 
 function summary(r: Report) {
