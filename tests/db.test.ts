@@ -48,7 +48,28 @@ describe.each(targets)('%s snapshot', (kind, url) => {
     expect(out[3].error).toMatch(/not allowed/)
     expect(out[4].error).toMatch(/read.only/i)
     expect(Number(out[5].rows![0].n)).toBe(1)
+
+    const tricky = await snapshotDatabase({
+      kind,
+      connectionString: kind === 'mysql' ? `${url}?multipleStatements=true` : url!,
+      queries: [`SELECT 1 AS one; COMMIT; DROP TABLE ${table}`, '/* hi */ COMMIT', 'SELECT 1 AS read_only']
+    })
+    expect(tricky[0].error).toBeTruthy()
+    expect(tricky[1].error).toMatch(/not allowed/)
+    expect(tricky[2].rows).toEqual([{ read_only: 1 }])
+    expect(Number((await snapshotDatabase({ kind, connectionString: url!, queries: [`SELECT count(*) AS n FROM ${table}`] }))[0].rows![0].n)).toBe(1)
     await drop()
+  })
+
+  it.skipIf(!url)('times out a slow query and still answers the rest', async () => {
+    const started = Date.now()
+    const out = await snapshotDatabase(
+      { kind, connectionString: url!, queries: [kind === 'postgres' ? 'SELECT pg_sleep(5)' : 'SELECT SLEEP(5)', 'SELECT 1 AS one'] },
+      500
+    )
+    expect(Date.now() - started).toBeLessThan(3000)
+    expect(out[0].error).toBeTruthy()
+    expect(out[1].rows ?? out[1].error).toBeTruthy()
   })
 
   it.skipIf(!url)('reports a connection failure per query', async () => {

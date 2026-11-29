@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle } from '../src/main/browsers'
-import { Controller, normalizeUrl } from '../src/main/controller'
+import { Controller, maskSecrets, normalizeUrl } from '../src/main/controller'
 import { Store } from '../src/main/store'
 import type { Step } from '../src/shared/types'
 import { startFixture } from './fixture'
@@ -132,24 +132,32 @@ describe('record → judge → replay in Chrome', () => {
     expect(html).not.toContain('4321')
   })
 
-  it('waits for a disabled button to become clickable on replay', async () => {
+  it.each(['slow', 'hover'])('waits until the target is clickable on replay (%s)', async (path) => {
+    // slow: button starts disabled; hover: hovering opens a brief overlay over it
     const c = controller()
+    const before = site.clicks
     const test = {
       id: Store.newId(),
-      name: 'Slow',
-      startUrl: site.url + 'slow',
+      name: path,
+      startUrl: site.url + path,
       browser: 'chrome' as const,
       capture: { network: false, database: null },
       createdAt: Date.now(),
       steps: [
-        { type: 'navigate' as const, url: site.url + 'slow', at: 0 },
+        { type: 'navigate' as const, url: site.url + path, at: 0 },
         { type: 'click' as const, selector: '#go', at: 0 }
       ]
     }
     await store.saveTest(test)
     expect(await c.replayTest(test.id)).toEqual({ ok: true })
     await new Promise((r) => setTimeout(r, 200))
-    expect(site.clicks).toBe(1)
+    expect(site.clicks - before).toBe(1)
+  })
+
+  it('masks typed passwords in captured request bodies', () => {
+    const steps: Step[] = [{ type: 'fill', selector: '#pw', value: 'p@ss word', secret: true, at: 0 }]
+    expect(maskSecrets('user=a&pw=p%40ss+word', steps)).toBe('user=a&pw=••••••')
+    expect(maskSecrets('{"pw":"p@ss word"}', steps)).toBe('{"pw":"••••••"}')
   })
 
   it('normalizes start URLs', () => {

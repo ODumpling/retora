@@ -43,8 +43,10 @@ async function runStep(s: CdpSession, step: Step, timeoutMs: number): Promise<vo
       return
     }
     case 'click': {
+      const hover = await waitFor<{ x: number; y: number }>(s, step.selector, timeoutMs, 'center')
+      await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hover.x, y: hover.y })
+      // hovering can open overlays; check the target is still the one on top
       const box = await waitFor<{ x: number; y: number }>(s, step.selector, timeoutMs, 'center')
-      await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y })
       await s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 })
       await s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 })
       return
@@ -90,7 +92,7 @@ async function waitFor<T>(s: CdpSession, selector: string, timeoutMs: number, mo
     const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return null;
     if (${JSON.stringify(mode)} === 'exists') return true;
-    if (el.disabled || el.closest('fieldset:disabled')) return null;
+    if (el.matches(':disabled')) return null;
     el.scrollIntoView({ block: 'center', inline: 'center' });
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) return null;

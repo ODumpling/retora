@@ -48,7 +48,7 @@ function createWindow(): void {
   mainWindow.webContents.on('will-navigate', (e) => e.preventDefault())
   mainWindow.on('closed', () => {
     mainWindow = null
-    void controller.cancelRecording() // its verdict buttons are gone
+    controller.cancelRecording().catch(() => undefined) // its verdict buttons are gone
   })
   if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))

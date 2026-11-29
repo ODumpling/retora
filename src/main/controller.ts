@@ -45,6 +45,8 @@ export function normalizeUrl(input: string): string {
 /** Owns the recording and replay lifecycle. Independent of Electron so it can be tested. */
 export class Controller {
   private active?: ActiveRecording
+  /** Bumped by cancelRecording so a start still launching its browser gives up. */
+  private startGeneration = 0
   private replaying = false
 
   constructor(
@@ -61,7 +63,12 @@ export class Controller {
     if (this.active) throw new Error('A recording is already in progress.')
     if (!input.name.trim()) throw new Error('Give the test a name.')
     const req = { ...input, name: input.name.trim(), startUrl: normalizeUrl(input.startUrl) }
+    const generation = ++this.startGeneration
     const handle = await this.launch(req.browser)
+    if (generation !== this.startGeneration || this.active) {
+      await handle.close()
+      throw new Error('Recording was cancelled.')
+    }
     const recorder = new Recorder(handle.session)
     const active: ActiveRecording = { req, handle, recorder, closed: false }
     this.active = active
@@ -130,6 +137,7 @@ export class Controller {
   }
 
   async cancelRecording(): Promise<void> {
+    this.startGeneration++
     const a = this.active
     this.active = undefined
     await a?.handle.close()
@@ -215,6 +223,7 @@ export class Controller {
       network: o.capture.network
         ? (o.network?.snapshot() ?? []).map((e) => ({
             ...e,
+            postData: e.postData && maskSecrets(e.postData, o.steps),
             requestHeaders: redactHeaders(e.requestHeaders),
             responseHeaders: e.responseHeaders && redactHeaders(e.responseHeaders)
           }))
@@ -223,6 +232,22 @@ export class Controller {
       createdAt: Date.now()
     }
   }
+}
+
+/** Replaces typed password values in a request body (raw, form-encoded or JSON-escaped). */
+export function maskSecrets(body: string, steps: Step[]): string {
+  let out = body
+  for (const s of steps) {
+    if (s.type !== 'fill' || !s.secret || !s.value) continue
+    const forms = new Set([
+      s.value,
+      encodeURIComponent(s.value),
+      new URLSearchParams({ v: s.value }).toString().slice(2),
+      JSON.stringify(s.value).slice(1, -1)
+    ])
+    for (const f of forms) out = out.split(f).join('••••••')
+  }
+  return out
 }
 
 function summary(r: Report) {

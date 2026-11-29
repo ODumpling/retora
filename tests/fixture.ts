@@ -25,14 +25,26 @@ setTimeout(() => (document.getElementById('go').disabled = false), 800);
 document.getElementById('go').addEventListener('click', () => fetch('/api/clicked'));
 </script>`
 
+const HOVER = `<!doctype html><button id="go" style="margin:40px">Go</button>
+<script>
+const go = document.getElementById('go');
+go.addEventListener('mouseenter', () => {
+  const cover = document.createElement('div');
+  cover.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.2)';
+  document.body.append(cover);
+  setTimeout(() => cover.remove(), 500);
+}, { once: true });
+go.addEventListener('click', () => fetch('/api/clicked'));
+</script>`
+
 /** Small site for recording tests. Records each submitted order and each /slow button click. */
 export async function startFixture(): Promise<{ url: string; orders: string[]; clicks: number; close(): Promise<void> }> {
   const orders: string[] = []
   const state = { clicks: 0 }
   const server: Server = createServer((req, res) => {
-    if (req.url === '/slow') {
+    if (req.url === '/slow' || req.url === '/hover') {
       res.writeHead(200, { 'content-type': 'text/html' })
-      return res.end(SLOW)
+      return res.end(req.url === '/slow' ? SLOW : HOVER)
     }
     if (req.url === '/api/clicked') {
       state.clicks++

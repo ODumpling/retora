@@ -1,21 +1,22 @@
+import type { QueryConfig } from 'pg'
 import type { DbConfig, DbSnapshot } from '../shared/types'
 
 const MAX_ROWS = 200
 const QUERY_TIMEOUT_MS = 15_000
 /** Statements that would end the read-only transaction or turn read-only off. */
-const TX_CONTROL =
-  /^\s*(commit|rollback|abort|end|begin|start|savepoint|release|reset|set\s+(session\s+|global\s+|local\s+)?(transaction|characteristics|autocommit|default_transaction_read_only|@@))|read_only/i
+const TX_CONTROL = /^(commit|rollback|abort|end|begin|start|savepoint|release|reset|set\b.*(transaction|characteristics|autocommit|read_only))/is
+const LEADING_COMMENTS = /^(\s+|--[^\n]*\n?|\/\*[\s\S]*?\*\/)*/
 
 /**
  * Runs the configured queries inside a read-only transaction and returns the rows.
  * A failure is reported per query rather than thrown, so a report is always produced.
  */
-export async function snapshotDatabase(cfg: DbConfig): Promise<DbSnapshot[]> {
+export async function snapshotDatabase(cfg: DbConfig, timeoutMs = QUERY_TIMEOUT_MS): Promise<DbSnapshot[]> {
   const queries = cfg.queries.map((q) => q.trim()).filter(Boolean)
   if (queries.length === 0) return []
   let conn: { run(sql: string): Promise<Record<string, unknown>[]>; close(): Promise<void> }
   try {
-    conn = await connect(cfg)
+    conn = await connect(cfg, timeoutMs)
   } catch (err) {
     return queries.map((query) => ({ query, error: `Connection failed: ${(err as Error).message}` }))
   }
@@ -30,7 +31,7 @@ export async function snapshotDatabase(cfg: DbConfig): Promise<DbSnapshot[]> {
       await conn.run('START TRANSACTION READ ONLY')
     }
     for (const query of queries) {
-      if (TX_CONTROL.test(query)) {
+      if (TX_CONTROL.test(query.replace(LEADING_COMMENTS, ''))) {
         out.push({ query, error: 'Transaction control statements are not allowed.' })
         continue
       }
@@ -65,28 +66,37 @@ export async function testDatabase(cfg: DbConfig): Promise<{ ok: boolean; error?
   }
 }
 
-async function connect(cfg: DbConfig) {
+async function connect(cfg: DbConfig, timeoutMs = QUERY_TIMEOUT_MS) {
   if (cfg.kind === 'postgres') {
     const { Client } = await import('pg')
     const client = new Client({
       connectionString: cfg.connectionString,
       connectionTimeoutMillis: 5000,
-      statement_timeout: QUERY_TIMEOUT_MS
+      statement_timeout: timeoutMs
     })
     await client.connect()
     return {
-      // the extended protocol (values: []) allows exactly one statement per query
-      run: async (sql: string) => (await client.query({ text: sql, values: [] })).rows ?? [],
+      // the extended protocol allows exactly one statement per query
+      run: async (sql: string) => (await client.query({ text: sql, queryMode: 'extended' } as QueryConfig)).rows ?? [],
       close: () => client.end()
     }
   }
   const mysql = await import('mysql2/promise')
-  const c = await mysql.createConnection({ uri: cfg.connectionString, connectTimeout: 5000 })
+  // one statement per query: drop a multipleStatements flag from the URL (an explicit false does not override it)
+  const uri = new URL(cfg.connectionString)
+  for (const key of [...uri.searchParams.keys()]) if (/^multiplestatements$/i.test(key)) uri.searchParams.delete(key)
+  const c = await mysql.createConnection({ uri: uri.toString(), connectTimeout: 5000 })
   return {
     run: async (sql: string) => {
-      const [rows] = await c.query({ sql, timeout: QUERY_TIMEOUT_MS })
-      return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []
+      try {
+        const [rows] = await c.query({ sql, timeout: timeoutMs })
+        return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []
+      } catch (err) {
+        // a timed-out query keeps the connection busy; drop it so later calls fail fast
+        if ((err as { code?: string }).code === 'PROTOCOL_SEQUENCE_TIMEOUT') c.destroy()
+        throw err
+      }
     },
-    close: () => c.end()
+    close: async () => c.destroy() // the server rolls back the open transaction
   }
 }
