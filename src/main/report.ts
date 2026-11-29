@@ -41,6 +41,43 @@ function rowsTable(rows: Record<string, unknown>[]): string {
   <tbody>${rows.map((r) => `<tr>${cols.map((c) => `<td>${cell(r[c])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
 }
 
+/** A request starting this long after an action is still caused by it. */
+const ACTION_WINDOW_MS = 2000
+/** A request starting this soon after another one from the same action ends is part of it (e.g. a fetch after a redirect). */
+const CHAIN_GAP_MS = 1000
+
+/** Groups requests under the step that caused them. Requests no action explains (polling, analytics) are counted, not kept. */
+export function requestsByStep(r: Report): { groups: { index: number; requests: NetworkEntry[] }[]; unrelated: number } {
+  const groups = new Map<number, { end: number; requests: NetworkEntry[] }>()
+  let unrelated = 0
+  for (const e of [...(r.network ?? [])].sort((a, b) => a.startedAt - b.startedAt)) {
+    let i = r.steps.length - 1
+    while (i >= 0 && !(r.steps[i].at && r.steps[i].at <= e.startedAt)) i--
+    const g = groups.get(i)
+    if (i < 0 || (e.startedAt > r.steps[i].at + ACTION_WINDOW_MS && !(g && e.startedAt <= g.end + CHAIN_GAP_MS))) {
+      unrelated++
+      continue
+    }
+    const end = e.startedAt + (e.durationMs ?? 0)
+    if (g) (g.requests.push(e), (g.end = Math.max(g.end, end)))
+    else groups.set(i, { end, requests: [e] })
+  }
+  return {
+    groups: [...groups].sort(([a], [b]) => a - b).map(([index, g]) => ({ index, requests: g.requests })),
+    unrelated
+  }
+}
+
+function requestsHtml(r: Report): string {
+  const { groups, unrelated } = requestsByStep(r)
+  const shown = groups.reduce((n, g) => n + g.requests.length, 0)
+  const body = groups
+    .map((g) => `<h3 class="rq"><span class="n">${g.index + 1}</span> ${esc(describeStep(r.steps[g.index]))}</h3>${g.requests.map(networkRow).join('')}`)
+    .join('')
+  const left = unrelated ? `<p class="muted">${unrelated} request${unrelated === 1 ? '' : 's'} not caused by an action ${unrelated === 1 ? 'is' : 'are'} not shown.</p>` : ''
+  return `<h2>Requests by step (${shown})</h2>${body || '<p class="muted">No requests caused by an action.</p>'}${left}`
+}
+
 /** Idle stretches longer than this are shortened in the video. */
 const MAX_GAP_MS = 2000
 
@@ -224,6 +261,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 ui-sans-serif,s
 main{max-width:980px;margin:0 auto;padding:32px 16px}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:6px}
 h3{font-size:14px;margin:24px 0 8px}
+h3.rq{display:flex;gap:8px;align-items:baseline;font:600 13px/1.4 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
 h4{margin:12px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .badge{display:inline-block;background:var(--bad-bg);color:var(--bad);border-radius:999px;padding:2px 10px;font-weight:600;font-size:12px}
 .meta{color:var(--muted)}.muted{color:var(--muted)}
@@ -276,7 +314,9 @@ table{border-collapse:collapse;font-size:12px}.kv th{text-align:left;padding:2px
 <script>${TABS_JS}</script>
 ${
   r.network
-    ? `<h2>Requests (${r.network.length})</h2>${r.network.length ? r.network.map(networkRow).join('') : '<p class="muted">No requests captured.</p>'}`
+    ? r.network.length
+      ? requestsHtml(r)
+      : '<h2>Requests</h2><p class="muted">No requests captured.</p>'
     : ''
 }
 ${

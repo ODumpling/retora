@@ -23,7 +23,8 @@ export class NetworkCapture {
         resourceType: p.type ?? 'Other',
         requestHeaders: p.request.headers ?? {},
         postData: p.request.postData,
-        startedAt: Math.round(p.wallTime * 1000)
+        // Retora's clock, like step times; the page announces an action before its requests arrive.
+        startedAt: Date.now()
       })
       this.startTs.set(p.requestId, p.timestamp)
     })

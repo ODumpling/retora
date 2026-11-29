@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle } from '../src/main/browsers'
 import { Controller, maskSecrets, normalizeUrl } from '../src/main/controller'
-import { videoTimeline } from '../src/main/report'
+import { requestsByStep, videoTimeline } from '../src/main/report'
 import { Screencast } from '../src/main/screencast'
 import { Store } from '../src/main/store'
 import type { Step } from '../src/shared/types'
@@ -114,6 +114,16 @@ describe('record → judge → replay in Chrome', () => {
     expect(ts).toEqual([...ts].sort((a, b) => a - b))
     expect(video.total).toBeGreaterThan(ts.at(-1))
     expect(report.frames).toBeUndefined() // frames stay out of report.json
+    // Requests appear under the action that sent them
+    const reqs = html.slice(html.indexOf('<h2>Requests by step'))
+    const row = (path: string) => reqs.indexOf(`class="u">${site.url}${path}<`)
+    const heading = (text: string) => reqs.indexOf(`</span> ${text}`)
+    expect(heading('Go to')).toBeLessThan(row(''))
+    expect(row('')).toBeLessThan(heading('Click “Check stock”'))
+    expect(heading('Click “Check stock”')).toBeLessThan(row('api/stock'))
+    expect(row('api/stock')).toBeLessThan(heading('Click “Place order”'))
+    expect(heading('Click “Place order”')).toBeLessThan(row('submit'))
+    expect(heading('Click (input')).toBe(-1) // actions that sent nothing get no group
   })
 
   it('records Enter as one submit and replays it', async () => {
@@ -201,6 +211,30 @@ describe('record → judge → replay in Chrome', () => {
     expect(kept.length).toBeLessThan(12)
     expect(kept).toContain('3') // pinned
     expect(kept.at(-1)).toBe('1') // latest (frame 11)
+  })
+
+  it('groups requests under the action that caused them', () => {
+    const steps: Step[] = [
+      { type: 'navigate', url: 'http://x/', at: 1000 },
+      { type: 'click', selector: '#save', at: 10_000 },
+      { type: 'click', selector: '#never', at: 0 } // unreached replay step
+    ]
+    const req = (url: string, startedAt: number, durationMs = 100) =>
+      ({ requestId: url, method: 'GET', url, resourceType: 'Fetch', requestHeaders: {}, startedAt, durationMs })
+    const network = [
+      req('/page', 1050),
+      req('/save', 10_100, 3000),
+      req('/after-save', 13_500), // starts after /save finished, outside the window
+      req('/poll', 6_000), // between actions, caused by neither
+      req('/poll', 20_000),
+      req('/before', 500) // before any action
+    ]
+    const { groups, unrelated } = requestsByStep({ steps, network } as never)
+    expect(groups.map((g) => [g.index, g.requests.map((e) => e.url)])).toEqual([
+      [0, ['/page']],
+      [1, ['/save', '/after-save']]
+    ])
+    expect(unrelated).toBe(3)
   })
 
   it('shortens idle gaps in the video and skips unreached steps', () => {
