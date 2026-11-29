@@ -96,6 +96,8 @@ async function connect(cfg: DbConfig, timeoutMs = QUERY_TIMEOUT_MS) {
     const expired = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         c.destroy()
+        // destroy() only half-closes the socket; drop it so a stalled server cannot hold it open
+        ;(c as unknown as { connection?: { stream?: { destroy(): void } } }).connection?.stream?.destroy()
         reject(new Error(`Query timed out after ${timeoutMs} ms`))
       }, timeoutMs)
     })
