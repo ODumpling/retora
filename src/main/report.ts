@@ -43,24 +43,30 @@ function rowsTable(rows: Record<string, unknown>[]): string {
 
 /** A request starting this long after an action is still caused by it. */
 const ACTION_WINDOW_MS = 2000
-/** A request starting this soon after another one from the same action ends is part of it (e.g. a fetch after a redirect). */
+/** A request starting this soon after another one from the same action finished is part of it (e.g. a fetch after a redirect). */
 const CHAIN_GAP_MS = 1000
 
 /** Groups requests under the step that caused them. Requests no action explains (polling, analytics) are counted, not kept. */
 export function requestsByStep(r: Report): { groups: { index: number; requests: NetworkEntry[] }[]; unrelated: number } {
-  const groups = new Map<number, { end: number; requests: NetworkEntry[] }>()
+  const groups = new Map<number, { ends: number[]; requests: NetworkEntry[] }>()
+  // Steps that ran, by when their action began (typing starts before its fill step is recorded).
+  const steps = r.steps
+    .map((s, index) => ({ index, from: s.span?.from ?? s.at, to: s.span?.to ?? s.at }))
+    .filter((s) => r.steps[s.index].at)
+    .sort((a, b) => a.from - b.from || a.index - b.index)
   let unrelated = 0
   for (const e of [...(r.network ?? [])].sort((a, b) => a.startedAt - b.startedAt)) {
-    let i = r.steps.length - 1
-    while (i >= 0 && !(r.steps[i].at && r.steps[i].at <= e.startedAt)) i--
-    const g = groups.get(i)
-    if (i < 0 || (e.startedAt > r.steps[i].at + ACTION_WINDOW_MS && !(g && e.startedAt <= g.end + CHAIN_GAP_MS))) {
+    const step = steps.findLast((s) => s.from <= e.startedAt)
+    const g = step && groups.get(step.index)
+    const chained = !!g?.ends.some((end) => end <= e.startedAt && e.startedAt - end <= CHAIN_GAP_MS)
+    if (!step || (e.startedAt > step.to + ACTION_WINDOW_MS && !chained)) {
       unrelated++
       continue
     }
-    const end = e.startedAt + (e.durationMs ?? 0)
-    if (g) (g.requests.push(e), (g.end = Math.max(g.end, end)))
-    else groups.set(i, { end, requests: [e] })
+    const group = g ?? { ends: [], requests: [] }
+    group.requests.push(e)
+    if (e.durationMs !== undefined) group.ends.push(e.startedAt + e.durationMs)
+    groups.set(step.index, group)
   }
   return {
     groups: [...groups].sort(([a], [b]) => a - b).map(([index, g]) => ({ index, requests: g.requests })),

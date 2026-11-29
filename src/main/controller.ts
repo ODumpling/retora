@@ -121,8 +121,8 @@ export class Controller {
         name: a.req.name,
         startUrl: a.req.startUrl,
         browser: a.req.browser,
-        // Rects only place highlights on this run's frames; a replay has its own layout.
-        steps: a.recorder.steps.map(({ rect: _rect, ...s }) => s as Step),
+        // Rects and spans describe this run only; a replay has its own layout and timing.
+        steps: a.recorder.steps.map(({ rect: _rect, span: _span, ...s }) => s as Step),
         capture: a.req.capture,
         createdAt: Date.now()
       }

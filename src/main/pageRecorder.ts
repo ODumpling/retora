@@ -68,12 +68,15 @@ export function pageRecorder(): void {
 
   // Typing is recorded as one fill per field, flushed before any other step.
   const pending = new Map<Element, string>()
+  const typing = new Map<Element, { from: number; to: number }>()
+  const now = (): number => Math.round(performance.timeOrigin + performance.now())
   const flush = (): void => {
     pending.forEach((value, el) => {
       const secret = el instanceof HTMLInputElement && el.type === 'password'
-      send({ type: 'fill', selector: selectorFor(el), value, ...(secret ? { secret: true } : {}), rect: rectOf(el) })
+      send({ type: 'fill', selector: selectorFor(el), value, ...(secret ? { secret: true } : {}), rect: rectOf(el), span: typing.get(el) })
     })
     pending.clear()
+    typing.clear()
   }
   w.__retoraFlush = flush // called by Retora before it reads the steps
 
@@ -81,7 +84,9 @@ export function pageRecorder(): void {
     'input',
     (e) => {
       const el = e.target as Element
-      if (el && isTextField(el)) pending.set(el, el.value)
+      if (!el || !isTextField(el)) return
+      pending.set(el, el.value)
+      typing.set(el, { from: typing.get(el)?.from ?? now(), to: now() })
     },
     true
   )

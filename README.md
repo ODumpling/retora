@@ -15,7 +15,7 @@ Reports are self-contained HTML files with the QA note and two views of the run:
 
 They also include a screenshot at failure and, if enabled when recording:
 
-- **Network requests** – grouped under the step that caused them, with method, status, headers and request/response bodies (auth and cookie headers are redacted). Requests that start within 2 seconds of an action, or chain on from one that did, count as caused by it; the rest (polling, analytics) are left out.
+- **Network requests** – grouped under the step that caused them, with method, status, headers and request/response bodies (auth and cookie headers are redacted). Requests that start while an action is under way (such as typing) or within 2 seconds of it, or within 1 second of one of its requests finishing, count as caused by it; the rest (polling, analytics) are left out.
 - **Database snapshot** – results of your own queries against PostgreSQL or MySQL, run in a read-only transaction.
 
 Password fields are masked in the step list and reports; the saved test keeps the value so it can replay the login.

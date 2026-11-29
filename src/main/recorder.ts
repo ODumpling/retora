@@ -10,6 +10,7 @@ export class Recorder {
   readonly steps: Step[] = []
   private lastActionAt = 0
   private mainFrameId?: string
+  private loadStartedAt?: number
   private listeners: ((step: Step) => void)[] = []
 
   constructor(private session: CdpSession) {}
@@ -28,6 +29,10 @@ export class Recorder {
         // malformed payload from page; ignore
       }
     })
+    // A navigation commits after its document request; remember when it began.
+    s.on('Page.frameStartedLoading', (p) => {
+      if (!this.mainFrameId || p.frameId === this.mainFrameId) this.loadStartedAt = Date.now()
+    })
     s.on('Page.frameNavigated', (p) => {
       if (p.frame.parentId || (this.mainFrameId && p.frame.id !== this.mainFrameId)) return
       this.mainFrameId = p.frame.id
@@ -35,7 +40,8 @@ export class Recorder {
       const last = [...this.steps].reverse().find((st) => st.type === 'navigate')
       if (Date.now() - this.lastActionAt < ACTION_NAV_WINDOW_MS) return
       if (last && last.type === 'navigate' && last.url === url) return
-      this.push({ type: 'navigate', url, at: Date.now() })
+      const at = Date.now()
+      this.push({ type: 'navigate', url, at, ...(this.loadStartedAt ? { span: { from: this.loadStartedAt, to: at } } : {}) })
     })
     await s.send('Page.enable')
     await s.send('Runtime.enable')

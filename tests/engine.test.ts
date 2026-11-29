@@ -154,6 +154,9 @@ describe('record → judge → replay in Chrome', () => {
     if (result.kind !== 'report') throw new Error('expected a report')
     const report = JSON.parse(await readFile(join(dir, 'reports', result.report.id, 'report.json'), 'utf8'))
     expect(report.steps.at(-1)).toMatchObject({ type: 'fill', selector: 'input[name="pin"]', secret: true, value: '••••••' })
+    const { span, at } = report.steps.at(-1)
+    expect(span.from).toBeLessThanOrEqual(span.to) // typing time, for grouping requests
+    expect(span.to).toBeLessThanOrEqual(at + 50)
     const html = await readFile(join(dir, 'reports', result.report.id, 'report.html'), 'utf8')
     expect(html).not.toContain('4321')
   })
@@ -215,26 +218,33 @@ describe('record → judge → replay in Chrome', () => {
 
   it('groups requests under the action that caused them', () => {
     const steps: Step[] = [
-      { type: 'navigate', url: 'http://x/', at: 1000 },
+      { type: 'navigate', url: 'http://x/', at: 1000, span: { from: 700, to: 1000 } }, // load began before commit
       { type: 'click', selector: '#save', at: 10_000 },
+      { type: 'click', selector: '#q', at: 30_000 },
+      { type: 'fill', selector: '#q', value: 'ret', at: 40_000, span: { from: 33_000, to: 36_000 } }, // flushed later
       { type: 'click', selector: '#never', at: 0 } // unreached replay step
     ]
     const req = (url: string, startedAt: number, durationMs = 100) =>
       ({ requestId: url, method: 'GET', url, resourceType: 'Fetch', requestHeaders: {}, startedAt, durationMs })
     const network = [
-      req('/page', 1050),
+      req('/page', 750),
       req('/save', 10_100, 3000),
       req('/after-save', 13_500), // starts after /save finished, outside the window
       req('/poll', 6_000), // between actions, caused by neither
+      req('/poll', 12_500), // past the window, while /save is still running
       req('/poll', 20_000),
+      req('/suggest?q=r', 33_100),
+      req('/suggest?q=ret', 36_050),
+      req('/poll', 39_000), // after typing stopped
       req('/before', 500) // before any action
     ]
     const { groups, unrelated } = requestsByStep({ steps, network } as never)
     expect(groups.map((g) => [g.index, g.requests.map((e) => e.url)])).toEqual([
       [0, ['/page']],
-      [1, ['/save', '/after-save']]
+      [1, ['/save', '/after-save']],
+      [3, ['/suggest?q=r', '/suggest?q=ret']]
     ])
-    expect(unrelated).toBe(3)
+    expect(unrelated).toBe(5)
   })
 
   it('shortens idle gaps in the video and skips unreached steps', () => {

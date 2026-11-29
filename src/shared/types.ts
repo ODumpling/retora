@@ -11,13 +11,19 @@ export interface StepRect {
   vh: number
 }
 
+/** When an action was under way (Retora's clock), for steps that take time: typing, or a page load before it commits. */
+export interface StepSpan {
+  from: number
+  to: number
+}
+
 export type Step = (
   | { type: 'navigate'; url: string; at: number }
   | { type: 'click'; selector: string; text?: string; at: number }
   | { type: 'fill'; selector: string; value: string; secret?: boolean; at: number }
   | { type: 'select'; selector: string; value: string; at: number }
   | { type: 'press'; selector: string; key: 'Enter'; at: number }
-) & { rect?: StepRect }
+) & { rect?: StepRect; span?: StepSpan }
 
 /** A screencast frame: base64 JPEG and when it was received. */
 export interface Frame {
