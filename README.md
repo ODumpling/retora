@@ -8,7 +8,12 @@ Record, judge and replay browser tests. Electron app for macOS and Windows.
 2. **Judge** – mark the run **passed** to save it as a replayable test, or **failed** to write a QA note and generate a report.
 3. **Replay** – rerun saved tests from the Tests tab. A failed replay creates a report pointing at the failing step.
 
-Reports are self-contained HTML files with the QA note, steps, a screenshot and, if enabled when recording:
+Reports are self-contained HTML files with the QA note and two views of the run:
+
+- **Step-by-step guide** – each step with a picture of the page at that moment and the clicked or typed-in element outlined.
+- **Video** – a playback of the screen with the current step captioned; jump to any step from the list below it. Idle stretches are shortened to 2 seconds.
+
+They also include a screenshot at failure and, if enabled when recording:
 
 - **Network requests** – method, status, headers and request/response bodies (auth and cookie headers are redacted).
 - **Database snapshot** – results of your own queries against PostgreSQL or MySQL, run in a read-only transaction.

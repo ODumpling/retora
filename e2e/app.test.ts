@@ -98,5 +98,11 @@ it('creates a failure report with the QA note', async () => {
   expect(report.screenshot).toMatch(/^iVBOR/)
   if (pg) expect(report.database).toEqual([{ query: 'SELECT 1 AS ok', rows: [{ ok: 1 }] }])
   if (shots) await copyFile(join(reportsDir, id, 'report.html'), join(shots, 'report.html'))
+  // the in-app browser is screencast for the guide and video
+  const html = await readFile(join(reportsDir, id, 'report.html'), 'utf8')
+  const video = JSON.parse(html.match(/<script type="application\/json" id="vdata">(.*?)<\/script>/s)![1])
+  expect(video.frames.length).toBeGreaterThan(0)
+  expect(video.steps).toHaveLength(report.steps.length)
+  expect(html.match(/<img loading="lazy"/g)).toHaveLength(report.steps.length)
   expect(report.network.some((n: { url: string; status: number }) => n.url.endsWith('/api/stock') && n.status === 200)).toBe(true)
 })

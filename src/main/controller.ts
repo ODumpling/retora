@@ -15,6 +15,7 @@ import { NetworkCapture } from './network'
 import { Recorder } from './recorder'
 import { redactHeaders } from './report'
 import { replay, StepError } from './replayer'
+import { Screencast } from './screencast'
 import { Store } from './store'
 
 export type Launcher = (kind: BrowserKind) => Promise<BrowserHandle>
@@ -25,6 +26,7 @@ interface ActiveRecording {
   handle: BrowserHandle
   recorder: Recorder
   network?: NetworkCapture
+  screencast: Screencast
   closed: boolean
 }
 
@@ -70,14 +72,19 @@ export class Controller {
       throw new Error('Recording was cancelled.')
     }
     const recorder = new Recorder(handle.session)
-    const active: ActiveRecording = { req, handle, recorder, closed: false }
+    const screencast = new Screencast(handle.session)
+    const active: ActiveRecording = { req, handle, recorder, screencast, closed: false }
     this.active = active
     handle.onClosed(() => {
       active.closed = true
       if (this.active === active) this.emit('record:closed')
     })
-    recorder.onStep((step) => this.emit('record:step', step))
+    recorder.onStep((step) => {
+      screencast.pin()
+      this.emit('record:step', step)
+    })
     try {
+      await screencast.start()
       if (req.capture.network) {
         active.network = new NetworkCapture(handle.session)
         await active.network.start()
@@ -114,7 +121,8 @@ export class Controller {
         name: a.req.name,
         startUrl: a.req.startUrl,
         browser: a.req.browser,
-        steps: a.recorder.steps,
+        // Rects only place highlights on this run's frames; a replay has its own layout.
+        steps: a.recorder.steps.map(({ rect: _rect, ...s }) => s as Step),
         capture: a.req.capture,
         createdAt: Date.now()
       }
@@ -130,6 +138,7 @@ export class Controller {
       steps: a.recorder.steps,
       session: a.closed ? undefined : a.handle.session,
       network: a.network,
+      screencast: a.screencast,
       capture: a.req.capture
     })
     await this.store.saveReport(report)
@@ -149,14 +158,22 @@ export class Controller {
     this.replaying = true
     let handle: BrowserHandle | undefined
     let network: NetworkCapture | undefined
+    let screencast: Screencast | undefined
+    const startedAt: number[] = []
     try {
       handle = await this.launch(test.browser)
+      screencast = new Screencast(handle.session)
+      await screencast.start()
       if (test.capture.network) {
         network = new NetworkCapture(handle.session)
         await network.start()
       }
       await replay(handle.session, test.steps, {
-        onStep: (index) => this.emit('replay:progress', { testId: id, index, total: test.steps.length })
+        onStep: (index) => {
+          startedAt[index] = Date.now()
+          screencast?.pin()
+          this.emit('replay:progress', { testId: id, index, total: test.steps.length })
+        }
       })
       return { ok: true }
     } catch (err) {
@@ -172,11 +189,12 @@ export class Controller {
           failedStepIndex !== undefined
             ? `Automated replay failed at step ${failedStepIndex + 1}: ${error}`
             : `Automated replay could not run: ${error}`,
-        steps: test.steps,
+        steps: test.steps.map((s, i) => ({ ...s, at: startedAt[i] ?? 0 })),
         failedStepIndex,
         error,
         session: handle?.session,
         network,
+        screencast,
         capture: test.capture
       })
       await this.store.saveReport(report)
@@ -199,6 +217,7 @@ export class Controller {
     error?: string
     session?: CdpSession
     network?: NetworkCapture
+    screencast?: Screencast
     capture: CaptureOptions
   }): Promise<Report> {
     let screenshot: string | undefined
@@ -208,6 +227,7 @@ export class Controller {
         .then((r) => r.data)
         .catch(() => undefined)
     }
+    await o.screencast?.stop()
     return {
       id: Store.newId(),
       testId: o.testId,
@@ -220,6 +240,7 @@ export class Controller {
       failedStepIndex: o.failedStepIndex,
       error: o.error,
       screenshot,
+      frames: o.screencast?.snapshot(),
       network: o.capture.network
         ? (o.network?.snapshot() ?? []).map((e) => ({
             ...e,
