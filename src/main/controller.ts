@@ -236,17 +236,17 @@ export class Controller {
 
 /** Replaces typed password values in a request body (raw, form-encoded or JSON-escaped). */
 export function maskSecrets(body: string, steps: Step[]): string {
-  let out = body
+  const forms = new Set<string>()
   for (const s of steps) {
     if (s.type !== 'fill' || !s.secret || !s.value) continue
-    const forms = new Set([
-      s.value,
-      encodeURIComponent(s.value),
-      new URLSearchParams({ v: s.value }).toString().slice(2),
-      JSON.stringify(s.value).slice(1, -1)
-    ])
-    for (const f of forms) out = out.split(f).join('••••••')
+    forms.add(s.value)
+    forms.add(encodeURIComponent(s.value.toWellFormed()))
+    forms.add(new URLSearchParams({ v: s.value }).toString().slice(2))
+    forms.add(JSON.stringify(s.value).slice(1, -1))
   }
+  // longest first, so a password that is a prefix of another does not leave the rest behind
+  let out = body
+  for (const f of [...forms].sort((a, b) => b.length - a.length)) out = out.split(f).join('••••••')
   return out
 }
 

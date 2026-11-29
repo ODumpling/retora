@@ -4,8 +4,9 @@ import type { DbConfig, DbSnapshot } from '../shared/types'
 const MAX_ROWS = 200
 const QUERY_TIMEOUT_MS = 15_000
 /** Statements that would end the read-only transaction or turn read-only off. */
-const TX_CONTROL = /^(commit|rollback|abort|end|begin|start|savepoint|release|reset|set\b.*(transaction|characteristics|autocommit|read_only))/is
-const LEADING_COMMENTS = /^(\s+|--[^\n]*\n?|\/\*[\s\S]*?\*\/)*/
+const TX_CONTROL = /^((commit|rollback|abort|end|begin|start|savepoint|release|reset)\b|set\b.*(transaction|characteristics|autocommit|read_only))/is
+// Inert leading comments. MySQL runs the body of a "/*!" comment, so only its opener is dropped.
+const LEADING_COMMENTS = /^(\s+|(--|#)[^\n]*\n?|\/\*!\d*|\/\*[\s\S]*?\*\/)*/
 
 /**
  * Runs the configured queries inside a read-only transaction and returns the rows.
@@ -14,7 +15,7 @@ const LEADING_COMMENTS = /^(\s+|--[^\n]*\n?|\/\*[\s\S]*?\*\/)*/
 export async function snapshotDatabase(cfg: DbConfig, timeoutMs = QUERY_TIMEOUT_MS): Promise<DbSnapshot[]> {
   const queries = cfg.queries.map((q) => q.trim()).filter(Boolean)
   if (queries.length === 0) return []
-  let conn: { run(sql: string): Promise<Record<string, unknown>[]>; close(): Promise<void> }
+  let conn: Awaited<ReturnType<typeof connect>>
   try {
     conn = await connect(cfg, timeoutMs)
   } catch (err) {
@@ -24,11 +25,11 @@ export async function snapshotDatabase(cfg: DbConfig, timeoutMs = QUERY_TIMEOUT_
   try {
     // Read-only for the session and the transaction, so even an implicit commit stays read-only.
     if (cfg.kind === 'postgres') {
-      await conn.run('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY')
-      await conn.run('BEGIN READ ONLY')
+      await conn.exec('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY')
+      await conn.exec('BEGIN READ ONLY')
     } else {
-      await conn.run('SET SESSION TRANSACTION READ ONLY')
-      await conn.run('START TRANSACTION READ ONLY')
+      await conn.exec('SET SESSION TRANSACTION READ ONLY')
+      await conn.exec('START TRANSACTION READ ONLY')
     }
     for (const query of queries) {
       if (TX_CONTROL.test(query.replace(LEADING_COMMENTS, ''))) {
@@ -41,15 +42,15 @@ export async function snapshotDatabase(cfg: DbConfig, timeoutMs = QUERY_TIMEOUT_
         out.push({ query, error: (err as Error).message })
         if (cfg.kind === 'postgres') {
           // a failed statement aborts the Postgres transaction; start a new one
-          await conn.run('ROLLBACK')
-          await conn.run('BEGIN READ ONLY')
+          await conn.exec('ROLLBACK')
+          await conn.exec('BEGIN READ ONLY')
         }
       }
     }
   } catch (err) {
     for (const query of queries.slice(out.length)) out.push({ query, error: (err as Error).message })
   } finally {
-    await conn.run('ROLLBACK').catch(() => undefined)
+    await conn.exec('ROLLBACK').catch(() => undefined)
     await conn.close().catch(() => undefined)
   }
   return out
@@ -76,20 +77,25 @@ async function connect(cfg: DbConfig, timeoutMs = QUERY_TIMEOUT_MS) {
     })
     await client.connect()
     return {
-      // the extended protocol allows exactly one statement per query
-      run: async (sql: string) => (await client.query({ text: sql, queryMode: 'extended' } as QueryConfig)).rows ?? [],
+      /** Runs Retora's own statements. */
+      exec: async (sql: string): Promise<void> => void (await client.query(sql)),
+      /** Runs a user query; the extended protocol allows exactly one statement. */
+      run: async (sql: string): Promise<Record<string, unknown>[]> =>
+        (await client.query({ text: sql, queryMode: 'extended' } as QueryConfig)).rows ?? [],
       close: () => client.end()
     }
   }
   const mysql = await import('mysql2/promise')
-  // one statement per query: drop a multipleStatements flag from the URL (an explicit false does not override it)
+  // drop URL options that enable multiple statements (an explicit false does not override them)
   const uri = new URL(cfg.connectionString)
-  for (const key of [...uri.searchParams.keys()]) if (/^multiplestatements$/i.test(key)) uri.searchParams.delete(key)
+  for (const key of [...uri.searchParams.keys()]) if (/^(multiplestatements|flags)$/i.test(key)) uri.searchParams.delete(key)
   const c = await mysql.createConnection({ uri: uri.toString(), connectTimeout: 5000 })
   return {
-    run: async (sql: string) => {
+    exec: async (sql: string): Promise<void> => void (await c.query(sql)),
+    // execute() prepares the query, which allows exactly one statement
+    run: async (sql: string): Promise<Record<string, unknown>[]> => {
       try {
-        const [rows] = await c.query({ sql, timeout: timeoutMs })
+        const [rows] = await c.execute({ sql, timeout: timeoutMs })
         return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []
       } catch (err) {
         // a timed-out query keeps the connection busy; drop it so later calls fail fast

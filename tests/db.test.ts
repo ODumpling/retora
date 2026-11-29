@@ -51,12 +51,22 @@ describe.each(targets)('%s snapshot', (kind, url) => {
 
     const tricky = await snapshotDatabase({
       kind,
-      connectionString: kind === 'mysql' ? `${url}?multipleStatements=true` : url!,
-      queries: [`SELECT 1 AS one; COMMIT; DROP TABLE ${table}`, '/* hi */ COMMIT', 'SELECT 1 AS read_only']
+      connectionString: kind === 'mysql' ? `${url}?multipleStatements=true&flags=MULTI_STATEMENTS` : url!,
+      queries: [
+        `SELECT 1 AS one; COMMIT; DROP TABLE ${table}`,
+        '/* hi */ COMMIT',
+        '/*! COMMIT */',
+        '# c\nCOMMIT',
+        'SELECT 1 AS read_only',
+        'SELECT 1 AS ending'
+      ]
     })
     expect(tricky[0].error).toBeTruthy()
     expect(tricky[1].error).toMatch(/not allowed/)
-    expect(tricky[2].rows).toEqual([{ read_only: 1 }])
+    expect(tricky[2].error).toMatch(/not allowed/)
+    expect(tricky[3].error).toMatch(/not allowed/)
+    expect(tricky[4].rows).toEqual([{ read_only: 1 }])
+    expect(tricky[5].rows).toEqual([{ ending: 1 }])
     expect(Number((await snapshotDatabase({ kind, connectionString: url!, queries: [`SELECT count(*) AS n FROM ${table}`] }))[0].rows![0].n)).toBe(1)
     await drop()
   })

@@ -158,6 +158,13 @@ describe('record → judge → replay in Chrome', () => {
     const steps: Step[] = [{ type: 'fill', selector: '#pw', value: 'p@ss word', secret: true, at: 0 }]
     expect(maskSecrets('user=a&pw=p%40ss+word', steps)).toBe('user=a&pw=••••••')
     expect(maskSecrets('{"pw":"p@ss word"}', steps)).toBe('{"pw":"••••••"}')
+    const overlapping: Step[] = [
+      { type: 'fill', selector: '#a', value: 'abcd', secret: true, at: 0 },
+      { type: 'fill', selector: '#b', value: 'abcdefgh', secret: true, at: 0 }
+    ]
+    expect(maskSecrets('a=abcd&b=abcdefgh', overlapping)).toBe('a=••••••&b=••••••')
+    const lone: Step[] = [{ type: 'fill', selector: '#c', value: 'x\ud800y', secret: true, at: 0 }]
+    expect(() => maskSecrets('c=x', lone)).not.toThrow()
   })
 
   it('normalizes start URLs', () => {
