@@ -5,7 +5,8 @@
  */
 export function pageRecorder(): void {
   const w = window as unknown as Record<string, unknown>
-  if (w.__retoraInstalled) return
+  // Only the top frame is recorded; replay resolves selectors in the top document.
+  if (w.__retoraInstalled || window !== window.top) return
   w.__retoraInstalled = true
 
   const send = (step: Record<string, unknown>): void => {
@@ -61,9 +62,13 @@ export function pageRecorder(): void {
   // Typing is recorded as one fill per field, flushed before any other step.
   const pending = new Map<Element, string>()
   const flush = (): void => {
-    pending.forEach((value, el) => send({ type: 'fill', selector: selectorFor(el), value }))
+    pending.forEach((value, el) => {
+      const secret = el instanceof HTMLInputElement && el.type === 'password'
+      send({ type: 'fill', selector: selectorFor(el), value, ...(secret ? { secret: true } : {}) })
+    })
     pending.clear()
   }
+  w.__retoraFlush = flush // called by Retora before it reads the steps
 
   document.addEventListener(
     'input',
@@ -91,6 +96,9 @@ export function pageRecorder(): void {
     (e) => {
       const el = e.target as Element
       if (e.key === 'Enter' && el && isTextField(el) && !(el instanceof HTMLTextAreaElement)) {
+        // Enter submits the form by clicking its submit button; that click is part of this step.
+        enterForm = el.form
+        setTimeout(() => (enterForm = null), 0)
         flush()
         send({ type: 'press', selector: selectorFor(el), key: 'Enter' })
       }
@@ -98,6 +106,7 @@ export function pageRecorder(): void {
     true
   )
   let lastLabel: HTMLLabelElement | null = null
+  let enterForm: HTMLFormElement | null = null
   document.addEventListener(
     'click',
     (e) => {
@@ -110,6 +119,7 @@ export function pageRecorder(): void {
         raw.closest('a,button,input,textarea,label,summary,[role=button],[role=link],[role=tab],[role=menuitem],[onclick]') ??
         raw
       if (lastLabel && lastLabel.control === el) return
+      if (enterForm && (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.form === enterForm) return
       if (el instanceof HTMLLabelElement) {
         lastLabel = el
         setTimeout(() => (lastLabel = null), 0)
@@ -121,6 +131,7 @@ export function pageRecorder(): void {
     true
   )
   window.addEventListener('pagehide', flush, true)
+  window.addEventListener('blur', flush)
 }
 
 export const pageRecorderSource = `(${pageRecorder.toString()})()`

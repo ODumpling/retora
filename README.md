@@ -13,6 +13,10 @@ Reports are self-contained HTML files with the QA note, steps, a screenshot and,
 - **Network requests** – method, status, headers and request/response bodies (auth and cookie headers are redacted).
 - **Database snapshot** – results of your own queries against PostgreSQL or MySQL, run in a read-only transaction.
 
+Password fields are masked in the step list and reports; the saved test keeps the value so it can replay the login.
+
+Known limits: database connection strings are stored in plain text in the test file, so use a read-only database user. The in-app browser has no address bar; move between pages by using the site. Only the top frame of a page is recorded.
+
 Chrome and Edge are the user's installed browsers, driven through the DevTools protocol (`playwright-core`). Data lives in the app's user-data folder (`data/tests`, `data/reports`).
 
 ## Develop

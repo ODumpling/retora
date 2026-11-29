@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle } from '../src/main/browsers'
-import { Controller } from '../src/main/controller'
+import { Controller, normalizeUrl } from '../src/main/controller'
 import { Store } from '../src/main/store'
 import type { Step } from '../src/shared/types'
 import { startFixture } from './fixture'
@@ -69,11 +69,11 @@ describe('record → judge → replay in Chrome', () => {
       { type: 'click', selector: '#order > div > button:nth-of-type(1)', text: 'Check stock' },
       { type: 'click', selector: '#order > div > button:nth-of-type(2)', text: 'Place order' }
     ])
-    expect(site.orders).toEqual(['customer=Ada&size=l&gift=yes'])
+    expect(site.orders).toEqual(['customer=Ada&pin=&size=l&gift=yes'])
 
     const replayResult = await c.replayTest(result.test.id)
     expect(replayResult).toEqual({ ok: true })
-    expect(site.orders).toEqual(['customer=Ada&size=l&gift=yes', 'customer=Ada&size=l&gift=yes'])
+    expect(site.orders).toEqual(['customer=Ada&pin=&size=l&gift=yes', 'customer=Ada&pin=&size=l&gift=yes'])
   })
 
   it('creates a report with QA note, requests and screenshot when marked failed', async () => {
@@ -90,13 +90,72 @@ describe('record → judge → replay in Chrome', () => {
     const stock = report.network.find((n: { url: string }) => n.url.endsWith('/api/stock'))
     expect(stock).toMatchObject({ method: 'GET', status: 200, responseBody: '{"inStock":true}' })
     const submit = report.network.find((n: { url: string }) => n.url.endsWith('/submit'))
-    expect(submit).toMatchObject({ method: 'POST', postData: 'customer=Ada&size=l&gift=yes' })
+    expect(submit).toMatchObject({ method: 'POST', postData: 'customer=Ada&pin=&size=l&gift=yes' })
+    expect(stock.requestHeaders.Authorization).toBe('[redacted]')
 
     const html = await readFile(join(dir, 'reports', result.report.id, 'report.html'), 'utf8')
     expect(html).toContain('Order total missing tax')
     expect(html).toContain('/api/stock')
     expect(html).toContain('<th>Authorization</th><td>[redacted]</td>')
     expect(html).not.toContain('Bearer secret-token</td>')
+  })
+
+  it('records Enter as one submit and replays it', async () => {
+    site.orders.length = 0
+    const c = controller()
+    await c.startRecording({ name: 'Enter', startUrl: site.url, browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#order')
+    await page.click('input[name=customer]')
+    await page.keyboard.type('Bo')
+    await page.keyboard.press('Enter')
+    await page.waitForSelector('#done')
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.map((s) => s.type)).toEqual(['navigate', 'click', 'fill', 'press'])
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
+    expect(site.orders).toEqual(['customer=Bo&pin=&size=s', 'customer=Bo&pin=&size=s'])
+  })
+
+  it('keeps the last typed value and masks passwords in reports', async () => {
+    const c = controller()
+    await c.startRecording({ name: 'Pin', startUrl: site.url, browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#order')
+    await page.click('input[name=pin]')
+    await page.keyboard.type('4321') // no blur, Enter or click before finishing
+    const result = await c.finishRecording({ verdict: 'fail', qaNote: 'PIN rejected' })
+    if (result.kind !== 'report') throw new Error('expected a report')
+    const report = JSON.parse(await readFile(join(dir, 'reports', result.report.id, 'report.json'), 'utf8'))
+    expect(report.steps.at(-1)).toMatchObject({ type: 'fill', selector: 'input[name="pin"]', secret: true, value: '••••••' })
+    const html = await readFile(join(dir, 'reports', result.report.id, 'report.html'), 'utf8')
+    expect(html).not.toContain('4321')
+  })
+
+  it('waits for a disabled button to become clickable on replay', async () => {
+    const c = controller()
+    const test = {
+      id: Store.newId(),
+      name: 'Slow',
+      startUrl: site.url + 'slow',
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate' as const, url: site.url + 'slow', at: 0 },
+        { type: 'click' as const, selector: '#go', at: 0 }
+      ]
+    }
+    await store.saveTest(test)
+    expect(await c.replayTest(test.id)).toEqual({ ok: true })
+    await new Promise((r) => setTimeout(r, 200))
+    expect(site.clicks).toBe(1)
+  })
+
+  it('normalizes start URLs', () => {
+    expect(normalizeUrl('localhost:3000')).toBe('http://localhost:3000/')
+    expect(normalizeUrl('example.com/a')).toBe('https://example.com/a')
+    expect(() => normalizeUrl('javascript:alert(1)')).toThrow()
   })
 
   it('reports the failing step when a replay breaks', async () => {

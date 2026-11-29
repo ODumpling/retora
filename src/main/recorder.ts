@@ -43,7 +43,8 @@ export class Recorder {
     await s.send('Page.addScriptToEvaluateOnNewDocument', { source: pageRecorderSource })
     this.push({ type: 'navigate', url: startUrl, at: Date.now() })
     this.lastActionAt = Date.now() // redirects of the start URL are not new steps
-    await s.send('Page.navigate', { url: startUrl })
+    const res = await s.send('Page.navigate', { url: startUrl })
+    if (res.errorText) throw new Error(`Could not open ${startUrl}: ${res.errorText}`)
   }
 
   private push(step: Step): void {

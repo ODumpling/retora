@@ -5,6 +5,7 @@ const FORM = `<!doctype html><html><body>
 <h1>Order</h1>
 <form id="order" method="post" action="/submit">
   <input name="customer" placeholder="Name">
+  <input name="pin" type="password">
   <select name="size"><option value="s">Small</option><option value="l">Large</option></select>
   <label><input type="checkbox" name="gift" value="yes"> Gift wrap</label>
   <div class="actions"><button type="button" class="ping">Check stock</button><button type="submit">Place order</button></div>
@@ -18,10 +19,25 @@ document.querySelector('.ping').addEventListener('click', async () => {
 </script>
 </body></html>`
 
-/** Small site for recording tests. Records each submitted order. */
-export async function startFixture(): Promise<{ url: string; orders: string[]; close(): Promise<void> }> {
+const SLOW = `<!doctype html><button id="go" disabled>Go</button>
+<script>
+setTimeout(() => (document.getElementById('go').disabled = false), 800);
+document.getElementById('go').addEventListener('click', () => fetch('/api/clicked'));
+</script>`
+
+/** Small site for recording tests. Records each submitted order and each /slow button click. */
+export async function startFixture(): Promise<{ url: string; orders: string[]; clicks: number; close(): Promise<void> }> {
   const orders: string[] = []
+  const state = { clicks: 0 }
   const server: Server = createServer((req, res) => {
+    if (req.url === '/slow') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(SLOW)
+    }
+    if (req.url === '/api/clicked') {
+      state.clicks++
+      return res.end('ok')
+    }
     if (req.url === '/api/stock') {
       res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'sid=abc' })
       return res.end(JSON.stringify({ inStock: true }))
@@ -41,5 +57,12 @@ export async function startFixture(): Promise<{ url: string; orders: string[]; c
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   const { port } = server.address() as AddressInfo
-  return { url: `http://127.0.0.1:${port}/`, orders, close: () => new Promise((r) => server.close(() => r())) }
+  return {
+    url: `http://127.0.0.1:${port}/`,
+    orders,
+    get clicks() {
+      return state.clicks
+    },
+    close: () => new Promise((r) => server.close(() => r()))
+  }
 }

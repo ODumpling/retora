@@ -7,7 +7,7 @@ export function describeStep(step: Step): string {
     case 'click':
       return `Click ${step.text ? `“${step.text}” ` : ''}(${step.selector})`
     case 'fill':
-      return `Type “${step.value}” into ${step.selector}`
+      return `Type “${step.secret ? '••••••' : step.value}” into ${step.selector}`
     case 'select':
       return `Select “${step.value}” in ${step.selector}`
     case 'press':

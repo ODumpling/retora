@@ -10,29 +10,45 @@ const targets: [DbConfig['kind'], string | undefined][] = [
 
 describe.each(targets)('%s snapshot', (kind, url) => {
   it.skipIf(!url)('returns rows, blocks writes, and keeps going after a bad query', async () => {
-    const setup = kind === 'postgres' ? await import('pg') : null
-    if (setup) {
-      const c = new setup.Client({ connectionString: url })
-      await c.connect()
-      await c.query('DROP TABLE IF EXISTS orders; CREATE TABLE orders (id int, customer text); INSERT INTO orders VALUES (1, $$Ada$$)')
-      await c.end()
-    } else {
-      const mysql = await import('mysql2/promise')
-      const c = await mysql.createConnection({ uri: url!, multipleStatements: true })
-      await c.query("DROP TABLE IF EXISTS orders; CREATE TABLE orders (id int, customer text); INSERT INTO orders VALUES (1, 'Ada')")
-      await c.end()
+    const table = `retora_test_${Date.now()}`
+    const exec = async (sql: string): Promise<void> => {
+      if (kind === 'postgres') {
+        const { Client } = await import('pg')
+        const c = new Client({ connectionString: url })
+        await c.connect()
+        await c.query(sql)
+        await c.end()
+      } else {
+        const mysql = await import('mysql2/promise')
+        const c = await mysql.createConnection({ uri: url!, multipleStatements: true })
+        await c.query(sql)
+        await c.end()
+      }
     }
+    const drop = (): Promise<void> => exec(`DROP TABLE IF EXISTS ${table}`)
+    await exec(`CREATE TABLE ${table} (id int, customer text); INSERT INTO ${table} VALUES (1, 'Ada')`)
 
     const out = await snapshotDatabase({
       kind,
       connectionString: url!,
-      queries: ['SELECT id, customer FROM orders', "INSERT INTO orders VALUES (2, 'Eve')", 'SELECT nope FROM orders', 'SELECT count(*) AS n FROM orders', '  ']
+      queries: [
+        `SELECT id, customer FROM ${table}`,
+        `INSERT INTO ${table} VALUES (2, 'Eve')`,
+        'SELECT nope FROM nowhere',
+        'COMMIT',
+        `DROP TABLE ${table}`,
+        `SELECT count(*) AS n FROM ${table}`,
+        '  '
+      ]
     })
-    expect(out).toHaveLength(4)
+    expect(out).toHaveLength(6)
     expect(out[0].rows).toEqual([{ id: 1, customer: 'Ada' }])
     expect(out[1].error).toMatch(/read.only/i)
     expect(out[2].error).toBeTruthy()
-    expect(Number(out[3].rows![0].n)).toBe(1)
+    expect(out[3].error).toMatch(/not allowed/)
+    expect(out[4].error).toMatch(/read.only/i)
+    expect(Number(out[5].rows![0].n)).toBe(1)
+    await drop()
   })
 
   it.skipIf(!url)('reports a connection failure per query', async () => {

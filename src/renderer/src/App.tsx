@@ -53,16 +53,21 @@ export function App() {
         </NavButton>
       </nav>
       <main className="content">
-        {view === 'record' && (
+        {/* Views stay mounted so an active recording or replay survives switching tabs. */}
+        <div hidden={view !== 'record'}>
           <RecordView
             onFinished={async (r) => {
               await refresh()
               setView(r.kind === 'test' ? 'tests' : 'reports')
             }}
           />
-        )}
-        {view === 'tests' && <TestsView tests={tests} onChange={refresh} />}
-        {view === 'reports' && <ReportsView reports={reports} onChange={refresh} />}
+        </div>
+        <div hidden={view !== 'tests'}>
+          <TestsView tests={tests} onChange={refresh} />
+        </div>
+        <div hidden={view !== 'reports'}>
+          <ReportsView reports={reports} onChange={refresh} />
+        </div>
       </main>
     </div>
   )
@@ -259,7 +264,7 @@ function RecordView({ onFinished }: { onFinished: (r: RecordFinishResult) => voi
                 />
               </label>
               <label>
-                Queries, one per line (run read-only)
+                Queries, one per line (run read-only; use a read-only database user)
                 <textarea
                   rows={3}
                   value={db.queries.join('\n')}

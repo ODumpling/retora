@@ -9,10 +9,11 @@ import type {
   Step
 } from '../shared/types'
 import type { BrowserHandle } from './browsers'
-import type { CdpSession } from './cdp'
+import { evaluate, type CdpSession } from './cdp'
 import { snapshotDatabase } from './db'
 import { NetworkCapture } from './network'
 import { Recorder } from './recorder'
+import { redactHeaders } from './report'
 import { replay, StepError } from './replayer'
 import { Store } from './store'
 
@@ -30,7 +31,14 @@ interface ActiveRecording {
 export function normalizeUrl(input: string): string {
   const v = input.trim()
   if (!v) throw new Error('Enter a start URL.')
-  const url = new URL(/^[a-z][a-z\d+.-]*:/i.test(v) ? v : `https://${v}`)
+  const local = /^(localhost|127\.|\[::1\])/i.test(v)
+  let url: URL
+  try {
+    url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(v) ? v : `${local ? 'http' : 'https'}://${v}`)
+  } catch {
+    throw new Error(`Not a valid URL: ${v}`)
+  }
+  if (!['http:', 'https:', 'file:'].includes(url.protocol)) throw new Error('Use an http or https URL.')
   return url.toString()
 }
 
@@ -79,37 +87,46 @@ export class Controller {
     const a = this.active
     if (!a) throw new Error('No recording in progress.')
     if (verdict === 'fail' && !qaNote.trim()) throw new Error('Describe what failed.')
+    // Text typed just before finishing is still buffered in the page.
+    if (!a.closed) await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined)
+    // The recording stays active until saved, so a failed save can be retried.
+    const result = await this.saveRecording(a, verdict, qaNote)
     this.active = undefined
-    try {
-      if (verdict === 'pass') {
-        const test = {
-          id: Store.newId(),
-          name: a.req.name,
-          startUrl: a.req.startUrl,
-          browser: a.req.browser,
-          steps: a.recorder.steps,
-          capture: a.req.capture,
-          createdAt: Date.now()
-        }
-        await this.store.saveTest(test)
-        return { kind: 'test', test }
-      }
-      const report = await this.buildReport({
-        testName: a.req.name,
-        source: 'recording',
-        browser: a.req.browser,
+    await a.handle.close()
+    return result
+  }
+
+  private async saveRecording(
+    a: ActiveRecording,
+    verdict: RecordFinishRequest['verdict'],
+    qaNote: string
+  ): Promise<RecordFinishResult> {
+    if (verdict === 'pass') {
+      const test = {
+        id: Store.newId(),
+        name: a.req.name,
         startUrl: a.req.startUrl,
-        qaNote: qaNote.trim(),
+        browser: a.req.browser,
         steps: a.recorder.steps,
-        session: a.closed ? undefined : a.handle.session,
-        network: a.network,
-        capture: a.req.capture
-      })
-      await this.store.saveReport(report)
-      return { kind: 'report', report: summary(report) }
-    } finally {
-      await a.handle.close()
+        capture: a.req.capture,
+        createdAt: Date.now()
+      }
+      await this.store.saveTest(test)
+      return { kind: 'test', test }
     }
+    const report = await this.buildReport({
+      testName: a.req.name,
+      source: 'recording',
+      browser: a.req.browser,
+      startUrl: a.req.startUrl,
+      qaNote: qaNote.trim(),
+      steps: a.recorder.steps,
+      session: a.closed ? undefined : a.handle.session,
+      network: a.network,
+      capture: a.req.capture
+    })
+    await this.store.saveReport(report)
+    return { kind: 'report', report: summary(report) }
   }
 
   async cancelRecording(): Promise<void> {
@@ -191,11 +208,17 @@ export class Controller {
       browser: o.browser,
       startUrl: o.startUrl,
       qaNote: o.qaNote,
-      steps: o.steps,
+      steps: o.steps.map((s) => (s.type === 'fill' && s.secret ? { ...s, value: '••••••' } : s)),
       failedStepIndex: o.failedStepIndex,
       error: o.error,
       screenshot,
-      network: o.capture.network ? (o.network?.snapshot() ?? []) : undefined,
+      network: o.capture.network
+        ? (o.network?.snapshot() ?? []).map((e) => ({
+            ...e,
+            requestHeaders: redactHeaders(e.requestHeaders),
+            responseHeaders: e.responseHeaders && redactHeaders(e.responseHeaders)
+          }))
+        : undefined,
       database: o.capture.database ? await snapshotDatabase(o.capture.database) : undefined,
       createdAt: Date.now()
     }

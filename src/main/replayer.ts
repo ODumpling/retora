@@ -80,16 +80,24 @@ async function runStep(s: CdpSession, step: Step, timeoutMs: number): Promise<vo
   }
 }
 
-/** Polls until the selector matches a visible element. Survives navigations mid-poll. */
+/**
+ * Polls until the selector matches an element. In 'center' mode the element must also be
+ * visible, enabled and the topmost element at its centre, so the click reaches it.
+ * Survives navigations mid-poll.
+ */
 async function waitFor<T>(s: CdpSession, selector: string, timeoutMs: number, mode: 'center' | 'exists'): Promise<T> {
   const expr = `(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return null;
     if (${JSON.stringify(mode)} === 'exists') return true;
+    if (el.disabled || el.closest('fieldset:disabled')) return null;
     el.scrollIntoView({ block: 'center', inline: 'center' });
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) return null;
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || !(hit === el || el.contains(hit) || (el instanceof HTMLLabelElement && el.control === hit))) return null;
+    return { x, y };
   })()`
   const deadline = Date.now() + timeoutMs
   let lastError = ''
@@ -102,7 +110,8 @@ async function waitFor<T>(s: CdpSession, selector: string, timeoutMs: number, mo
     }
     await sleep(100)
   }
-  throw new Error(`Element not found: ${selector}${lastError ? ` (${lastError})` : ''}`)
+  const what = mode === 'center' ? 'Element not found or not clickable' : 'Element not found'
+  throw new Error(`${what}: ${selector}${lastError ? ` (${lastError})` : ''}`)
 }
 
 /** Gives any navigation started by the last step time to begin, then waits for it to load. */

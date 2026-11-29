@@ -33,11 +33,11 @@ async function recordInApp(name: string, dbUrl?: string): Promise<Page> {
   await ui.getByRole('button', { name: 'Record', exact: true }).click()
   await ui.getByLabel('Test name').fill(name)
   await ui.getByLabel('Start URL').fill(site.url)
-  await ui.getByText('In-app browser').click()
+  await ui.getByText('In-app browser', { exact: true }).click()
   if (dbUrl) {
     await ui.getByLabel('Database snapshot').check()
     await ui.getByLabel('Connection string').fill(dbUrl)
-    await ui.getByLabel('Queries, one per line (run read-only)').fill('SELECT 1 AS ok')
+    await ui.getByLabel(/^Queries, one per line/).fill('SELECT 1 AS ok')
     await ui.getByRole('button', { name: 'Test connection' }).click()
     await ui.waitForSelector('text=Connected.')
   }
@@ -67,13 +67,16 @@ it('records in the in-app browser, saves on pass, and replays', async () => {
     'Click “Place order” (#order > div > button:nth-of-type(2))'
   ])
   if (shots) await ui.screenshot({ path: join(shots, '2-recording.png') })
+  // switching tabs mid-recording keeps the recording
+  await ui.getByRole('button', { name: 'Tests', exact: true }).click()
+  await ui.getByRole('button', { name: 'Record', exact: true }).click()
   await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
   await ui.waitForSelector('text=Order as Grace')
-  expect(site.orders).toEqual(['customer=Grace&size=s'])
+  expect(site.orders).toEqual(['customer=Grace&pin=&size=s'])
 
   await ui.getByRole('button', { name: 'Replay', exact: true }).click()
   await ui.waitForSelector('.ok:has-text("Passed")')
-  expect(site.orders).toEqual(['customer=Grace&size=s', 'customer=Grace&size=s'])
+  expect(site.orders).toEqual(['customer=Grace&pin=&size=s', 'customer=Grace&pin=&size=s'])
   if (shots) await ui.screenshot({ path: join(shots, '3-tests.png') })
 })
 

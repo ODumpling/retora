@@ -3,7 +3,7 @@ export type BrowserKind = 'chrome' | 'msedge' | 'inapp'
 export type Step =
   | { type: 'navigate'; url: string; at: number }
   | { type: 'click'; selector: string; text?: string; at: number }
-  | { type: 'fill'; selector: string; value: string; at: number }
+  | { type: 'fill'; selector: string; value: string; secret?: boolean; at: number }
   | { type: 'select'; selector: string; value: string; at: number }
   | { type: 'press'; selector: string; key: 'Enter'; at: number }
 

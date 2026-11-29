@@ -12,7 +12,7 @@
     "test": "vitest run",
     "dist:mac": "electron-vite build && electron-builder --mac",
     "dist:win": "electron-vite build && electron-builder --win",
-    "e2e": "electron-vite build && RETORA_E2E=1 vitest run"
+    "e2e": "electron-vite build && vitest run -c vitest.e2e.config.mts"
   },
   "build": {
     "appId": "app.retora",
