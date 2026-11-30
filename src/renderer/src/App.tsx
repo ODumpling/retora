@@ -83,7 +83,12 @@ export function App() {
           {session ? 'Back to recording' : 'New recording'}
         </Button>
         <nav aria-label="Sections" className="flex flex-col gap-0.5">
-          <NavItem icon={<List />} active={view === 'tests'} onClick={() => showTests(scope)} aside={<Count n={tests.length} />}>
+          <NavItem
+            icon={<List />}
+            active={view === 'tests'}
+            // From another tab, come back to what was open, editor included; on the tab, go back to the list.
+            onClick={() => (view === 'tests' ? showTests(scope) : setView('tests'))}
+            aside={<Count n={tests.length} />}>
             Tests
           </NavItem>
           {session && (

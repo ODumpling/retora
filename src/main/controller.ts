@@ -206,6 +206,7 @@ export class Controller {
 
   /** Stops recording what the user does in the page, say to set something up that the test shouldn't repeat. */
   async pauseRecording(): Promise<void> {
+    this.picks++ // pausing ends a pick, including one still being set up
     await this.requireOpenRecording().recorder.pause()
   }
 
