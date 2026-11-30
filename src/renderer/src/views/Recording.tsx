@@ -27,6 +27,8 @@ export function RecordingView(props: {
 }) {
   const { session, steps, browserClosed, paused, setPaused } = props
   const [judging, setJudging] = useState(false)
+  /** Judging paused the recording, so going back resumes it. False if the user had paused it themselves. */
+  const [pausedForJudge, setPausedForJudge] = useState(false)
   /** The QA note as typed, kept when going back to the recording. Null until edited. */
   const [qaDraft, setQaDraft] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -101,11 +103,18 @@ export function RecordingView(props: {
           <Button
             size="sm"
             disabled={busy}
-            onClick={() => {
-              // A pick still waiting in the page would outlive its Cancel button.
-              void api.invoke('record:pick-cancel')
-              setJudging(true)
-            }}
+            onClick={() =>
+              run(async () => {
+                // What the user does while judging, like opening a tab to look, isn't part of the test. Pausing also ends a pick.
+                const pause = !browserClosed && !paused
+                if (pause) {
+                  await api.invoke('record:pause')
+                  setPaused(true)
+                }
+                setPausedForJudge(pause)
+                setJudging(true)
+              })
+            }
           >
             Finish and judge
             <ArrowRight />
@@ -121,6 +130,13 @@ export function RecordingView(props: {
       {header}
       {browserClosed ? (
         <Banner tone="muted">The browser was closed. You can still mark the result.</Banner>
+      ) : judging && pausedForJudge ? (
+        <Banner tone="warning">
+          <span>
+            Paused while you judge. What you do in the browser isn’t added to the test. If you go back to recording from another page, the test goes
+            straight there on replay.
+          </span>
+        </Banner>
       ) : paused ? (
         <Banner tone="warning">
           <span>
@@ -137,7 +153,16 @@ export function RecordingView(props: {
             setQaDraft={setQaDraft}
             session={session}
             steps={steps}
-            onBack={() => setJudging(false)}
+            onBack={() =>
+              run(async () => {
+                if (pausedForJudge && !browserClosed) {
+                  await api.invoke('record:resume')
+                  setPaused(false)
+                }
+                setPausedForJudge(false)
+                setJudging(false)
+              })
+            }
             busy={busy}
             onFinish={(req) =>
               run(async () => {
@@ -531,7 +556,7 @@ function Judge(props: {
 
   return (
     <div>
-      <Button variant="ghost" size="xs" className="-ml-2 mb-1 text-muted-foreground" onClick={props.onBack}>
+      <Button variant="ghost" size="xs" className="-ml-2 mb-1 text-muted-foreground" disabled={props.busy} onClick={props.onBack}>
         <ArrowLeft />
         Back to recording
       </Button>
