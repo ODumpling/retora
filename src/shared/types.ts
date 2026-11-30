@@ -71,7 +71,7 @@ export interface CaptureOptions {
   database: DbConfig | null
 }
 
-/** A set of tests, such as "Farm House". Its groups hold the tests. */
+/** A set of tests, such as "Farm House". Tests sit in the suite itself or in one of its groups. */
 export interface TestSuite {
   id: string
   name: string
@@ -84,10 +84,18 @@ export interface TestGroup {
   name: string
 }
 
+/** Where a test sits: a suite, and optionally one of its groups. */
+export interface TestPlace {
+  suiteId: string
+  groupId?: string
+}
+
 export interface TestCase {
   id: string
   name: string
-  /** The group the test belongs to. Missing, or naming a group that no longer exists: ungrouped. */
+  /** The suite the test belongs to. Missing, or naming a suite that no longer exists: not in a suite. */
+  suiteId?: string
+  /** The group in that suite, if any. (Tests saved before suite-only tests existed have only this.) */
   groupId?: string
   startUrl: string
   browser: BrowserKind
@@ -148,8 +156,8 @@ export interface ReportSummary {
 
 export interface RecordStartRequest {
   name: string
-  /** Group to save the test in. */
-  groupId?: string
+  /** Suite, and optionally group, to save the test in. */
+  place?: TestPlace
   startUrl: string
   browser: BrowserKind
   capture: CaptureOptions

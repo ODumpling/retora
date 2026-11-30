@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
-import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, TestEdit } from '../shared/types'
+import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, TestEdit, TestPlace } from '../shared/types'
 import { launchBrowser, type BrowserHandle, type LaunchOptions } from './browsers'
 import { fromElectronDebugger } from './cdp'
 import { Controller } from './controller'
@@ -64,7 +64,7 @@ app.whenReady().then(() => {
   ipcMain.handle('tests:rename', (_e, req: { id: string; name: string }) => store.renameTest(req.id, req.name))
   ipcMain.handle('tests:update', (_e, id: string, edit: TestEdit) => controller.updateTest(id, edit))
   ipcMain.handle('tests:delete', (_e, id: string) => store.deleteTest(id))
-  ipcMain.handle('tests:move', (_e, req: { testId: string; groupId: string | null }) => store.moveTest(req.testId, req.groupId))
+  ipcMain.handle('tests:move', (_e, req: { testId: string; place: TestPlace | null }) => store.moveTest(req.testId, req.place))
   ipcMain.handle('suites:list', () => store.listSuites())
   ipcMain.handle('suites:create', (_e, name: string) => store.createSuite(name))
   ipcMain.handle('suites:delete', (_e, id: string) => controller.deleteSuite(id))
