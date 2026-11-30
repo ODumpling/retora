@@ -179,6 +179,15 @@ export interface ReportSummary {
   /** Name of the environment a replay ran against; missing for the recorded site and older reports. */
   environment?: string
   createdAt: number
+  /** What the report holds, for the list. */
+  steps: number
+  unmetChecks: number
+  /** Whether report.html has a video of the run. False for reports saved before this was stored. */
+  video: boolean
+  /** Requests report.html lists by step; missing when network capture was off. */
+  requests?: number
+  /** Whether a database query returned rows (possibly none). False when every query failed. */
+  database: boolean
 }
 
 export interface RecordStartRequest {

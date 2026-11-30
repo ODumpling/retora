@@ -133,6 +133,10 @@ it('creates a failure report with the QA note', async () => {
   expect(video.steps).toHaveLength(report.steps.length)
   expect(html.match(/<img loading="lazy"/g)).toHaveLength(report.steps.length)
   expect(report.network.some((n: { url: string; status: number }) => n.url.endsWith('/api/stock') && n.status === 200)).toBe(true)
+  // the list says what the report holds
+  const pills = await ui.getByRole('list', { name: 'Report contents' }).first().getByRole('listitem').allTextContents()
+  const listed = html.match(/<h2>Requests by step \((\d+)\)<\/h2>/)![1]
+  expect(pills).toEqual([`${report.steps.length} steps`, 'Step-by-step + Video', `Network (${listed})`, ...(pg ? ['DB snapshot'] : [])])
 })
 
 it('captures a value and checks it at checkout', async () => {

@@ -24,7 +24,7 @@ import { Recorder } from './recorder'
 import { redactHeaders } from './report'
 import { readTextNow, replay, StepError, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
-import { placeFields, reportSummary, Store } from './store'
+import { hasVideo, placeFields, reportSummary, Store } from './store'
 import { normalizeUrl, retarget } from './urls'
 
 export type Launcher = (kind: BrowserKind, opts: LaunchOptions) => Promise<BrowserHandle>
@@ -293,7 +293,7 @@ export class Controller {
       capture: a.req.capture
     })
     await this.store.saveReport(report)
-    return { kind: 'report', report: reportSummary(report), ...(test ? { test } : {}) }
+    return { kind: 'report', report: reportSummary(report, hasVideo(report)), ...(test ? { test } : {}) }
   }
 
   async cancelRecording(): Promise<void> {

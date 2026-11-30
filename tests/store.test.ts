@@ -1,9 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Store } from '../src/main/store'
-import type { LastReplay, Step, TestCase } from '../src/shared/types'
+import type { LastReplay, NetworkEntry, Report, Step, TestCase } from '../src/shared/types'
 
 let dir: string
 let store: Store
@@ -39,7 +39,7 @@ it('lists the environment a replay ran against, and none for older reports', asy
   await store.saveReport({ ...base, id: 'old', createdAt: 1 })
   await store.saveReport({ ...base, id: 'new', environment: { name: 'Staging', baseUrl: 'https://staging.example.com' }, createdAt: 2 })
   const [newer, older] = await store.listReports()
-  expect(newer).toEqual({ id: 'new', testName: 'Checkout', source: 'replay', qaNote: '', environment: 'Staging', createdAt: 2 })
+  expect(newer).toEqual({ id: 'new', testName: 'Checkout', source: 'replay', qaNote: '', environment: 'Staging', createdAt: 2, steps: 0, unmetChecks: 0, video: false, database: false })
   expect(older).not.toHaveProperty('environment')
 })
 
@@ -71,4 +71,44 @@ describe('last replay', () => {
     await store.saveLastReplay(test.id, { steps, browser: test.browser }, last)
     expect(await store.listTests()).toEqual([])
   })
+})
+
+it('lists what each report holds', async () => {
+  const request = (startedAt: number): NetworkEntry => ({ requestId: String(startedAt), method: 'GET', url: 'https://example.com/api', resourceType: 'Fetch', requestHeaders: {}, startedAt })
+  const base: Report = {
+    id: Store.newId(),
+    testName: 'Checkout',
+    source: 'replay',
+    browser: 'chrome',
+    startUrl: 'https://example.com',
+    qaNote: 'Total is wrong',
+    steps: [
+      { type: 'navigate', url: 'https://example.com', at: 1000 },
+      { type: 'check', selector: '#total', expected: '$10', match: 'equals', at: 2000, result: { ok: false, expected: '$10', actual: '$12' } },
+      { type: 'check', selector: '#name', expected: 'Ada', match: 'contains', at: 3000, result: { ok: true, expected: 'Ada', actual: 'Ada' } },
+      { type: 'check', selector: '#tax', expected: '$1', match: 'equals', at: 4000 }
+    ],
+    frames: [{ at: 1000, data: '' }],
+    // the second request is polling the report leaves out
+    network: [request(1100), request(60000)],
+    database: [{ query: 'SELECT 1', rows: [] }],
+    createdAt: 2
+  }
+  await store.saveReport(base)
+  const bare = { ...base, id: Store.newId(), steps: base.steps.slice(0, 1), frames: undefined, network: undefined, database: [{ query: 'SELECT 1', error: 'Connection failed' }], createdAt: 1 }
+  await store.saveReport(bare)
+  const list = await store.listReports()
+  expect(list).toMatchObject([
+    { id: base.id, steps: 4, unmetChecks: 1, video: true, requests: 1, database: true },
+    { id: bare.id, steps: 1, unmetChecks: 0, video: false, database: false }
+  ])
+  expect(list[1]).not.toHaveProperty('requests')
+})
+
+it('lists a report saved before contents were stored as having no video', async () => {
+  const id = Store.newId()
+  await mkdir(join(dir, 'reports', id), { recursive: true })
+  const old = { id, testName: 'Old', source: 'recording', browser: 'chrome', startUrl: 'https://example.com', qaNote: '', steps: [], createdAt: 1 }
+  await writeFile(join(dir, 'reports', id, 'report.json'), JSON.stringify(old))
+  expect(await store.listReports()).toEqual([{ id, testName: 'Old', source: 'recording', qaNote: '', createdAt: 1, steps: 0, unmetChecks: 0, video: false, database: false }])
 })

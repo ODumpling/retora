@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { CircleAlert, X } from 'lucide-react'
 import type { ReportSummary } from '../../../shared/types'
-import { api, formatDate } from '@/lib/app'
+import { api, formatDate, plural } from '@/lib/app'
 import { markSeen } from '@/lib/utils'
 import { PageHead, useConfirm } from '@/components/common'
 import { Badge } from '@/components/ui/badge'
@@ -9,6 +9,17 @@ import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 type Filter = 'all' | 'replay' | 'recording'
+
+/** Labels for what a report holds. */
+function contents(r: ReportSummary): string[] {
+  return [
+    plural(r.steps, 'step'),
+    ...(r.unmetChecks ? [plural(r.unmetChecks, 'unmet check')] : []),
+    r.video ? 'Step-by-step + Video' : 'Step-by-step',
+    ...(r.requests !== undefined ? [`Network (${r.requests})`] : []),
+    ...(r.database ? ['DB snapshot'] : [])
+  ]
+}
 
 export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; onChange: () => Promise<unknown> }) {
   const [filter, setFilter] = useState<Filter>('all')
@@ -63,6 +74,13 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
                   <span className="ml-auto text-xs text-muted-foreground">{formatDate(r.createdAt)}</span>
                 </div>
                 <p className="note mt-1 line-clamp-2 text-muted-foreground">{r.qaNote}</p>
+                <ul className="contents-list mt-2 flex flex-wrap gap-1.5" aria-label="Report contents">
+                  {contents(r).map((label) => (
+                    <li key={label}>
+                      <Badge variant="muted">{label}</Badge>
+                    </li>
+                  ))}
+                </ul>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 <Button size="sm" onClick={() => api.invoke('reports:open', r.id)}>
