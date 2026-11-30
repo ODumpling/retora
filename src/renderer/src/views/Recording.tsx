@@ -28,7 +28,7 @@ export function RecordingView(props: {
   const { session, steps, browserClosed, paused, setPaused } = props
   const [judging, setJudging] = useState(false)
   /** Judging paused the recording, so going back resumes it. False if the user had paused it themselves. */
-  const pausedForJudge = useRef(false)
+  const [pausedForJudge, setPausedForJudge] = useState(false)
   /** The QA note as typed, kept when going back to the recording. Null until edited. */
   const [qaDraft, setQaDraft] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -106,11 +106,12 @@ export function RecordingView(props: {
             onClick={() =>
               run(async () => {
                 // What the user does while judging, like opening a tab to look, isn't part of the test. Pausing also ends a pick.
-                pausedForJudge.current = !browserClosed && !paused
-                if (pausedForJudge.current) {
+                const pause = !browserClosed && !paused
+                if (pause) {
                   await api.invoke('record:pause')
                   setPaused(true)
                 }
+                setPausedForJudge(pause)
                 setJudging(true)
               })
             }
@@ -129,7 +130,7 @@ export function RecordingView(props: {
       {header}
       {browserClosed ? (
         <Banner tone="muted">The browser was closed. You can still mark the result.</Banner>
-      ) : judging && pausedForJudge.current ? (
+      ) : judging && pausedForJudge ? (
         <Banner tone="warning">
           <span>
             Paused while you judge. What you do in the browser isn’t added to the test. If you go back to recording from another page, the test goes
@@ -154,11 +155,11 @@ export function RecordingView(props: {
             steps={steps}
             onBack={() =>
               run(async () => {
-                if (pausedForJudge.current && !browserClosed) {
+                if (pausedForJudge && !browserClosed) {
                   await api.invoke('record:resume')
                   setPaused(false)
                 }
-                pausedForJudge.current = false
+                setPausedForJudge(false)
                 setJudging(false)
               })
             }

@@ -35,7 +35,10 @@ afterAll(async () => {
 
 const nav = (name: string) => ui.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: new RegExp(`^${name}`) })
 const tree = (name: string) => ui.getByRole('navigation', { name: 'Suites' }).getByRole('button', { name: new RegExp(`^${name}`) })
-const judge = () => ui.getByRole('button', { name: 'Finish and judge' }).click()
+const judge = async () => {
+  await ui.getByRole('button', { name: 'Finish and judge' }).click()
+  await ui.getByRole('heading', { name: 'Judge the run' }).waitFor()
+}
 /** Opens the new recording dialog and fills it in. */
 async function newRecording(name: string, url: string): Promise<void> {
   await ui.getByRole('button', { name: 'New recording', exact: true }).click()
@@ -301,7 +304,7 @@ it('pauses recording while judging and resumes on going back', async () => {
   await browserWin.selectOption('select[name=size]', 'l')
   await browserWin.click('.ping')
   await browserWin.waitForSelector('#stock:has-text("In stock")')
-  if (shots) await ui.screenshot({ path: join(shots, '6-judge-paused.png') })
+  if (shots) await ui.screenshot({ path: join(shots, '12b-judge-paused.png') })
 
   await ui.getByRole('region', { name: 'Recording' }).getByRole('button', { name: 'Back to recording' }).click()
   await ui.getByRole('button', { name: 'Pause recording' }).waitFor() // recording again
@@ -309,6 +312,13 @@ it('pauses recording while judging and resumes on going back', async () => {
   await ui.waitForSelector('.steps li:nth-child(4)')
   // nothing from judging, and no step to the page since it didn't change
   expect(await ui.locator('.steps .desc').allTextContents()).toEqual([...recorded, 'Click “Place order” (#order > div > button:nth-of-type(2))'])
+
+  // paused by hand, it stays paused after judging
+  await ui.getByRole('button', { name: 'Pause recording' }).click()
+  await judge()
+  await ui.waitForSelector('text=Paused. What you do in the browser isn’t recorded until you resume.')
+  await ui.getByRole('region', { name: 'Recording' }).getByRole('button', { name: 'Back to recording' }).click()
+  await ui.getByRole('button', { name: 'Resume recording' }).waitFor()
   await ui.getByRole('button', { name: 'Discard' }).click()
   await ui.getByRole('button', { name: 'New recording', exact: true }).waitFor()
 })
