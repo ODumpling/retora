@@ -71,9 +71,24 @@ export interface CaptureOptions {
   database: DbConfig | null
 }
 
+/** A set of tests, such as "Farm House". Its groups hold the tests. */
+export interface TestSuite {
+  id: string
+  name: string
+  groups: TestGroup[]
+}
+
+/** Tests for one area of a suite, such as "Eggs". */
+export interface TestGroup {
+  id: string
+  name: string
+}
+
 export interface TestCase {
   id: string
   name: string
+  /** The group the test belongs to. Missing, or naming a group that no longer exists: ungrouped. */
+  groupId?: string
   startUrl: string
   browser: BrowserKind
   steps: Step[]
@@ -133,6 +148,8 @@ export interface ReportSummary {
 
 export interface RecordStartRequest {
   name: string
+  /** Group to save the test in. */
+  groupId?: string
   startUrl: string
   browser: BrowserKind
   capture: CaptureOptions

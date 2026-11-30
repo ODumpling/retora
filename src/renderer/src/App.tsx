@@ -14,7 +14,8 @@ import type {
   ReportSummary,
   Step,
   TestCase,
-  TestEdit
+  TestEdit,
+  TestSuite
 } from '../../shared/types'
 
 type View = 'record' | 'tests' | 'reports'
@@ -33,8 +34,10 @@ export function App() {
   const [view, setView] = useState<View>('record')
   const [tests, setTests] = useState<TestCase[]>([])
   const [reports, setReports] = useState<ReportSummary[]>([])
+  const [suites, setSuites] = useState<TestSuite[]>([])
 
   const refresh = useCallback(async () => {
+    setSuites(await api.invoke<TestSuite[]>('suites:list'))
     setTests(await api.invoke<TestCase[]>('tests:list'))
     setReports(await api.invoke<ReportSummary[]>('reports:list'))
   }, [])
@@ -61,6 +64,7 @@ export function App() {
         {/* Views stay mounted so an active recording or replay survives switching tabs. */}
         <div hidden={view !== 'record'}>
           <RecordView
+            suites={suites}
             onFinished={async (r) => {
               await refresh()
               setView(r.kind === 'test' ? 'tests' : 'reports')
@@ -68,7 +72,7 @@ export function App() {
           />
         </div>
         <div hidden={view !== 'tests'}>
-          <TestsView tests={tests} onChange={refresh} />
+          <TestsView suites={suites} tests={tests} onChange={refresh} />
         </div>
         <div hidden={view !== 'reports'}>
           <ReportsView reports={reports} onChange={refresh} />
@@ -87,8 +91,9 @@ function NavButton(props: { active: boolean; onClick: () => void; count?: number
   )
 }
 
-function RecordView({ onFinished }: { onFinished: (r: RecordFinishResult) => void }) {
+function RecordView({ suites, onFinished }: { suites: TestSuite[]; onFinished: (r: RecordFinishResult) => void }) {
   const [name, setName] = useState('')
+  const [groupId, setGroupId] = useState('')
   const [startUrl, setStartUrl] = useState('')
   const [browser, setBrowser] = useState<BrowserKind>('chrome')
   const [network, setNetwork] = useState(true)
@@ -129,7 +134,13 @@ function RecordView({ onFinished }: { onFinished: (r: RecordFinishResult) => voi
 
   const start = (): Promise<void> =>
     run(async () => {
-      const req: RecordStartRequest = { name, startUrl, browser, capture: { network, database: useDb ? db : null } }
+      const req: RecordStartRequest = {
+        name,
+        ...(groupId && findGroup(suites, groupId) ? { groupId } : {}),
+        startUrl,
+        browser,
+        capture: { network, database: useDb ? db : null }
+      }
       setSteps([])
       setBrowserClosed(false)
       setPaused(false)
@@ -163,6 +174,7 @@ function RecordView({ onFinished }: { onFinished: (r: RecordFinishResult) => voi
         <header className="head">
           <div>
             <h1>{name}</h1>
+            {groupId && findGroup(suites, groupId) && <p className="sub">{groupPath(suites, groupId)}</p>}
             <p className="sub">
               {browserClosed ? (
                 <>The browser was closed. You can still mark the result.</>
@@ -296,8 +308,15 @@ function RecordView({ onFinished }: { onFinished: (r: RecordFinishResult) => voi
       >
         <label>
           Test name
-          <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Checkout with saved card" />
+          <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Add an egg to the basket" />
         </label>
+        <div className="field">
+          <label htmlFor="record-group">Group</label>
+          <GroupSelect id="record-group" suites={suites} value={findGroup(suites, groupId) ? groupId : ''} disabled={busy} onChange={setGroupId} />
+          {!suites.some((s) => s.groups.length) && (
+            <span className="muted hint">To group tests, create a suite and a group in the Tests tab.</span>
+          )}
+        </div>
         <label>
           Start URL
           <input required value={startUrl} onChange={(e) => setStartUrl(e.target.value)} placeholder="https://staging.example.com" />
@@ -587,11 +606,84 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
 
 const checkCount = (t: TestCase): number => t.steps.filter((s) => s.type === 'check').length
 
-function TestsView({ tests, onChange }: { tests: TestCase[]; onChange: () => Promise<void> }) {
+function findGroup(suites: TestSuite[], groupId: string | undefined): { suite: TestSuite; group: TestSuite['groups'][number] } | undefined {
+  for (const suite of suites) {
+    const group = suite.groups.find((g) => g.id === groupId)
+    if (group) return { suite, group }
+  }
+}
+
+const groupPath = (suites: TestSuite[], groupId: string): string => {
+  const found = findGroup(suites, groupId)
+  return found ? `${found.suite.name} › ${found.group.name}` : ''
+}
+
+/** Picks a group, by suite. The empty value is no group. */
+function GroupSelect(props: { id?: string; label?: string; suites: TestSuite[]; value: string; disabled?: boolean; onChange: (groupId: string) => void }) {
+  return (
+    <select id={props.id} aria-label={props.label} value={props.value} disabled={props.disabled} onChange={(e) => props.onChange(e.target.value)}>
+      <option value="">No group</option>
+      {props.suites
+        .filter((s) => s.groups.length)
+        .map((s) => (
+          <optgroup key={s.id} label={s.name}>
+            {s.groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+    </select>
+  )
+}
+
+/** A one-field form for naming a new suite or group. */
+function NameForm(props: { label: string; placeholder: string; submit: string; onSubmit: (name: string) => Promise<void>; onCancel: () => void }) {
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  return (
+    <form
+      className="nameform"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        setBusy(true)
+        setError('')
+        try {
+          await props.onSubmit(name)
+        } catch (err) {
+          setError(errorText(err))
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      <div className="row">
+        <label className="grow">
+          {props.label}
+          <input autoFocus required value={name} onChange={(e) => setName(e.target.value)} placeholder={props.placeholder} />
+        </label>
+        <button type="button" className="ghost" onClick={props.onCancel}>
+          Cancel
+        </button>
+        <button type="submit" className="primary" disabled={busy || !name.trim()}>
+          {props.submit}
+        </button>
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </form>
+  )
+}
+
+function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: TestCase[]; onChange: () => Promise<void> }) {
   const [running, setRunning] = useState<string | null>(null)
   const [progress, setProgress] = useState<{ index: number; total: number } | null>(null)
   const [results, setResults] = useState<Record<string, ReplayResult | { ok: false; error: string }>>({})
   const [editing, setEditing] = useState<TestCase | null>(null)
+  /** Which name form is open: a new suite, or a new group in the suite with this id. */
+  const [adding, setAdding] = useState<'suite' | string | null>(null)
+  const [error, setError] = useState('')
 
   useEffect(() => api.on('replay:progress', (p: { index: number; total: number }) => setProgress(p)), [])
 
@@ -625,69 +717,172 @@ function TestsView({ tests, onChange }: { tests: TestCase[]; onChange: () => Pro
     )
   }
 
+  const act = async (fn: () => Promise<unknown>): Promise<void> => {
+    setError('')
+    try {
+      await fn()
+    } catch (err) {
+      setError(errorText(err))
+    }
+    await onChange()
+  }
+
+  const inGroup = (groupId: string): TestCase[] => tests.filter((t) => t.groupId === groupId)
+  const ungrouped = tests.filter((t) => !findGroup(suites, t.groupId))
+
+  const row = (t: TestCase) => {
+    const r = results[t.id]
+    return (
+      <li key={t.id}>
+        <div className="grow">
+          <div className="title">{t.name}</div>
+          <div className="muted">
+            {t.steps.length} steps
+            {checkCount(t) ? ` · ${checkCount(t)} check${checkCount(t) === 1 ? '' : 's'}` : ''} · {browserLabel(t.browser)} ·{' '}
+            {formatDate(t.createdAt)}
+          </div>
+          {running === t.id && progress && (
+            <div className="muted" aria-live="polite">
+              Step {progress.index + 1} of {progress.total}
+            </div>
+          )}
+          {r && running !== t.id && (
+            <div className={r.ok ? 'ok' : 'error'} role="status">
+              {r.ok ? `Passed${'checks' in r && r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}` : `Failed${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}` : ''}: ${r.error}`}
+              {'reportId' in r && r.reportId && (
+                <button className="link" onClick={() => api.invoke('reports:open', r.reportId)}>
+                  Open report
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        {suites.some((s) => s.groups.length) && (
+          <GroupSelect
+            label={`Group for ${t.name}`}
+            suites={suites}
+            value={findGroup(suites, t.groupId) ? t.groupId! : ''}
+            disabled={running === t.id}
+            onChange={(groupId) => act(() => api.invoke('tests:move', { testId: t.id, groupId: groupId || null }))}
+          />
+        )}
+        <button className="primary" disabled={running !== null} onClick={() => runTest(t, false)}>
+          {running === t.id ? 'Replaying…' : 'Replay'}
+        </button>
+        <button className="ghost" disabled={running !== null} title="Replay with the browser showing" onClick={() => runTest(t, true)}>
+          Watch replay
+        </button>
+        <button className="ghost" disabled={running !== null} onClick={() => setEditing(t)}>
+          Edit
+        </button>
+        <button
+          className="ghost"
+          disabled={running !== null}
+          onClick={async () => {
+            if (confirm(`Delete “${t.name}”?`)) await act(() => api.invoke('tests:delete', t.id))
+          }}
+        >
+          Delete
+        </button>
+      </li>
+    )
+  }
+
   return (
     <section className="panel">
       <header className="head">
         <div>
           <h1>Tests</h1>
-          <p className="sub">Passed recordings you can replay. Replays run in the background; watch one to see the browser.</p>
+          <p className="sub">Passed recordings you can replay, in suites and groups. Replays run in the background; watch one to see the browser.</p>
         </div>
+        <button className="ghost" onClick={() => setAdding('suite')}>
+          New suite
+        </button>
       </header>
-      {tests.length === 0 ? (
-        <p className="empty">No tests yet. Record a run and mark it passed to save it here.</p>
-      ) : (
-        <ul className="list">
-          {tests.map((t) => {
-            const r = results[t.id]
+      {adding === 'suite' && (
+        <NameForm
+          label="Suite name"
+          placeholder="Farm House"
+          submit="Create suite"
+          onCancel={() => setAdding(null)}
+          onSubmit={async (name) => {
+            await api.invoke('suites:create', name)
+            setAdding(null)
+            await onChange()
+          }}
+        />
+      )}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      {suites.length === 0 && tests.length === 0 && (
+        <p className="empty">No tests yet. Record a run and mark it passed to save it here. Create a suite to group your tests.</p>
+      )}
+      {suites.map((suite) => (
+        <section key={suite.id} className="suite" aria-labelledby={`suite-${suite.id}`}>
+          <header className="row">
+            <h2 id={`suite-${suite.id}`} className="grow">
+              {suite.name}
+            </h2>
+            <button className="ghost" aria-label={`New group in ${suite.name}`} onClick={() => setAdding(suite.id)}>
+              New group
+            </button>
+            <button
+              className="ghost"
+              aria-label={`Delete suite ${suite.name}`}
+              // Only an empty suite is deleted, so there's nothing to confirm.
+              onClick={() => act(() => api.invoke('suites:delete', suite.id))}
+            >
+              Delete suite
+            </button>
+          </header>
+          {adding === suite.id && (
+            <NameForm
+              label="Group name"
+              placeholder="Eggs"
+              submit="Create group"
+              onCancel={() => setAdding(null)}
+              onSubmit={async (name) => {
+                await api.invoke('groups:create', { suiteId: suite.id, name })
+                setAdding(null)
+                await onChange()
+              }}
+            />
+          )}
+          {suite.groups.length === 0 && adding !== suite.id && <p className="muted">No groups yet. Add one, such as “Eggs”, to put tests in.</p>}
+          {suite.groups.map((group) => {
+            const groupTests = inGroup(group.id)
             return (
-              <li key={t.id}>
-                <div className="grow">
-                  <div className="title">{t.name}</div>
-                  <div className="muted">
-                    {t.steps.length} steps
-                    {checkCount(t) ? ` · ${checkCount(t)} check${checkCount(t) === 1 ? '' : 's'}` : ''} · {browserLabel(t.browser)} ·{' '}
-                    {formatDate(t.createdAt)}
-                  </div>
-                  {running === t.id && progress && (
-                    <div className="muted" aria-live="polite">
-                      Step {progress.index + 1} of {progress.total}
-                    </div>
-                  )}
-                  {r && running !== t.id && (
-                    <div className={r.ok ? 'ok' : 'error'} role="status">
-                      {r.ok ? `Passed${'checks' in r && r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}` : `Failed${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}` : ''}: ${r.error}`}
-                      {'reportId' in r && r.reportId && (
-                        <button className="link" onClick={() => api.invoke('reports:open', r.reportId)}>
-                          Open report
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-                <button className="primary" disabled={running !== null} onClick={() => runTest(t, false)}>
-                  {running === t.id ? 'Replaying…' : 'Replay'}
-                </button>
-                <button className="ghost" disabled={running !== null} title="Replay with the browser showing" onClick={() => runTest(t, true)}>
-                  Watch replay
-                </button>
-                <button className="ghost" disabled={running !== null} onClick={() => setEditing(t)}>
-                  Edit
-                </button>
-                <button
-                  className="ghost"
-                  disabled={running !== null}
-                  onClick={async () => {
-                    if (!confirm(`Delete “${t.name}”?`)) return
-                    await api.invoke('tests:delete', t.id)
-                    await onChange()
-                  }}
-                >
-                  Delete
-                </button>
-              </li>
+              <section key={group.id} className="group" aria-labelledby={`group-${group.id}`}>
+                <header className="row">
+                  <h3 id={`group-${group.id}`} className="grow">
+                    {group.name} <span className="count">{groupTests.length}</span>
+                  </h3>
+                  <button
+                    className="link"
+                    aria-label={`Delete group ${group.name}`}
+                    onClick={() => act(() => api.invoke('groups:delete', { suiteId: suite.id, groupId: group.id }))}
+                  >
+                    Delete group
+                  </button>
+                </header>
+                {groupTests.length ? (
+                  <ul className="list">{groupTests.map(row)}</ul>
+                ) : (
+                  <p className="muted">No tests in this group. Pick it when you record, or move a test here.</p>
+                )}
+              </section>
             )
           })}
-        </ul>
+        </section>
+      ))}
+      {ungrouped.length > 0 && (
+        <section className="suite" aria-labelledby={suites.length > 0 ? 'ungrouped' : undefined}>
+          {suites.length > 0 && <h2 id="ungrouped">Ungrouped</h2>}
+          <ul className="list">{ungrouped.map(row)}</ul>
+        </section>
       )}
     </section>
   )

@@ -135,3 +135,17 @@ button.chip { border: 1px solid var(--line); background: var(--accent-soft); bor
 .stepactions { display: flex; gap: 4px; align-items: center; padding-top: 4px; }
 button.icon { border: 1px solid var(--line); background: transparent; border-radius: 6px; width: 30px; height: 30px; cursor: pointer; }
 .form .row.end { justify-content: flex-end; }
+.form > .field { display: flex; flex-direction: column; gap: 6px; }
+.form > .field > label { font-weight: 550; }
+.form .hint { font-size: 12.5px; }
+h2 { font-size: 16px; margin: 0; font-weight: 650; }
+h3 { font-size: 14px; margin: 0; font-weight: 600; }
+.suite { display: flex; flex-direction: column; gap: 12px; margin-bottom: 28px; }
+.suite > header { gap: 8px; }
+.group { display: flex; flex-direction: column; gap: 8px; padding-left: 12px; border-left: 2px solid var(--line); }
+.group h3 .count { font-weight: 400; margin-left: 4px; }
+.group > p { margin: 0; }
+.nameform { display: flex; flex-direction: column; gap: 8px; margin-bottom: 20px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.nameform label { display: flex; flex-direction: column; gap: 6px; font-weight: 550; }
+.nameform .row { align-items: flex-end; }
+.list li select { max-width: 180px; }

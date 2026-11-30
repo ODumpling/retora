@@ -1,12 +1,19 @@
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { Report, ReportSummary, TestCase } from '../shared/types'
+import type { Report, ReportSummary, TestCase, TestGroup, TestSuite } from '../shared/types'
 import { renderReportHtml } from './report'
 
 /** JSON-on-disk storage for tests and failure reports. */
 export class Store {
+  /** Suite changes read and rewrite suites.json, so they run one at a time. */
+  private suiteQueue: Promise<unknown> = Promise.resolve()
+
   constructor(private root: string) {}
+
+  private get suitesFile(): string {
+    return join(this.root, 'suites.json')
+  }
 
   private get testsDir(): string {
     return join(this.root, 'tests')
@@ -21,7 +28,7 @@ export class Store {
 
   async saveTest(test: TestCase): Promise<void> {
     await mkdir(this.testsDir, { recursive: true })
-    await writeFile(join(this.testsDir, `${safeId(test.id)}.json`), JSON.stringify(test, null, 2))
+    await writeWhole(join(this.testsDir, `${safeId(test.id)}.json`), JSON.stringify(test, null, 2))
   }
 
   async getTest(id: string): Promise<TestCase> {
@@ -36,8 +43,100 @@ export class Store {
     return (tests as TestCase[]).sort((a, b) => b.createdAt - a.createdAt)
   }
 
-  async deleteTest(id: string): Promise<void> {
-    await rm(join(this.testsDir, `${safeId(id)}.json`), { force: true })
+  deleteTest(id: string): Promise<void> {
+    // Queued with moves, so a move can't write a deleted test back.
+    return this.serial(() => rm(join(this.testsDir, `${safeId(id)}.json`), { force: true }))
+  }
+
+  async listSuites(): Promise<TestSuite[]> {
+    const text = await readFile(this.suitesFile, 'utf8').catch((err) => {
+      if (err.code === 'ENOENT') return '[]'
+      throw err
+    })
+    return JSON.parse(text)
+  }
+
+  /** Queued, so it answers after suite changes already under way. */
+  hasGroup(groupId: string): Promise<boolean> {
+    return this.serial(() => this.groupExists(groupId))
+  }
+
+  private async groupExists(groupId: string): Promise<boolean> {
+    return (await this.listSuites()).some((s) => s.groups.some((g) => g.id === groupId))
+  }
+
+  createSuite(name: string): Promise<TestSuite> {
+    return this.changeSuites((suites) => {
+      const suite: TestSuite = { id: Store.newId(), name: uniqueName(name, suites, (n) => `A suite is already called “${n}”.`), groups: [] }
+      suites.push(suite)
+      return suite
+    })
+  }
+
+  /** Deletes an empty suite. One with tests in its groups stays, so tests aren't lost by accident. */
+  deleteSuite(id: string): Promise<void> {
+    return this.changeSuites(async (suites) => {
+      const i = suites.findIndex((s) => s.id === id)
+      if (i === -1) return
+      await this.requireEmpty(suites[i].groups, `“${suites[i].name}” has tests. Move or delete them first.`)
+      suites.splice(i, 1)
+    })
+  }
+
+  createGroup(suiteId: string, name: string): Promise<TestGroup> {
+    return this.changeSuites((suites) => {
+      const suite = suites.find((s) => s.id === suiteId)
+      if (!suite) throw new Error('That suite no longer exists.')
+      const group: TestGroup = { id: Store.newId(), name: uniqueName(name, suite.groups, (n) => `“${suite.name}” already has a group called “${n}”.`) }
+      suite.groups.push(group)
+      return group
+    })
+  }
+
+  /** Deletes an empty group. */
+  deleteGroup(suiteId: string, groupId: string): Promise<void> {
+    return this.changeSuites(async (suites) => {
+      const suite = suites.find((s) => s.id === suiteId)
+      const i = suite?.groups.findIndex((g) => g.id === groupId) ?? -1
+      if (!suite || i === -1) return
+      await this.requireEmpty([suite.groups[i]], `“${suite.groups[i].name}” has tests. Move or delete them first.`)
+      suite.groups.splice(i, 1)
+    })
+  }
+
+  /** Puts a test in a group, or takes it out of its group with null. */
+  moveTest(testId: string, groupId: string | null): Promise<TestCase> {
+    // Queued with suite changes, so a group can't be deleted as a test moves into it.
+    return this.serial(async () => {
+      if (groupId !== null && !(await this.groupExists(groupId))) {
+        throw new Error('That group no longer exists.')
+      }
+      const { groupId: _old, ...test } = await this.getTest(testId)
+      const moved: TestCase = groupId === null ? test : { ...test, groupId }
+      await this.saveTest(moved)
+      return moved
+    })
+  }
+
+  private changeSuites<T>(change: (suites: TestSuite[]) => T | Promise<T>): Promise<T> {
+    return this.serial(async () => {
+      const suites = await this.listSuites()
+      const result = await change(suites)
+      await mkdir(this.root, { recursive: true })
+      await writeWhole(this.suitesFile, JSON.stringify(suites, null, 2))
+      return result
+    })
+  }
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.suiteQueue.then(fn)
+    this.suiteQueue = run.catch(() => undefined)
+    return run
+  }
+
+  private async requireEmpty(groups: TestGroup[], message: string): Promise<void> {
+    const ids = new Set(groups.map((g) => g.id))
+    if ((await this.listTests()).some((t) => t.groupId && ids.has(t.groupId))) throw new Error(message)
   }
 
   /** Writes report.json and a self-contained report.html. Returns the HTML path. */
@@ -73,6 +172,21 @@ export class Store {
   async deleteReport(id: string): Promise<void> {
     await rm(join(this.reportsDir, safeId(id)), { recursive: true, force: true })
   }
+}
+
+/** Writes a file then renames it into place, so a read never sees half of it. */
+async function writeWhole(path: string, data: string): Promise<void> {
+  const tmp = `${path}.${randomUUID()}.tmp`
+  await writeFile(tmp, data)
+  await rename(tmp, path)
+}
+
+/** A trimmed name that no sibling has yet (ignoring case). */
+function uniqueName(name: string, siblings: { name: string }[], taken: (name: string) => string): string {
+  const n = name.trim()
+  if (!n) throw new Error('Enter a name.')
+  if (siblings.some((s) => s.name.toLowerCase() === n.toLowerCase())) throw new Error(taken(n))
+  return n
 }
 
 /** Ids come from the renderer; keep them from escaping the data folder. */
