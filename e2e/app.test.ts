@@ -349,6 +349,27 @@ it('runs a suite against one of its environments', async () => {
     await farm.locator('li', { hasText: 'Order as Grace' }).locator('.ok:has-text("Passed on Staging")').waitFor()
     if (shots) await ui.screenshot({ path: join(shots, '14-environments.png') })
 
+    // a group's run replays only its tests, on the suite's environment
+    await tree('No suite').click()
+    await testMenu('Add an egg to the basket', 'Move to')
+    await ui.getByRole('menuitemradio', { name: 'Farm House', exact: true }).click()
+    await tree('Farm House').click()
+    await farm.getByRole('region', { name: /^Not in a group/ }).locator('li', { hasText: 'Add an egg to the basket' }).waitFor()
+    await tree('Eggs').click()
+    const eggsPage = ui.getByRole('region', { name: 'Eggs', exact: true })
+    await expect(eggsPage.getByLabel('Run against').textContent()).resolves.toContain('Staging')
+    await eggsPage.getByRole('button', { name: 'Run all 2 in Farm House' }).waitFor()
+    await eggsPage.getByRole('button', { name: 'Run group' }).click()
+    await eggsPage.getByText('1 of 1 passed on Staging').waitFor({ timeout: 60_000 })
+    expect(staging.orders).toHaveLength(2)
+    if (shots) await ui.screenshot({ path: join(shots, '15-run-group.png') })
+    await tree('Farm House').click()
+    const egg = farm.getByRole('region', { name: /^Not in a group/ }).locator('li', { hasText: 'Add an egg to the basket' })
+    expect(await egg.getByRole('status').count()).toBe(0)
+    await testMenu('Add an egg to the basket', 'Move to')
+    await ui.getByRole('menuitemradio', { name: 'No suite', exact: true }).click()
+    await farm.getByRole('region', { name: /^Not in a group/ }).waitFor({ state: 'detached' })
+
     // back on the recorded site
     await farm.getByLabel('Run against').click()
     await ui.getByRole('option', { name: 'Recorded site' }).click()
