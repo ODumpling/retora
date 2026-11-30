@@ -55,7 +55,11 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="title font-semibold">{r.testName}</span>
                   <Badge variant={r.source === 'replay' ? 'brand' : 'muted'}>{r.source === 'replay' ? 'Replay' : 'Recording'}</Badge>
-                  {r.environment && <Badge variant="muted">{r.environment}</Badge>}
+                  {r.environment && (
+                    <Badge variant="muted" className="max-w-full" title={r.environment}>
+                      <span className="truncate">{r.environment}</span>
+                    </Badge>
+                  )}
                   <span className="ml-auto text-xs text-muted-foreground">{formatDate(r.createdAt)}</span>
                 </div>
                 <p className="note mt-1 line-clamp-2 text-muted-foreground">{r.qaNote}</p>
