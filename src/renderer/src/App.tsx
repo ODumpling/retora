@@ -684,6 +684,17 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
   /** Which name form is open: a new suite, or a new group in the suite with this id. */
   const [adding, setAdding] = useState<'suite' | string | null>(null)
   const [error, setError] = useState('')
+  const [renaming, setRenaming] = useState<{ id: string; name: string; error?: string } | null>(null)
+  const saveName = async (): Promise<void> => {
+    if (!renaming) return
+    try {
+      await api.invoke('tests:rename', { id: renaming.id, name: renaming.name })
+      setRenaming(null)
+      await onChange()
+    } catch (err) {
+      setRenaming({ ...renaming, error: errorText(err) })
+    }
+  }
 
   useEffect(() => api.on('replay:progress', (p: { index: number; total: number }) => setProgress(p)), [])
 
@@ -735,7 +746,33 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
     return (
       <li key={t.id}>
         <div className="grow">
-          <div className="title">{t.name}</div>
+          {renaming?.id === t.id ? (
+            <form
+              className="rename"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void saveName()
+              }}
+            >
+              <input
+                aria-label="Test name"
+                autoFocus
+                required
+                value={renaming.name}
+                onChange={(e) => setRenaming({ id: t.id, name: e.target.value })}
+                onKeyDown={(e) => e.key === 'Escape' && setRenaming(null)}
+              />
+              <button className="primary" type="submit" disabled={!renaming.name.trim()}>
+                Save
+              </button>
+              <button className="ghost" type="button" onClick={() => setRenaming(null)}>
+                Cancel
+              </button>
+              {renaming.error && <p className="error" role="alert">{renaming.error}</p>}
+            </form>
+          ) : (
+            <div className="title">{t.name}</div>
+          )}
           <div className="muted">
             {t.steps.length} steps
             {checkCount(t) ? ` · ${checkCount(t)} check${checkCount(t) === 1 ? '' : 's'}` : ''} · {browserLabel(t.browser)} ·{' '}
@@ -771,6 +808,9 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
         </button>
         <button className="ghost" disabled={running !== null} title="Replay with the browser showing" onClick={() => runTest(t, true)}>
           Watch replay
+        </button>
+        <button className="ghost" disabled={renaming?.id === t.id} onClick={() => setRenaming({ id: t.id, name: t.name })}>
+          Rename
         </button>
         <button className="ghost" disabled={running !== null} onClick={() => setEditing(t)}>
           Edit

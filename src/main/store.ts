@@ -43,6 +43,17 @@ export class Store {
     return (tests as TestCase[]).sort((a, b) => b.createdAt - a.createdAt)
   }
 
+  async renameTest(id: string, name: string): Promise<TestCase> {
+    const trimmed = name.trim()
+    if (!trimmed) throw new Error('Give the test a name.')
+    // Queued with moves and deletes, so a rename can't undo a move or write a deleted test back.
+    return this.serial(async () => {
+      const test = { ...(await this.getTest(id)), name: trimmed }
+      await this.saveTest(test)
+      return test
+    })
+  }
+
   deleteTest(id: string): Promise<void> {
     // Queued with moves, so a move can't write a deleted test back.
     return this.serial(() => rm(join(this.testsDir, `${safeId(id)}.json`), { force: true }))

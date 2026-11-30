@@ -61,6 +61,7 @@ app.whenReady().then(() => {
   controller = new Controller(store, (kind, opts) => launchBrowser(kind, launchInApp, opts), emit)
 
   ipcMain.handle('tests:list', () => store.listTests())
+  ipcMain.handle('tests:rename', (_e, req: { id: string; name: string }) => store.renameTest(req.id, req.name))
   ipcMain.handle('tests:update', (_e, id: string, edit: TestEdit) => controller.updateTest(id, edit))
   ipcMain.handle('tests:delete', (_e, id: string) => store.deleteTest(id))
   ipcMain.handle('tests:move', (_e, req: { testId: string; groupId: string | null }) => store.moveTest(req.testId, req.groupId))

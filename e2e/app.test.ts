@@ -78,6 +78,11 @@ it('records in the in-app browser, saves on pass, and replays', async () => {
   await ui.waitForSelector('.ok:has-text("Passed")')
   expect(site.orders).toEqual(['customer=Grace&pin=&size=s', 'customer=Grace&pin=&size=s'])
   if (shots) await ui.screenshot({ path: join(shots, '3-tests.png') })
+
+  await ui.getByRole('button', { name: 'Rename', exact: true }).click()
+  await ui.getByRole('textbox', { name: 'Test name' }).fill('Order as Grace, small')
+  await ui.getByRole('button', { name: 'Save', exact: true }).click()
+  await ui.waitForSelector('.title:has-text("Order as Grace, small")')
 })
 
 it('creates a failure report with the QA note', async () => {
