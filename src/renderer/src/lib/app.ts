@@ -1,4 +1,4 @@
-import type { BrowserKind, TestCase, TestPlace, TestSuite } from '../../../shared/types'
+import type { BrowserKind, ScriptLanguage, TestCase, TestPlace, TestSuite } from '../../../shared/types'
 
 export const api = window.retora
 
@@ -7,7 +7,12 @@ export const BROWSERS: { value: BrowserKind; label: string }[] = [
   { value: 'msedge', label: 'Microsoft Edge' },
   { value: 'inapp', label: 'In-app browser' }
 ]
-export const browserLabel = (b: BrowserKind): string => BROWSERS.find((x) => x.value === b)!.label
+export const SCRIPT_LANGUAGES: { value: ScriptLanguage; label: string }[] = [
+  { value: 'node', label: 'Node.js' },
+  { value: 'python', label: 'Python' },
+  { value: 'dotnet', label: '.NET (C#)' }
+]
+export const browserLabel =(b: BrowserKind): string => BROWSERS.find((x) => x.value === b)!.label
 export const errorText = (err: unknown): string =>
   String((err as Error).message ?? err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 export const formatDate = (t: number): string => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })

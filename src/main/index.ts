@@ -1,10 +1,12 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, TestEdit, TestPlace } from '../shared/types'
 import { launchBrowser, type BrowserHandle, type LaunchOptions } from './browsers'
 import { fromElectronDebugger } from './cdp'
 import { Controller } from './controller'
 import { testDatabase } from './db'
+import { SCRIPT_LANGUAGES, type ScriptLanguage } from './exportScript'
 import { Store } from './store'
 
 let mainWindow: BrowserWindow | null = null
@@ -64,6 +66,20 @@ app.whenReady().then(() => {
   ipcMain.handle('tests:rename', (_e, req: { id: string; name: string }) => store.renameTest(req.id, req.name))
   ipcMain.handle('tests:update', (_e, id: string, edit: TestEdit) => controller.updateTest(id, edit))
   ipcMain.handle('tests:delete', (_e, id: string) => store.deleteTest(id))
+  ipcMain.handle('tests:export', async (_e, req: { id: string; lang: ScriptLanguage }) => {
+    const { fileName, content } = await controller.exportTest(req.id, req.lang)
+    const { label, ext } = SCRIPT_LANGUAGES[req.lang]
+    const options = {
+      title: `Export as ${label} script`,
+      defaultPath: join(app.getPath('downloads'), fileName),
+      filters: [{ name: `${label} script`, extensions: [ext] }]
+    }
+    const { canceled, filePath } = mainWindow ? await dialog.showSaveDialog(mainWindow, options) : await dialog.showSaveDialog(options)
+    if (canceled || !filePath) return null
+    await writeFile(filePath, content)
+    shell.showItemInFolder(filePath)
+    return filePath
+  })
   ipcMain.handle('tests:move', (_e, req: { testId: string; place: TestPlace | null }) => store.moveTest(req.testId, req.place))
   ipcMain.handle('suites:list', () => store.listSuites())
   ipcMain.handle('suites:create', (_e, name: string) => store.createSuite(name))
