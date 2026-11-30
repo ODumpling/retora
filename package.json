@@ -5,6 +5,7 @@
   "main": "out/main/index.js",
   "private": true,
   "scripts": {
+    "postinstall": "install-electron",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
@@ -12,7 +13,8 @@
     "test": "vitest run",
     "dist:mac": "electron-vite build && electron-builder --mac",
     "dist:win": "electron-vite build && electron-builder --win",
-    "e2e": "electron-vite build && vitest run -c vitest.e2e.config.mts"
+    "e2e": "electron-vite build && vitest run -c vitest.e2e.config.mts",
+    "icons": "node scripts/icons.mjs"
   },
   "build": {
     "appId": "app.retora",
@@ -24,12 +26,14 @@
       "target": [
         "dmg"
       ],
-      "category": "public.app-category.developer-tools"
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon-mac.png"
     },
     "win": {
       "target": [
         "nsis"
-      ]
+      ],
+      "icon": "build/icon.png"
     }
   },
   "dependencies": {
