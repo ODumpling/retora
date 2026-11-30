@@ -15,6 +15,8 @@ export class Recorder {
   private resolvePick?: (picked: PickedElement | null) => void
   /** While paused, what the user does in the page isn't recorded. Set to the page's URL when paused. */
   private pausedAt?: string
+  /** pause() is under way: picks must not start, though typing it flushes is still recorded. */
+  private pausingNow = false
   /** The page now loading started while paused, so no recorded action caused it. */
   private loadStartedPaused = false
 
@@ -70,12 +72,22 @@ export class Recorder {
     return this.pausedAt !== undefined
   }
 
+  /** Pausing, but not yet paused. */
+  get pausing(): boolean {
+    return this.pausingNow
+  }
+
   /** Stops recording what the user does. Typing so far is recorded first. */
   async pause(): Promise<void> {
     if (this.paused) return
-    await evaluate(this.session, 'window.__retoraFlush?.()').catch(() => undefined)
-    this.cancelPick()
-    this.pausedAt = await this.currentUrl()
+    this.pausingNow = true
+    try {
+      await evaluate(this.session, 'window.__retoraFlush?.()').catch(() => undefined)
+      this.cancelPick()
+      this.pausedAt = await this.currentUrl()
+    } finally {
+      this.pausingNow = false
+    }
   }
 
   /**

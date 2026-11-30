@@ -512,6 +512,21 @@ describe('record → judge → replay in Chrome', () => {
     expect(launches).toEqual([{ headless: false }, { headless: true }, { headless: false }])
   })
 
+  it('refuses a pick asked for while pausing', async () => {
+    const c = controller()
+    await c.startRecording({ name: 'Pick while pausing', startUrl: site.url, browser: 'chrome', capture: { network: false, database: null } })
+    await lastHandle!.page!.waitForSelector('#order')
+    const pausing = c.pauseRecording()
+    const picked = c.pickElement('capture').then(
+      () => 'pick went ahead',
+      (e: Error) => e.message
+    )
+    await pausing
+    const outcome = await Promise.race([picked, new Promise((r) => setTimeout(() => r('pick went ahead'), 1000))])
+    expect(outcome).toMatch('Resume recording')
+    await c.cancelRecording()
+  })
+
   it('edits a saved test and replays the edited steps', async () => {
     site.price = '£100.00'
     site.checkoutTotal = undefined
