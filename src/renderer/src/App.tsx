@@ -17,8 +17,8 @@ type View = 'tests' | 'recording' | 'reports'
 export function App() {
   const [view, setView] = useState<View>('tests')
   const [pickedScope, setScope] = useState<Scope>({ kind: 'all' })
-  /** Set by the Tests tab: leaves the test editor if it's open, after asking about unsaved changes. False to stay. */
-  const leaveEditor = useRef<() => Promise<boolean>>(async () => true)
+  /** Set by the Tests tab: leaves the test editor if it's open, after asking about unsaved changes (or, if `quiet`, staying without asking). False to stay. */
+  const leaveEditor = useRef<(quiet?: boolean) => Promise<boolean>>(async () => true)
   const [tests, setTests] = useState<TestCase[]>([])
   const [reports, setReports] = useState<ReportSummary[]>([])
   const [suites, setSuites] = useState<TestSuite[]>([])
@@ -177,7 +177,8 @@ export function App() {
                 setSession(null)
                 const fresh = await refresh()
                 // Show the list and where a saved test went, unless every test is in view anyway.
-                if (r.test && (await leaveEditor.current()) && scope.kind !== 'all') setScope(scopeOf(findPlace(fresh, r.test)))
+                // An editor with unsaved changes stays open: this isn't the place to ask about it.
+                if (r.test && (await leaveEditor.current(true)) && scope.kind !== 'all') setScope(scopeOf(findPlace(fresh, r.test)))
                 setView(r.kind === 'test' ? 'tests' : 'reports')
               }}
             />

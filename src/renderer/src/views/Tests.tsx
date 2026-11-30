@@ -45,7 +45,7 @@ export function TestsView(props: {
   scope: Scope
   setScope: (s: Scope) => void
   /** Set here so App can leave the editor before showing other tests. */
-  leaveEditor: MutableRefObject<() => Promise<boolean>>
+  leaveEditor: MutableRefObject<(quiet?: boolean) => Promise<boolean>>
   onChange: () => Promise<unknown>
 }) {
   const { suites, tests, onChange } = props
@@ -70,11 +70,11 @@ export function TestsView(props: {
   /** The ⋯ button of the last menu opened, to return focus to after a dialog it opened. */
   const menuTrigger = useRef<HTMLButtonElement | null>(null)
 
-  /** Leaves the editor, asking first if it has unsaved changes. Stays while it's saving. */
-  const leaveEditor = async (): Promise<boolean> => {
+  /** Leaves the editor, asking first if it has unsaved changes, or if `quiet` staying without asking. Stays while it's saving. */
+  const leaveEditor = async (quiet = false): Promise<boolean> => {
     if (!editing) return true
     if (editorState.current.saving) return false
-    if (editorState.current.dirty && !(await confirm({ title: 'Discard your changes to this test?', action: 'Discard changes' }))) return false
+    if (editorState.current.dirty && (quiet || !(await confirm({ title: 'Discard your changes to this test?', action: 'Discard changes' })))) return false
     editorState.current = { dirty: false, saving: false }
     setEditing(null)
     return true
