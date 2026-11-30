@@ -181,7 +181,14 @@ it('offers only failing verdicts when a check is not met, and can save the test 
   await ui.getByLabel('Page must not show').fill('Blue mug') // it does show it
   await ui.getByRole('button', { name: 'Add check' }).click()
   await ui.waitForSelector('.steps li.unmet')
-  await ui.locator('.step-announcer').filter({ hasText: /\. Check not met$/ }).waitFor({ state: 'attached' })
+  await ui.locator('.step-announcer').filter({ hasText: /^Step 2: .+\. Check not met$/ }).waitFor({ state: 'attached' })
+  // removing it clears the announcement, so the same check added again is heard again
+  await ui.getByRole('button', { name: 'Remove step 2' }).click()
+  await ui.locator('.step-announcer:empty').waitFor({ state: 'attached' })
+  await ui.getByRole('button', { name: 'Check the whole page' }).click()
+  await ui.getByLabel('Page must not show').fill('Blue mug')
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.locator('.step-announcer').filter({ hasText: /^Step 2: .+\. Check not met$/ }).waitFor({ state: 'attached' })
 
   await judge()
   expect(await ui.getByRole('button', { name: 'Mark passed and save test' }).count()).toBe(0)

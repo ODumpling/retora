@@ -186,6 +186,8 @@ function StepAnnouncer({ steps }: { steps: Step[] }) {
   const seen = useRef(steps.length)
   useEffect(() => {
     if (steps.length > seen.current) setText(announceStep(steps.length, steps[steps.length - 1]))
+    // Cleared silently, so the same step recorded again still changes the text and is heard.
+    else if (steps.length < seen.current) setText('')
     seen.current = steps.length
   }, [steps])
   return (
