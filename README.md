@@ -41,6 +41,7 @@ npm run dev        # run the app
 npm test           # engine tests against headless Chrome
 npm run e2e        # drives the built app (in-app browser)
 npm run dist:mac   # or dist:win
+npm run icons      # after changing assets/icon.svg: redraws the app icons in build/
 ```
 
 Database tests run when `RETORA_PG_URL` / `RETORA_MYSQL_URL` are set; `npm run e2e` also checks the database snapshot when `RETORA_PG_URL` is set.
