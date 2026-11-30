@@ -79,6 +79,11 @@ export function pageRecorder(): void {
     typing.clear()
   }
   w.__retoraFlush = flush // called by Retora before it reads the steps
+  // Called when recording resumes: typing done while paused isn't a step.
+  w.__retoraDiscard = (): void => {
+    pending.clear()
+    typing.clear()
+  }
 
   document.addEventListener(
     'input',
