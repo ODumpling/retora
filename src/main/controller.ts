@@ -97,6 +97,7 @@ export class Controller {
       recorder.cancelPick()
       if (this.active === active) this.emit('record:closed')
     })
+    handle.onUserNavigation?.((kind) => recorder.userNavigated(kind))
     recorder.onStep((step) => {
       screencast.pin()
       this.emit('record:step', step)

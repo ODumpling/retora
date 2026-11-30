@@ -2,42 +2,17 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, TestEdit, TestPlace } from '../shared/types'
-import { launchBrowser, type BrowserHandle, type LaunchOptions } from './browsers'
-import { fromElectronDebugger } from './cdp'
+import { launchBrowser } from './browsers'
 import { Controller } from './controller'
 import { testDatabase } from './db'
 import { SCRIPT_LANGUAGES, type ScriptLanguage } from './exportScript'
+import { launchInApp, registerInAppBrowserIpc } from './inAppBrowser'
 import { Store } from './store'
 
 let mainWindow: BrowserWindow | null = null
 let controller: Controller
 
 const emit = (channel: string, payload?: unknown): void => mainWindow?.webContents.send(channel, payload)
-
-/** Opens a separate window as the in-app browser and attaches CDP to it. Headless, the window stays hidden. */
-async function launchInApp({ headless }: LaunchOptions): Promise<BrowserHandle> {
-  const win = new BrowserWindow({
-    width: 1280,
-    height: 860,
-    show: !headless,
-    title: 'Retora – in-app browser',
-    // A hidden window must keep its timers and painting going, or the page and screencast stall.
-    webPreferences: { partition: 'retora-inapp', sandbox: true, contextIsolation: true, backgroundThrottling: false }
-  })
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) void win.loadURL(url) // keep popups in the recorded window
-    return { action: 'deny' }
-  })
-  win.webContents.debugger.attach('1.3')
-  await win.loadURL('about:blank')
-  return {
-    session: fromElectronDebugger(win.webContents.debugger),
-    onClosed: (l) => void win.on('closed', l),
-    close: async () => {
-      if (!win.isDestroyed()) win.close()
-    }
-  }
-}
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -109,6 +84,7 @@ app.whenReady().then(() => {
   ipcMain.handle('record:resume', () => controller.resumeRecording())
   ipcMain.handle('replay:run', (_e, req: ReplayRequest) => controller.replayTest(req.id, { visible: req.visible, environmentId: req.environmentId }))
   ipcMain.handle('db:test', (_e, cfg: DbConfig) => testDatabase(cfg))
+  registerInAppBrowserIpc()
 
   createWindow()
   app.on('activate', () => {
