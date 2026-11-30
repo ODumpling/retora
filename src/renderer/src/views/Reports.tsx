@@ -1,0 +1,82 @@
+import { useState } from 'react'
+import { CircleAlert, X } from 'lucide-react'
+import type { ReportSummary } from '../../../shared/types'
+import { api, formatDate } from '@/lib/app'
+import { PageHead, useConfirm } from '@/components/common'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+
+type Filter = 'all' | 'replay' | 'recording'
+
+export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; onChange: () => Promise<void> }) {
+  const [filter, setFilter] = useState<Filter>('all')
+  const [confirmDialog, confirm] = useConfirm()
+  const count = (f: Filter): number => (f === 'all' ? reports.length : reports.filter((r) => r.source === f).length)
+  const shown = filter === 'all' ? reports : reports.filter((r) => r.source === filter)
+
+  return (
+    <div className="mx-auto max-w-[1040px] px-7 pt-7 pb-12">
+      <PageHead title="Reports" sub="Failure reports from recordings and replays. Each opens as a self-contained HTML file.">
+        {reports.length > 0 && (
+          <ToggleGroup type="single" variant="outline" size="sm" aria-label="Show" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} className="bg-card">
+            {(
+              [
+                ['all', 'All'],
+                ['replay', 'Replays'],
+                ['recording', 'Recordings']
+              ] as const
+            ).map(([f, label]) => (
+              <ToggleGroupItem key={f} value={f} className="data-[state=on]:bg-secondary data-[state=on]:font-semibold">
+                {label} ({count(f)})
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        )}
+      </PageHead>
+      {reports.length === 0 ? (
+        <p className="py-8 text-muted-foreground">No reports. Failed runs create one here.</p>
+      ) : (
+        <ul className="list flex flex-col gap-2.5">
+          {shown.map((r) => (
+            <li key={r.id} className="flex items-start gap-3.5 rounded-xl border bg-card p-4 shadow-xs">
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-danger-border bg-danger-soft text-destructive" aria-hidden>
+                <CircleAlert className="size-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="title font-semibold">{r.testName}</span>
+                  <Badge variant={r.source === 'replay' ? 'brand' : 'muted'}>{r.source === 'replay' ? 'Replay' : 'Recording'}</Badge>
+                  <span className="ml-auto text-xs text-muted-foreground">{formatDate(r.createdAt)}</span>
+                </div>
+                <p className="note mt-1 line-clamp-2 text-muted-foreground">{r.qaNote}</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button size="sm" onClick={() => api.invoke('reports:open', r.id)}>
+                  Open
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => api.invoke('reports:reveal', r.id)}>
+                  Show file
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Delete report for ${r.testName}`}
+                  title="Delete report"
+                  onClick={async () => {
+                    if (!(await confirm({ title: 'Delete this report?', description: `The report for “${r.testName}” is removed from disk.`, action: 'Delete report' }))) return
+                    await api.invoke('reports:delete', r.id)
+                    await onChange()
+                  }}
+                >
+                  <X />
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {confirmDialog}
+    </div>
+  )
+}

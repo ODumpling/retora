@@ -1,0 +1,554 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
+import type { ReplayResult, TestCase, TestEnvironment, TestSuite } from '../../../shared/types'
+import { allPlaces, api, browserLabel, checkCount, errorText, findPlace, formatDate, NO_SUITE, placeFromValue, placePath, placeValueOf, plural } from '@/lib/app'
+import { cn } from '@/lib/utils'
+import { ErrorText, Field, FormDialog, PageHead, useConfirm } from '@/components/common'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { TestEditor } from './TestEditor'
+
+/** The part of the Tests tab in view, picked in the sidebar. */
+export type Scope = { kind: 'all' } | { kind: 'suite'; suiteId: string } | { kind: 'group'; suiteId: string; groupId: string } | { kind: 'none' }
+
+type RunOutcome = (ReplayResult | { ok: false; error: string }) & { env?: string }
+interface SuiteResult {
+  passed: number
+  total: number
+  env?: string
+  stopped: boolean
+}
+/** The Run against value for the site each test was recorded on. */
+const RECORDED = 'recorded'
+
+export function TestsView(props: { suites: TestSuite[]; tests: TestCase[]; scope: Scope; setScope: (s: Scope) => void; onChange: () => Promise<void> }) {
+  const { suites, tests, onChange } = props
+  const [running, setRunning] = useState<string | null>(null)
+  const [progress, setProgress] = useState<{ index: number; total: number } | null>(null)
+  const [results, setResults] = useState<Record<string, RunOutcome>>({})
+  /** The environment picked in each suite, by suite id. Unset: the site each test was recorded on. */
+  const [envChoice, setEnvChoice] = useState<Record<string, string>>({})
+  const [showEnvs, setShowEnvs] = useState(false)
+  const [suiteRun, setSuiteRun] = useState<{ suiteId: string; done: number; total: number } | null>(null)
+  const [suiteResults, setSuiteResults] = useState<Record<string, SuiteResult>>({})
+  const stopSuite = useRef(false)
+  const [editing, setEditing] = useState<TestCase | null>(null)
+  const [error, setError] = useState('')
+  const [confirmDialog, confirm] = useConfirm()
+
+  // Dialogs
+  const [newGroup, setNewGroup] = useState<{ suiteId: string; name: string } | null>(null)
+  const [envForm, setEnvForm] = useState<{ suiteId: string; env?: TestEnvironment; name: string; baseUrl: string } | null>(null)
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
+
+  useEffect(() => api.on('replay:progress', (p: { index: number; total: number }) => setProgress(p)), [])
+
+  const placed = tests.map((t) => ({ test: t, place: findPlace(suites, t) }))
+  const inGroup = (groupId: string): TestCase[] => placed.filter(({ place }) => place?.group?.id === groupId).map(({ test }) => test)
+  const inSuiteOnly = (suiteId: string): TestCase[] => placed.filter(({ place }) => place?.suite.id === suiteId && !place.group).map(({ test }) => test)
+  const noSuite = placed.filter(({ place }) => !place).map(({ test }) => test)
+  /** The suite's tests in the order they're listed: its own, then each group's. */
+  const inSuite = (suite: TestSuite): TestCase[] => [...inSuiteOnly(suite.id), ...suite.groups.flatMap((g) => inGroup(g.id))]
+
+  /** The environment picked for the test's suite, if any. */
+  const envFor = (t: TestCase): TestEnvironment | undefined => {
+    const suite = findPlace(suites, t)?.suite
+    return suite?.environments?.find((e) => e.id === envChoice[suite.id])
+  }
+
+  /** Runs headless unless `visible`, which shows the browser so you can watch. Uses the environment picked for its suite. */
+  const runTest = async (t: TestCase, visible: boolean): Promise<boolean> => {
+    const env = envFor(t)
+    setRunning(t.id)
+    setProgress(null)
+    try {
+      const r = await api.invoke<ReplayResult>('replay:run', { id: t.id, visible, ...(env ? { environmentId: env.id } : {}) })
+      setResults((prev) => ({ ...prev, [t.id]: { ...r, env: env?.name } }))
+      if (r.reportId) await onChange()
+      return r.ok
+    } catch (err) {
+      setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err), env: env?.name } }))
+      return false
+    } finally {
+      setRunning(null)
+    }
+  }
+
+  /** Replays every test in the suite, one after another, headless. */
+  const runSuite = async (suite: TestSuite): Promise<void> => {
+    const suiteTests = inSuite(suite)
+    const env = suite.environments?.find((e) => e.id === envChoice[suite.id])
+    stopSuite.current = false
+    setSuiteResults(({ [suite.id]: _old, ...rest }) => rest)
+    let passed = 0
+    let done = 0
+    try {
+      for (const t of suiteTests) {
+        if (stopSuite.current) break
+        setSuiteRun({ suiteId: suite.id, done, total: suiteTests.length })
+        if (await runTest(t, false)) passed++
+        done++
+      }
+    } finally {
+      setSuiteRun(null)
+      setSuiteResults((prev) => ({ ...prev, [suite.id]: { passed, total: done, env: env?.name, stopped: done < suiteTests.length } }))
+    }
+  }
+  const busy = running !== null || suiteRun !== null
+
+  const act = async (fn: () => Promise<unknown>): Promise<void> => {
+    setError('')
+    try {
+      await fn()
+    } catch (err) {
+      setError(errorText(err))
+    }
+    await onChange()
+  }
+
+  if (editing) {
+    return (
+      <TestEditor
+        key={editing.id}
+        test={editing}
+        onClose={() => setEditing(null)}
+        onSaved={async (t) => {
+          setResults(({ [t.id]: _old, ...rest }) => rest) // the last result was for the old steps
+          setEditing(null)
+          await onChange()
+        }}
+      />
+    )
+  }
+
+  const row = (t: TestCase) => {
+    const r = results[t.id]
+    const where = findPlace(suites, t)
+    return (
+      <li key={t.id} className="flex items-center gap-3 border-t px-4 py-3 first:border-t-0">
+        <span
+          className={cn('size-2 shrink-0 rounded-full', !r ? 'bg-border' : r.ok ? 'bg-success' : 'bg-destructive')}
+          aria-hidden
+          title={!r ? 'Not replayed yet' : undefined}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="title truncate font-semibold">{t.name}</div>
+          <div className="text-xs text-muted-foreground">
+            {props.scope.kind === 'all' && where?.group ? `${where.group.name} · ` : ''}
+            {plural(t.steps.length, 'step')}
+            {checkCount(t) ? ` · ${plural(checkCount(t), 'check')}` : ''} · {browserLabel(t.browser)} · {formatDate(t.createdAt)}
+          </div>
+          {running === t.id && progress && (
+            <div className="text-xs text-muted-foreground" aria-live="polite">
+              Step {progress.index + 1} of {progress.total}
+            </div>
+          )}
+          {r && running !== t.id && (
+            <div className={cn('text-[12.5px]', r.ok ? 'ok text-success' : 'error text-destructive')} role="status">
+              {r.ok ? 'Passed' : 'Failed'}
+              {r.env ? ` on ${r.env}` : ''}
+              {r.ok
+                ? 'checks' in r && r.checks
+                  ? ` · ${r.checks.passed} of ${r.checks.total} checks met`
+                  : ''
+                : `${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}` : ''}: ${r.error}`}
+              {'reportId' in r && r.reportId && (
+                <Button variant="link" size="xs" className="h-auto py-0" onClick={() => api.invoke('reports:open', r.reportId)}>
+                  Open report
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button size="sm" disabled={busy} onClick={() => runTest(t, false)} title={envFor(t) ? `Replay on ${envFor(t)!.name}` : 'Replay without showing the browser'}>
+            <Play />
+            {running === t.id ? 'Replaying…' : 'Replay'}
+          </Button>
+          <Button variant="outline" size="sm" disabled={busy} title="Replay with the browser showing" onClick={() => runTest(t, true)}>
+            <Eye />
+            Watch
+          </Button>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => setEditing(t)}>
+            Edit
+          </Button>
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="icon-sm" aria-label={`More actions for ${t.name}`}>
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-44">
+              <DropdownMenuItem onSelect={() => setRenaming({ id: t.id, name: t.name })}>Rename…</DropdownMenuItem>
+              {suites.length > 0 && (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger disabled={running === t.id || suiteRun !== null}>Move to</DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    <DropdownMenuRadioGroup
+                      value={placeValueOf(where)}
+                      onValueChange={(value) => act(() => api.invoke('tests:move', { testId: t.id, place: placeFromValue(suites, value) }))}
+                    >
+                      <DropdownMenuRadioItem value={NO_SUITE}>No suite</DropdownMenuRadioItem>
+                      {allPlaces(suites).map((p) => (
+                        <DropdownMenuRadioItem key={placeValueOf(p)} value={placeValueOf(p)}>
+                          {placePath(p)}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              )}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={busy}
+                onSelect={async () => {
+                  if (await confirm({ title: `Delete “${t.name}”?`, description: 'The test is removed. Its reports stay.', action: 'Delete test' }))
+                    await act(() => api.invoke('tests:delete', t.id))
+                }}
+              >
+                Delete…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </li>
+    )
+  }
+
+  const list = (items: TestCase[]) => (
+    <ul className="list overflow-hidden rounded-xl border bg-card shadow-xs">{items.map(row)}</ul>
+  )
+
+  /** A titled block of tests, such as a group. */
+  const block = (id: string, title: string, items: TestCase[], opts: { empty?: string; action?: ReactNode; onTitle?: () => void } = {}) => (
+    <section key={id} className="flex flex-col gap-2.5" aria-labelledby={id}>
+      <header className="flex items-center gap-2 px-1">
+        <h2 id={id} className="text-xs font-bold tracking-wider text-muted-foreground uppercase">
+          {opts.onTitle ? (
+            <button className="uppercase hover:text-foreground" onClick={opts.onTitle}>
+              {title}
+            </button>
+          ) : (
+            title
+          )}
+          <span className="ml-2 font-semibold tabular-nums">{items.length}</span>
+        </h2>
+        <span className="ml-auto">{opts.action}</span>
+      </header>
+      {items.length ? list(items) : opts.empty && <p className="px-1 text-muted-foreground">{opts.empty}</p>}
+    </section>
+  )
+
+  const deleteGroupButton = (suite: TestSuite, group: TestSuite['groups'][number]) => (
+    <Button
+      variant="ghost"
+      size="xs"
+      className="text-muted-foreground"
+      aria-label={`Delete group ${group.name}`}
+      onClick={() => act(() => api.invoke('groups:delete', { suiteId: suite.id, groupId: group.id }))}
+    >
+      Delete group
+    </Button>
+  )
+
+  // Fall back to all tests when the picked suite or group is gone.
+  const found = props.scope.kind === 'suite' || props.scope.kind === 'group' ? findPlace(suites, props.scope) : undefined
+  const scope: Scope =
+    (props.scope.kind === 'suite' || props.scope.kind === 'group') && !found
+      ? { kind: 'all' }
+      : props.scope.kind === 'group' && !found?.group
+        ? { kind: 'suite', suiteId: props.scope.suiteId }
+        : props.scope
+
+  let page: ReactNode
+  if (found && (scope.kind === 'suite' || scope.kind === 'group')) {
+    const { suite, group } = found
+    const all = inSuite(suite)
+    page = (
+      <section aria-labelledby="suite-title" className="flex flex-col">
+        <PageHead
+          title={<span id="suite-title">{group ? group.name : suite.name}</span>}
+          sub={
+            group
+              ? `A group in ${suite.name} · ${plural(inGroup(group.id).length, 'test')}`
+              : `${plural(all.length, 'test')}${suite.groups.length ? ` across ${plural(suite.groups.length, 'group')}` : ''} · Replays run headless; watch one to see the browser.`
+          }
+        >
+          {group ? (
+            deleteGroupButton(suite, group)
+          ) : (
+            <>
+              <Button variant="outline" size="sm" aria-label={`New group in ${suite.name}`} onClick={() => setNewGroup({ suiteId: suite.id, name: '' })}>
+                <Plus />
+                New group
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground"
+                aria-label={`Delete suite ${suite.name}`}
+                // Only an empty suite is deleted, so there's nothing to confirm.
+                onClick={() => act(() => api.invoke('suites:delete', suite.id))}
+              >
+                Delete suite
+              </Button>
+            </>
+          )}
+        </PageHead>
+        <ErrorText>{error}</ErrorText>
+        <SuiteRunBar
+          suite={suite}
+          testCount={all.length}
+          envId={suite.environments?.some((e) => e.id === envChoice[suite.id]) ? envChoice[suite.id] : RECORDED}
+          onPickEnv={(id) => setEnvChoice((prev) => ({ ...prev, [suite.id]: id }))}
+          busy={busy}
+          run={suiteRun?.suiteId === suite.id ? suiteRun : null}
+          result={suiteResults[suite.id]}
+          onRun={() => runSuite(suite)}
+          onStop={() => (stopSuite.current = true)}
+          showEnvs={showEnvs}
+          onToggleEnvs={() => setShowEnvs(!showEnvs)}
+          onAddEnv={() => setEnvForm({ suiteId: suite.id, name: '', baseUrl: '' })}
+          onEditEnv={(env) => setEnvForm({ suiteId: suite.id, env, name: env.name, baseUrl: env.baseUrl })}
+          onDeleteEnv={async (env) => {
+            if (await confirm({ title: `Delete the “${env.name}” environment?`, action: 'Delete environment' }))
+              await act(() => api.invoke('environments:delete', { suiteId: suite.id, id: env.id }))
+          }}
+        />
+        <div className="mt-5 flex flex-col gap-6">
+          {group ? (
+            block(`group-${group.id}`, group.name, inGroup(group.id), { empty: 'No tests in this group. Pick it when you record, or move a test here.' })
+          ) : (
+            <>
+              {inSuiteOnly(suite.id).length > 0 && block(`direct-${suite.id}`, 'Not in a group', inSuiteOnly(suite.id))}
+              {all.length === 0 && suite.groups.length === 0 && (
+                <p className="text-muted-foreground">No tests yet. Pick this suite when you record, or move a test here. Add groups, such as “Eggs”, to sort its tests.</p>
+              )}
+              {suite.groups.map((g) =>
+                block(`group-${g.id}`, g.name, inGroup(g.id), {
+                  empty: 'No tests in this group. Pick it when you record, or move a test here.',
+                  action: deleteGroupButton(suite, g),
+                  onTitle: () => props.setScope({ kind: 'group', suiteId: suite.id, groupId: g.id })
+                })
+              )}
+            </>
+          )}
+        </div>
+      </section>
+    )
+  } else if (scope.kind === 'none') {
+    page = (
+      <>
+        <PageHead title="No suite" sub="Tests that aren’t in a suite. Move one into a suite from its ⋯ menu." />
+        <ErrorText>{error}</ErrorText>
+        {noSuite.length ? list(noSuite) : <p className="text-muted-foreground">Every test is in a suite.</p>}
+      </>
+    )
+  } else {
+    page = (
+      <>
+        <PageHead title="All tests" sub="Passed recordings you can replay. Replays run headless; watch one to see the browser." />
+        <ErrorText>{error}</ErrorText>
+        {tests.length === 0 && (
+          <p className="py-8 text-muted-foreground">No tests yet. Record a run and mark it passed to save it here. Create a suite in the sidebar to group your tests.</p>
+        )}
+        <div className="flex flex-col gap-6">
+          {suites.map((suite) =>
+            inSuite(suite).length ? block(`suite-${suite.id}`, suite.name, inSuite(suite), { onTitle: () => props.setScope({ kind: 'suite', suiteId: suite.id }) }) : null
+          )}
+          {noSuite.length > 0 && (suites.length > 0 ? block('no-suite', 'No suite', noSuite) : list(noSuite))}
+        </div>
+      </>
+    )
+  }
+
+  return (
+    <div className="mx-auto max-w-[1040px] px-7 pt-7 pb-12">
+      {page}
+      {confirmDialog}
+      <FormDialog
+        open={newGroup !== null}
+        onOpenChange={(o) => !o && setNewGroup(null)}
+        title="New group"
+        description="Groups sort a suite’s tests, such as “Eggs” in “Farm House”."
+        submit="Create group"
+        canSubmit={!!newGroup?.name.trim()}
+        onSubmit={async () => {
+          await api.invoke('groups:create', { suiteId: newGroup!.suiteId, name: newGroup!.name })
+          setNewGroup(null)
+          await onChange()
+        }}
+      >
+        <Field label="Group name">
+          <Input autoFocus required value={newGroup?.name ?? ''} onChange={(e) => setNewGroup({ ...newGroup!, name: e.target.value })} placeholder="Eggs" />
+        </Field>
+      </FormDialog>
+      <FormDialog
+        open={envForm !== null}
+        onOpenChange={(o) => !o && setEnvForm(null)}
+        title={envForm?.env ? 'Edit environment' : 'New environment'}
+        description="On replay, pages of the site a test was recorded on open at this address instead. Other sites stay as recorded."
+        submit={envForm?.env ? 'Save environment' : 'Add environment'}
+        canSubmit={!!envForm?.name.trim() && !!envForm.baseUrl.trim()}
+        onSubmit={async () => {
+          const f = envForm!
+          if (f.env) await api.invoke('environments:update', { suiteId: f.suiteId, id: f.env.id, name: f.name, baseUrl: f.baseUrl })
+          else {
+            const created = await api.invoke<TestEnvironment>('environments:create', { suiteId: f.suiteId, name: f.name, baseUrl: f.baseUrl })
+            setEnvChoice((prev) => ({ ...prev, [f.suiteId]: created.id }))
+            setShowEnvs(true)
+          }
+          setEnvForm(null)
+          await onChange()
+        }}
+      >
+        <Field label="Environment name">
+          <Input autoFocus required value={envForm?.name ?? ''} onChange={(e) => setEnvForm({ ...envForm!, name: e.target.value })} placeholder="Staging" />
+        </Field>
+        <Field label="Address">
+          <Input
+            required
+            className="font-mono text-[13px]"
+            value={envForm?.baseUrl ?? ''}
+            onChange={(e) => setEnvForm({ ...envForm!, baseUrl: e.target.value })}
+            placeholder="https://staging.farm.example"
+          />
+        </Field>
+      </FormDialog>
+      <FormDialog
+        open={renaming !== null}
+        onOpenChange={(o) => !o && setRenaming(null)}
+        title="Rename test"
+        submit="Save"
+        canSubmit={!!renaming?.name.trim()}
+        onSubmit={async () => {
+          await api.invoke('tests:rename', { id: renaming!.id, name: renaming!.name })
+          setRenaming(null)
+          await onChange()
+        }}
+      >
+        <Field label="Test name">
+          <Input autoFocus required value={renaming?.name ?? ''} onChange={(e) => setRenaming({ ...renaming!, name: e.target.value })} />
+        </Field>
+      </FormDialog>
+    </div>
+  )
+}
+
+/** Picks where a suite's tests run, runs them all, and manages the suite's environments. */
+function SuiteRunBar(props: {
+  suite: TestSuite
+  testCount: number
+  envId: string
+  onPickEnv: (id: string) => void
+  busy: boolean
+  run: { done: number; total: number } | null
+  result?: SuiteResult
+  onRun: () => void
+  onStop: () => void
+  showEnvs: boolean
+  onToggleEnvs: () => void
+  onAddEnv: () => void
+  onEditEnv: (env: TestEnvironment) => void
+  onDeleteEnv: (env: TestEnvironment) => void
+}) {
+  const envs = props.suite.environments ?? []
+  const r = props.result
+  const pickId = `run-against-${props.suite.id}`
+  return (
+    <div className="overflow-hidden rounded-xl border bg-card shadow-xs">
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+        {envs.length > 0 && (
+          <div className="flex items-center gap-2">
+            <Label htmlFor={pickId} className="text-[13px] font-semibold">
+              Run against
+            </Label>
+            <Select value={props.envId} disabled={props.busy} onValueChange={props.onPickEnv}>
+              <SelectTrigger id={pickId} size="sm" className="min-w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={RECORDED}>Recorded site</SelectItem>
+                {envs.map((e) => (
+                  <SelectItem key={e.id} value={e.id}>
+                    {e.name} <span className="font-mono text-xs text-muted-foreground">{e.baseUrl}</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        <Button variant="ghost" size="sm" aria-expanded={props.showEnvs} onClick={envs.length ? props.onToggleEnvs : props.onAddEnv}>
+          <Globe />
+          {envs.length ? `Environments (${envs.length})` : 'Add environment'}
+        </Button>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {props.run ? (
+            <>
+              <span className="text-muted-foreground" aria-live="polite">
+                Running test {props.run.done + 1} of {props.run.total}…
+              </span>
+              <Button variant="outline" size="sm" onClick={props.onStop}>
+                Stop after this test
+              </Button>
+            </>
+          ) : (
+            <>
+              {r && (
+                <Badge variant={r.passed === r.total && !r.stopped ? 'success' : 'danger'} role="status">
+                  {r.passed} of {r.total} passed{r.env ? ` on ${r.env}` : ''}
+                  {r.stopped ? ' · stopped' : ''}
+                </Badge>
+              )}
+              <Button size="sm" disabled={props.busy || props.testCount === 0} onClick={props.onRun}>
+                <Play />
+                Run suite
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+      {props.showEnvs && envs.length > 0 && (
+        <div className="border-t bg-muted px-4 py-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">Pages of the recorded site open at an environment’s address instead. Other sites stay as recorded.</p>
+            <Button variant="outline" size="xs" onClick={props.onAddEnv}>
+              <Plus />
+              Add environment
+            </Button>
+          </div>
+          <ul className="flex flex-col gap-1.5" aria-label={`Environments of ${props.suite.name}`}>
+            {envs.map((e) => (
+              <li key={e.id} className="flex items-center gap-3 rounded-lg border bg-card px-3 py-1.5">
+                <span className="font-semibold">{e.name}</span>
+                <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{e.baseUrl}</code>
+                <Button variant="ghost" size="icon-xs" aria-label={`Edit environment ${e.name}`} onClick={() => props.onEditEnv(e)}>
+                  <Pencil />
+                </Button>
+                <Button variant="ghost" size="icon-xs" aria-label={`Delete environment ${e.name}`} disabled={props.busy} onClick={() => props.onDeleteEnv(e)}>
+                  <Trash2 />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
