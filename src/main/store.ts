@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promise
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { LastReplay, Report, ReportSummary, TestCase, TestEnvironment, TestGroup, TestPlace, TestSuite } from '../shared/types'
-import { renderReportHtml } from './report'
+import { renderReportHtml, requestsByStep } from './report'
 import { normalizeBaseUrl } from './urls'
 
 /** JSON-on-disk storage for tests and failure reports. */
@@ -222,7 +222,8 @@ export class Store {
     await mkdir(dir, { recursive: true })
     // Frames live only in the HTML; listing reports parses every report.json.
     const { frames: _frames, ...meta } = report
-    await writeFile(join(dir, 'report.json'), JSON.stringify(meta, null, 2))
+    const stored: StoredReport = { ...meta, video: hasVideo(report) }
+    await writeFile(join(dir, 'report.json'), JSON.stringify(stored, null, 2))
     const html = join(dir, 'report.html')
     await writeFile(html, renderReportHtml(report))
     return html
@@ -237,8 +238,8 @@ export class Store {
     const out: ReportSummary[] = []
     for (const d of dirs) {
       try {
-        const r: Report = JSON.parse(await readFile(join(this.reportsDir, d, 'report.json'), 'utf8'))
-        out.push(reportSummary(r))
+        const r: StoredReport = JSON.parse(await readFile(join(this.reportsDir, d, 'report.json'), 'utf8'))
+        out.push(reportSummary(r, r.video ?? false))
       } catch {
         // skip incomplete report folders
       }
@@ -251,9 +252,29 @@ export class Store {
   }
 }
 
-/** The fields of a report the reports list shows. */
-export function reportSummary(r: Report): ReportSummary {
-  return { id: r.id, testName: r.testName, source: r.source, qaNote: r.qaNote, ...(r.environment ? { environment: r.environment.name } : {}), createdAt: r.createdAt }
+/** report.json: a report without its frames, which live only in report.html. `video` is missing in reports saved before it was stored. */
+type StoredReport = Omit<Report, 'frames'> & { video?: boolean }
+
+export function hasVideo(r: Report): boolean {
+  return (r.frames?.length ?? 0) > 0
+}
+
+/** A report's list entry. `video`: whether report.html has a video. */
+export function reportSummary(r: Omit<Report, 'frames'>, video: boolean): ReportSummary {
+  return {
+    id: r.id,
+    testName: r.testName,
+    source: r.source,
+    qaNote: r.qaNote,
+    ...(r.environment ? { environment: r.environment.name } : {}),
+    createdAt: r.createdAt,
+    steps: r.steps.length,
+    unmetChecks: r.steps.filter((s) => s.type === 'check' && s.result?.ok === false).length,
+    video,
+    // The requests report.html lists; it leaves out those no action caused.
+    ...(r.network ? { requests: requestsByStep(r).groups.reduce((n, g) => n + g.requests.length, 0) } : {}),
+    database: !!r.database?.some((d) => d.rows)
+  }
 }
 
 /** A test's suite and group fields for a place; none for null. */
