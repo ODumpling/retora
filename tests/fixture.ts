@@ -37,11 +37,60 @@ go.addEventListener('mouseenter', () => {
 go.addEventListener('click', () => fetch('/api/clicked'));
 </script>`
 
-/** Small site for recording tests. Records each submitted order and each /slow button click. */
-export async function startFixture(): Promise<{ url: string; orders: string[]; clicks: number; close(): Promise<void> }> {
+const SHOP = (price: string): string => `<!doctype html><h1>Blue mug</h1>
+<p class="price">Price: <span id="price">${price}</span></p>
+<a id="buy" href="/checkout">Buy now</a>`
+
+const CHECKOUT = (total: string): string => `<!doctype html><h1>Checkout</h1>
+<p id="total"></p>
+<script>setTimeout(() => (document.getElementById('total').textContent = 'Total: ${total}'), 300)</script>`
+
+// The error arrives a moment after submitting, like a real login request.
+const LOGIN = `<!doctype html><h1>Sign in</h1>
+<form id="login"><input name="email" type="email"><input name="password" type="password"><button type="submit">Sign in</button></form>
+<p id="msg" role="alert"></p>
+<script>
+document.getElementById('login').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const r = await fetch('/api/login', { method: 'POST', body: new FormData(e.target) });
+  if (r.ok) location.href = '/account';
+  else document.getElementById('msg').textContent = 'Wrong email or password';
+});
+</script>`
+
+/**
+ * Small site for recording tests. Records each submitted order and each /slow button click.
+ * /shop sells an item at `price`; /checkout shows `checkoutTotal`, or the price when it's unset.
+ */
+export async function startFixture(): Promise<{
+  url: string
+  orders: string[]
+  clicks: number
+  price: string
+  checkoutTotal?: string
+  /** When set, every login is rejected. */
+  loginBroken: boolean
+  close(): Promise<void>
+}> {
   const orders: string[] = []
-  const state = { clicks: 0 }
+  const state: { clicks: number; price: string; checkoutTotal?: string; loginBroken: boolean } = {
+    clicks: 0,
+    price: '£100.00',
+    loginBroken: false
+  }
   const server: Server = createServer((req, res) => {
+    if (req.url === '/login' || req.url === '/account') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      return res.end(req.url === '/login' ? LOGIN : '<!doctype html><h1 id="welcome">Welcome back</h1>')
+    }
+    if (req.url === '/api/login') {
+      req.resume()
+      return setTimeout(() => res.writeHead(state.loginBroken ? 401 : 200).end(), 400)
+    }
+    if (req.url === '/shop' || req.url === '/checkout') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      return res.end(req.url === '/shop' ? SHOP(state.price) : CHECKOUT(state.checkoutTotal ?? state.price))
+    }
     if (req.url === '/slow' || req.url === '/hover') {
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(req.url === '/slow' ? SLOW : HOVER)
@@ -74,6 +123,24 @@ export async function startFixture(): Promise<{ url: string; orders: string[]; c
     orders,
     get clicks() {
       return state.clicks
+    },
+    get price() {
+      return state.price
+    },
+    set price(v) {
+      state.price = v
+    },
+    get checkoutTotal() {
+      return state.checkoutTotal
+    },
+    set checkoutTotal(v) {
+      state.checkoutTotal = v
+    },
+    get loginBroken() {
+      return state.loginBroken
+    },
+    set loginBroken(v) {
+      state.loginBroken = v
     },
     close: () => new Promise((r) => server.close(() => r()))
   }

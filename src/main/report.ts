@@ -1,5 +1,6 @@
 import type { Frame, NetworkEntry, Report, Step, StepRect } from '../shared/types'
 import { describeStep } from '../shared/steps'
+import { matchVerb, referencedNames, resultText, targetName } from '../shared/checks'
 
 /** Header values hidden in reports, since reports are meant to be shared. */
 const REDACTED_HEADERS = new Set(['authorization', 'cookie', 'set-cookie', 'proxy-authorization', 'x-api-key'])
@@ -52,7 +53,7 @@ export function requestsByStep(r: Report): { groups: { index: number; requests: 
   // Steps that ran, by when their action began (typing starts before its fill step is recorded).
   const steps = r.steps
     .map((s, index) => ({ index, from: s.span?.from ?? s.at, to: s.span?.to ?? s.at }))
-    .filter((s) => r.steps[s.index].at)
+    .filter((s) => r.steps[s.index].at && r.steps[s.index].type !== 'capture' && r.steps[s.index].type !== 'check') // those only read the page
     .sort((a, b) => a.from - b.from || a.index - b.index)
   let unrelated = 0
   for (const e of [...(r.network ?? [])].sort((a, b) => a.startedAt - b.startedAt)) {
@@ -120,17 +121,59 @@ function rectPercent(rect: StepRect | undefined): { l: number; t: number; w: num
   return { l: pct(x, vw), t: pct(y, vh), w: pct(w, vw), h: pct(h, vh) }
 }
 
+/** Each check with its outcome, and the captured values it refers to. */
+export function acceptanceCriteria(r: Report): {
+  index: number
+  step: Extract<Step, { type: 'check' }>
+  status: 'met' | 'unmet' | 'unchecked'
+  uses: { name: string; value: string; index: number }[]
+}[] {
+  const captures = new Map<string, { value: string; index: number }>()
+  const out: ReturnType<typeof acceptanceCriteria> = []
+  r.steps.forEach((step, index) => {
+    if (step.type === 'capture') captures.set(step.name, { value: step.value, index })
+    if (step.type !== 'check') return
+    const status = !step.result ? 'unchecked' : step.result.ok ? 'met' : 'unmet'
+    const uses = referencedNames(step.expected).flatMap((name) => {
+      const c = captures.get(name)
+      return c ? [{ name, ...c }] : []
+    })
+    out.push({ index, step, status, uses })
+  })
+  return out
+}
+
+function criteriaHtml(r: Report): string {
+  const list = acceptanceCriteria(r)
+  if (!list.length) return ''
+  const met = list.filter((c) => c.status === 'met').length
+  const items = list.map(({ index, step, status, uses }) => {
+    const mark = { met: '✓', unmet: '✗', unchecked: '–' }[status]
+    const label = { met: 'Met', unmet: 'Not met', unchecked: 'Not checked' }[status]
+    const res = step.result
+    const detail = res ? esc(resultText(step.match, res)) : 'The run stopped before this check.'
+    const linked = uses.length
+      ? `<div class="muted">${uses.map((u) => `<code>{{${esc(u.name)}}}</code> = “${esc(u.value)}”, captured at step ${u.index + 1}`).join('<br>')}</div>`
+      : ''
+    return `<li class="ac ${status}"><span class="mk" aria-hidden="true">${mark}</span><div>
+  <div><span class="sr">${label}: </span>${esc(targetName(step.selector))} ${esc(matchVerb(step.match))} “${esc(step.expected)}” <span class="muted">(step ${index + 1})</span></div>
+  <div class="${status === 'unmet' ? 'err' : 'muted'}">${detail}</div>${linked}
+</div></li>`
+  })
+  return `<h2>Acceptance criteria (${met} of ${list.length} met)</h2><ul class="criteria">${items.join('')}</ul>`
+}
+
 function guideHtml(r: Report): string {
   const frames = r.frames ?? []
   const items = r.steps.map((s, i) => {
-    const failed = i === r.failedStepIndex
+    const failed = i === r.failedStepIndex || (s.type === 'check' && s.result?.ok === false)
     const unreached = r.failedStepIndex !== undefined && i > r.failedStepIndex
     const frame = unreached ? undefined : guideFrame(frames, r.steps, i)
     const box = rectPercent(s.rect)
     const hl = box ? `<span class="hl" style="left:${box.l}%;top:${box.t}%;width:${box.w}%;height:${box.h}%"></span>` : ''
     return `<li class="g${failed ? ' failed' : ''}${unreached ? ' skipped' : ''}">
   <div class="gh"><span class="n">${i + 1}</span><span class="gt">${esc(describeStep(s))}</span></div>
-  ${failed && r.error ? `<div class="err">${esc(r.error)}</div>` : ''}
+  ${failed && r.error && i === r.failedStepIndex ? `<div class="err">${esc(r.error)}</div>` : s.type === 'check' && s.result ? `<div class="${s.result.ok ? 'okc' : 'err'}">${esc(resultText(s.match, s.result))}</div>` : ''}
   ${unreached ? '<p class="muted">Not reached.</p>' : ''}
   ${frame ? `<figure class="shot"><img loading="lazy" alt="Page at step ${i + 1}" src="data:image/jpeg;base64,${esc(frame.data)}">${hl}</figure>` : ''}
 </li>`
@@ -161,7 +204,7 @@ export function videoTimeline(r: Report): {
     t: clock.get(s.at)!,
     n: i + 1,
     label: describeStep(s),
-    failed: i === r.failedStepIndex,
+    failed: i === r.failedStepIndex || (s.type === 'check' && s.result?.ok === false),
     r: rectPercent(s.rect)
   }))
   const end = Math.max(times.at(-1) ?? 0, ...steps.map((s) => s.t))
@@ -261,8 +304,8 @@ export function renderReportHtml(r: Report): string {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Retora report – ${esc(r.testName)}</title>
 <style>
-:root{--bg:#fff;--fg:#111827;--muted:#6b7280;--line:#e5e7eb;--bad:#b91c1c;--bad-bg:#fef2f2;--code:#f3f4f6;--accent:#0891b2}
-@media (prefers-color-scheme:dark){:root{--bg:#0b0f14;--fg:#e5e7eb;--muted:#9ca3af;--line:#1f2937;--bad:#f87171;--bad-bg:#2a1215;--code:#111827;--accent:#22b8cf}}
+:root{--bg:#fff;--fg:#111827;--muted:#6b7280;--line:#e5e7eb;--bad:#b91c1c;--bad-bg:#fef2f2;--code:#f3f4f6;--accent:#0891b2;--ok:#15803d}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0f14;--fg:#e5e7eb;--muted:#9ca3af;--line:#1f2937;--bad:#f87171;--bad-bg:#2a1215;--code:#111827;--accent:#22b8cf;--ok:#57ab5a}}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:980px;margin:0 auto;padding:32px 16px}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:6px}
@@ -273,6 +316,14 @@ h4{margin:12px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;
 .meta{color:var(--muted)}.muted{color:var(--muted)}
 .note{white-space:pre-wrap;background:var(--bad-bg);border-left:3px solid var(--bad);padding:12px 16px;border-radius:6px}
 .err{color:var(--bad);font-weight:400;margin-top:4px;overflow-wrap:anywhere}
+.okc{color:var(--ok);margin-top:4px;overflow-wrap:anywhere}
+.criteria{list-style:none;padding:0;margin:0;display:grid;gap:6px}
+.ac{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-wrap:anywhere}
+.ac.unmet{border-color:var(--bad)}.ac.unchecked{opacity:.7}
+.mk{flex:none;display:inline-grid;place-items:center;width:22px;height:22px;border-radius:999px;font-weight:700;background:var(--code)}
+.ac.met .mk{background:var(--ok);color:#fff}.ac.unmet .mk{background:var(--bad);color:#fff}
+.ac .err{margin-top:2px}code{font:12px ui-monospace,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:4px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 img{max-width:100%;border:1px solid var(--line);border-radius:6px}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .tabs{display:flex;gap:4px;margin-top:32px;border-bottom:1px solid var(--line)}
@@ -311,6 +362,7 @@ table{border-collapse:collapse;font-size:12px}.kv th{text-align:left;padding:2px
 <h1>${esc(r.testName)}</h1>
 <div class="meta">${esc(when)} · ${esc(browser)} · ${r.source === 'replay' ? 'Automated replay' : 'Manual recording'} · ${esc(r.startUrl)}</div>
 <h2>QA note</h2><div class="note">${esc(r.qaNote) || '<span class="muted">No note.</span>'}</div>
+${criteriaHtml(r)}
 <div class="tabs" role="tablist" aria-label="Report view">
   <button type="button" role="tab" id="tab-guide" aria-controls="guide" aria-selected="true">Step-by-step guide</button>
   <button type="button" role="tab" id="tab-video" aria-controls="video" aria-selected="false" tabindex="-1">Video</button>

@@ -23,7 +23,35 @@ export type Step = (
   | { type: 'fill'; selector: string; value: string; secret?: boolean; at: number }
   | { type: 'select'; selector: string; value: string; at: number }
   | { type: 'press'; selector: string; key: 'Enter'; at: number }
+  /** Remembers what the element shows as `{{name}}`. `value` is what it showed in this run. */
+  | { type: 'capture'; selector: string; name: string; value: string; at: number }
+  /** Acceptance criterion: the element must show `expected`, which may refer to captured `{{name}}`s. */
+  | { type: 'check'; selector: string; expected: string; match: CheckMatch; at: number; result?: CheckResult }
 ) & { rect?: StepRect; span?: StepSpan }
+
+/** `excludes`: the text must not appear, e.g. no "Wrong email or password" after logging in. */
+export type CheckMatch = 'contains' | 'equals' | 'excludes'
+
+/** How a check went in one run. */
+export interface CheckResult {
+  ok: boolean
+  /** `expected` with captured values filled in. */
+  expected: string
+  /** What the element showed; for a whole-page check, the part around the text or the start of the page. */
+  actual: string
+}
+
+/** An element picked in the page while recording, to capture or check. */
+export interface PickedElement {
+  selector: string
+  text: string
+  rect?: StepRect
+}
+
+export type NewCheckStep =
+  | { type: 'capture'; selector: string; name: string; value: string; rect?: StepRect }
+  /** `actual` is what the element showed when it was picked. */
+  | { type: 'check'; selector: string; expected: string; match: CheckMatch; actual: string; rect?: StepRect }
 
 /** A screencast frame: base64 JPEG and when it was received. */
 export interface Frame {
@@ -113,12 +141,19 @@ export interface RecordStartRequest {
 export interface RecordFinishRequest {
   verdict: 'pass' | 'fail'
   qaNote: string
+  /**
+   * With a fail verdict, also save the run as a test, so replays show when the failure is fixed.
+   * Its checks keep what they expect; the test fails until the page meets them.
+   */
+  saveTest?: boolean
 }
 
-export type RecordFinishResult = { kind: 'test'; test: TestCase } | { kind: 'report'; report: ReportSummary }
+export type RecordFinishResult = { kind: 'test'; test: TestCase } | { kind: 'report'; report: ReportSummary; test?: TestCase }
 
 export interface ReplayResult {
   ok: boolean
+  /** Checks that passed and how many the test has. */
+  checks?: { passed: number; total: number }
   error?: string
   failedStepIndex?: number
   reportId?: string
