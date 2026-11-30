@@ -1,0 +1,179 @@
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { exportScript, scriptFileName, type ScriptLanguage } from '../src/main/exportScript'
+import type { Step, TestCase } from '../src/shared/types'
+import { startFixture } from './fixture'
+
+const LANGS: ScriptLanguage[] = ['node', 'python', 'dotnet']
+
+type Unstamped<S = Step> = S extends unknown ? Omit<S, 'at'> : never
+
+const testCase = (steps: Unstamped[], over: Partial<TestCase> = {}): TestCase => ({
+  id: 't1',
+  name: 'Buy mug',
+  startUrl: steps[0].type === 'navigate' ? steps[0].url : '',
+  browser: 'chrome',
+  steps: steps.map((s) => ({ ...s, at: 0 }) as Step),
+  capture: { network: false, database: null },
+  createdAt: 0,
+  ...over
+})
+
+describe('script file names', () => {
+  it('names the file after the test', () => {
+    expect(scriptFileName('Place order!', 'node')).toBe('place-order.mjs')
+    expect(scriptFileName('Crème brûlée', 'python')).toBe('creme-brulee.py')
+    expect(scriptFileName('***', 'node')).toBe('retora-test.mjs')
+  })
+
+  it('keeps a C# file name from starting with a digit', () => {
+    expect(scriptFileName('2 eggs', 'dotnet')).toBe('test-2-eggs.cs')
+  })
+})
+
+describe('exported scripts', () => {
+  const login = testCase([
+    { type: 'navigate', url: 'https://shop.example/login' },
+    { type: 'fill', selector: 'input[name=email]', value: 'ada@example.com' },
+    { type: 'fill', selector: 'input[name=password]', value: 'hunter2', secret: true },
+    { type: 'fill', selector: '#confirm', value: 'hunter2', secret: true },
+    { type: 'click', selector: 'button[type=submit]', text: 'Sign in' },
+    { type: 'navigate', url: 'https://pay.example/card?x=1' },
+    { type: 'navigate', url: 'https://shop.example/account#top' },
+    { type: 'capture', selector: '#price', name: 'price', value: '£1' },
+    { type: 'check', selector: '#total', expected: 'Total: {{price}} "now"', match: 'contains' }
+  ])
+
+  it.each(LANGS)('keeps typed passwords out of the %s script', (lang) => {
+    const script = exportScript(login, lang)
+    expect(script).not.toContain('hunter2')
+    expect(script).toContain('RETORA_PASSWORD')
+    // Typed twice, set once.
+    expect(script).not.toContain('RETORA_CONFIRM')
+    expect(script).toContain('ada@example.com')
+  })
+
+  it.each(LANGS)('opens pages of the recorded site through --base-url in the %s script', (lang) => {
+    const script = exportScript(login, lang)
+    expect(script).toMatch(/[sS]ite\("\/login"\)/)
+    expect(script).toMatch(/[sS]ite\("\/account#top"\)/)
+    expect(script).toContain('"https://pay.example/card?x=1"')
+    expect(script).toContain('"https://shop.example"')
+  })
+
+  it.each(LANGS)('fills captured values into checks in the %s script', (lang) => {
+    expect(exportScript(login, lang)).toContain('"Total: " + values["price"] + " \\"now\\""')
+  })
+
+  it('lists the suite’s environments in the header', () => {
+    const script = exportScript(login, 'python', {
+      suite: { name: 'Farm House', environments: [{ id: 'e1', name: 'Staging', baseUrl: 'https://staging.farm.example' }] }
+    })
+    expect(script).toContain('# Environments of the Farm House suite:\n#   Staging  --base-url https://staging.farm.example')
+  })
+
+  it('keeps user text from ending a comment', () => {
+    const script = exportScript({ ...login, name: 'Line one\nprocess.exit(3)' }, 'node')
+    expect(script).toContain('// Line one process.exit(3)')
+  })
+
+  it('declares Playwright for uv and dotnet run', () => {
+    expect(exportScript(login, 'python')).toMatch(/^#!.*\n# \/\/\/ script\n# requires-python = ">=3.9"\n# dependencies = \["playwright>=/)
+    expect(exportScript(login, 'dotnet')).toMatch(/^#:package Microsoft\.Playwright@\d/)
+  })
+})
+
+/** Runs without blocking, so the fixture site in this process can answer the script. */
+function run(file: string, args: string[], env: Record<string, string> = {}): Promise<{ code: number; out: string; err: string }> {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [file, ...args], { cwd: join(file, '..'), env: { ...process.env, ...env }, timeout: 60_000 }, (error, out, err) =>
+      resolve({ code: error ? (typeof error.code === 'number' ? error.code : -1) : 0, out, err })
+    )
+  })
+}
+
+// Runs the exported Node.js script in headless Chrome, the way a developer would.
+describe('exported Node.js script', () => {
+  let site: Awaited<ReturnType<typeof startFixture>>
+  let dir: string
+
+  beforeAll(async () => {
+    site = await startFixture()
+    // Inside node_modules, so the script finds the project's playwright-core instead of installing one.
+    await mkdir(join('node_modules', '.cache'), { recursive: true })
+    dir = await mkdtemp(join(process.cwd(), 'node_modules', '.cache', 'retora-export-'))
+  })
+  afterAll(async () => {
+    await site.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const buyMug = (): TestCase =>
+    testCase([
+      { type: 'navigate', url: site.url + 'shop' },
+      { type: 'capture', selector: '#price', name: 'price', value: '£100.00' },
+      { type: 'click', selector: '#buy', text: 'Buy now' },
+      { type: 'check', selector: '#total', expected: 'Total: {{price}}', match: 'contains' },
+      { type: 'check', selector: 'body', expected: 'Sold out', match: 'excludes' }
+    ])
+
+  async function save(test: TestCase): Promise<string> {
+    const file = join(dir, scriptFileName(test.name, 'node'))
+    await writeFile(file, exportScript(test, 'node'))
+    return file
+  }
+
+  it('passes when the page meets its checks, following the captured value', async () => {
+    site.price = '£42.50'
+    const file = await save(buyMug())
+    const r = await run(file, [])
+    site.price = '£100.00'
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('  2. Remember “£100.00” from #price as {{price}}')
+    expect(r.out).toContain('Passed: Buy mug (2 of 2 checks met)')
+  })
+
+  it('fails at the unmet check with a screenshot', async () => {
+    site.checkoutTotal = '£1.00'
+    const file = await save(buyMug())
+    const r = await run(file, [])
+    site.checkoutTotal = undefined
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('Failed at step 4: Expected #total to show “Total: £100.00”, but it showed “Total: £1.00”.')
+    expect(existsSync(join(dir, 'buy-mug-failure.png'))).toBe(true)
+  })
+
+  it('reads passwords from the environment and runs against --base-url', async () => {
+    const recorded = 'http://localhost:9/' // nothing there: only --base-url reaches the site
+    const file = await save(
+      testCase(
+        [
+          { type: 'navigate', url: recorded + 'login' },
+          { type: 'fill', selector: 'input[name=email]', value: 'ada@example.com' },
+          { type: 'fill', selector: 'input[name=password]', value: 'hunter2', secret: true },
+          { type: 'click', selector: 'button[type=submit]', text: 'Sign in' },
+          { type: 'check', selector: '#welcome', expected: 'Welcome back', match: 'equals' }
+        ],
+        { name: 'Log in' }
+      )
+    )
+    const missing = await run(file, [])
+    expect(missing.code).toBe(2)
+    expect(missing.err).toContain('RETORA_PASSWORD  typed into input[name=password] at step 3')
+
+    const r = await run(file, ['--base-url', site.url], { RETORA_PASSWORD: 'hunter2' })
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('Passed: Log in (1 of 1 checks met)')
+  })
+
+  it('rejects unknown options', async () => {
+    const r = await run(await save(buyMug()), ['--nope'])
+    expect(r.code).toBe(2)
+    expect(r.err).toContain('Unknown option: --nope')
+  })
+})

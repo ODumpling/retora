@@ -1,5 +1,8 @@
 export type BrowserKind = 'chrome' | 'msedge' | 'inapp'
 
+/** A language a test can be exported to, as a script to run from the command line. */
+export type ScriptLanguage = 'node' | 'python' | 'dotnet'
+
 /** Where the target element was in the viewport (CSS px) when the step was recorded. */
 export interface StepRect {
   x: number

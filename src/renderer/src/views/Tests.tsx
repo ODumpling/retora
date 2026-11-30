@@ -1,7 +1,21 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import type { ReplayResult, ReportSummary, TestCase, TestEnvironment, TestSuite } from '../../../shared/types'
-import { allPlaces, api, browserLabel, checkCount, errorText, findPlace, formatDate, NO_SUITE, placeFromValue, placePath, placeValueOf, plural } from '@/lib/app'
+import {
+  allPlaces,
+  api,
+  browserLabel,
+  checkCount,
+  errorText,
+  findPlace,
+  formatDate,
+  NO_SUITE,
+  placeFromValue,
+  placePath,
+  placeValueOf,
+  plural,
+  SCRIPT_LANGUAGES
+} from '@/lib/app'
 import { cn } from '@/lib/utils'
 import { ErrorText, Field, FormDialog, PageHead, useConfirm } from '@/components/common'
 import { Badge } from '@/components/ui/badge'
@@ -257,6 +271,16 @@ export function TestsView(props: {
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
               )}
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>Export as script</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  {SCRIPT_LANGUAGES.map((l) => (
+                    <DropdownMenuItem key={l.value} onSelect={() => act(() => api.invoke('tests:export', { id: t.id, lang: l.value }))}>
+                      {l.label}…
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 variant="destructive"

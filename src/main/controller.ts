@@ -14,11 +14,13 @@ import type {
   TestCase,
   TestEdit,
   TestEnvironment,
-  TestPlace
+  TestPlace,
+  TestSuite
 } from '../shared/types'
 import type { BrowserHandle, LaunchOptions } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
 import { snapshotDatabase } from './db'
+import { exportScript, isScriptLanguage, scriptFileName, type ScriptLanguage } from './exportScript'
 import { NetworkCapture } from './network'
 import { Recorder } from './recorder'
 import { redactHeaders } from './report'
@@ -383,12 +385,31 @@ export class Controller {
     }
   }
 
-  /** An environment of the suite the test is in. */
-  private async findEnvironment(test: TestCase, environmentId: string): Promise<TestEnvironment> {
+  /**
+   * A saved test as a script to run from the command line, with a file name for it.
+   * Its header lists the environments of the test's suite.
+   */
+  async exportTest(id: string, lang: ScriptLanguage): Promise<{ fileName: string; content: string }> {
+    if (!isScriptLanguage(lang)) throw new Error('Pick Node.js, Python or .NET.')
+    const test = await this.store.getTest(id)
+    const suite = await this.suiteOf(test)
+    return {
+      fileName: scriptFileName(test.name, lang),
+      content: exportScript(test, lang, suite ? { suite: { name: suite.name, environments: suite.environments ?? [] } } : {})
+    }
+  }
+
+  /** The suite the test is in, if it still exists. */
+  private async suiteOf(test: TestCase): Promise<TestSuite | undefined> {
     // A test saved before suite-only tests existed has a group id only.
-    const suite = (await this.store.listSuites()).find((s) =>
+    return (await this.store.listSuites()).find((s) =>
       test.suiteId !== undefined ? s.id === test.suiteId : s.groups.some((g) => g.id === test.groupId)
     )
+  }
+
+  /** An environment of the suite the test is in. */
+  private async findEnvironment(test: TestCase, environmentId: string): Promise<TestEnvironment> {
+    const suite = await this.suiteOf(test)
     const env = suite?.environments?.find((e) => e.id === environmentId)
     if (!env) throw new Error(`That environment no longer exists, or “${test.name}” isn’t in its suite.`)
     return env
