@@ -304,6 +304,18 @@ function TestsView({ tests, onChange }: { tests: TestCase[]; onChange: () => Pro
   const [running, setRunning] = useState<string | null>(null)
   const [progress, setProgress] = useState<{ index: number; total: number } | null>(null)
   const [results, setResults] = useState<Record<string, ReplayResult | { ok: false; error: string }>>({})
+  const [editing, setEditing] = useState<{ id: string; name: string; error?: string } | null>(null)
+
+  const saveName = async (): Promise<void> => {
+    if (!editing) return
+    try {
+      await api.invoke('tests:rename', { id: editing.id, name: editing.name })
+      setEditing(null)
+      await onChange()
+    } catch (err) {
+      setEditing({ ...editing, error: errorText(err) })
+    }
+  }
 
   useEffect(() => api.on('replay:progress', (p: { index: number; total: number }) => setProgress(p)), [])
 
@@ -338,7 +350,33 @@ function TestsView({ tests, onChange }: { tests: TestCase[]; onChange: () => Pro
             return (
               <li key={t.id}>
                 <div className="grow">
-                  <div className="title">{t.name}</div>
+                  {editing?.id === t.id ? (
+                    <form
+                      className="rename"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        void saveName()
+                      }}
+                    >
+                      <input
+                        aria-label="Test name"
+                        autoFocus
+                        required
+                        value={editing.name}
+                        onChange={(e) => setEditing({ id: t.id, name: e.target.value })}
+                        onKeyDown={(e) => e.key === 'Escape' && setEditing(null)}
+                      />
+                      <button className="primary" type="submit" disabled={!editing.name.trim()}>
+                        Save
+                      </button>
+                      <button className="ghost" type="button" onClick={() => setEditing(null)}>
+                        Cancel
+                      </button>
+                      {editing.error && <p className="error" role="alert">{editing.error}</p>}
+                    </form>
+                  ) : (
+                    <div className="title">{t.name}</div>
+                  )}
                   <div className="muted">
                     {t.steps.length} steps · {browserLabel(t.browser)} · {formatDate(t.createdAt)}
                   </div>
@@ -360,6 +398,13 @@ function TestsView({ tests, onChange }: { tests: TestCase[]; onChange: () => Pro
                 </div>
                 <button className="primary" disabled={running !== null} onClick={() => runTest(t)}>
                   {running === t.id ? 'Replaying…' : 'Replay'}
+                </button>
+                <button
+                  className="ghost"
+                  disabled={editing?.id === t.id}
+                  onClick={() => setEditing({ id: t.id, name: t.name })}
+                >
+                  Rename
                 </button>
                 <button
                   className="ghost"

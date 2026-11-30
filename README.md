@@ -6,7 +6,7 @@ Record, judge and replay browser tests. Electron app for macOS and Windows.
 
 1. **Record** – pick Google Chrome, Microsoft Edge or the in-app browser, enter a start URL and use the site. Clicks, typing, selects and Enter presses are recorded as steps.
 2. **Judge** – mark the run **passed** to save it as a replayable test, or **failed** to write a QA note and generate a report.
-3. **Replay** – rerun saved tests from the Tests tab. A failed replay creates a report pointing at the failing step.
+3. **Replay** – rerun, rename or delete saved tests from the Tests tab. A failed replay creates a report pointing at the failing step.
 
 Reports are self-contained HTML files with the QA note and two views of the run:
 

@@ -36,6 +36,14 @@ export class Store {
     return (tests as TestCase[]).sort((a, b) => b.createdAt - a.createdAt)
   }
 
+  async renameTest(id: string, name: string): Promise<TestCase> {
+    const trimmed = name.trim()
+    if (!trimmed) throw new Error('Give the test a name.')
+    const test = { ...(await this.getTest(id)), name: trimmed }
+    await this.saveTest(test)
+    return test
+  }
+
   async deleteTest(id: string): Promise<void> {
     await rm(join(this.testsDir, `${safeId(id)}.json`), { force: true })
   }

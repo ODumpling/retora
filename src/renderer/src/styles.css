@@ -106,4 +106,7 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 .list li { display: flex; gap: 8px; align-items: center; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .grow { flex: 1; min-width: 0; }
 .title { font-weight: 600; }
+.rename { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rename input { flex: 1; min-width: 160px; }
+.rename .error { flex-basis: 100%; margin: 0; }
 .note { margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
