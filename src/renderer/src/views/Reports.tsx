@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CircleAlert, X } from 'lucide-react'
 import type { ReportSummary } from '../../../shared/types'
 import { api, formatDate } from '@/lib/app'
+import { markSeen } from '@/lib/utils'
 import { PageHead, useConfirm } from '@/components/common'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -11,13 +12,11 @@ type Filter = 'all' | 'replay' | 'recording'
 
 export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; onChange: () => Promise<unknown> }) {
   const [filter, setFilter] = useState<Filter>('all')
-  // A new report shows even if a filter would hide it. Reports are newest first.
-  const newest = reports[0]?.createdAt ?? 0
-  const seen = useRef(newest)
+  // A new report shows even if a filter would hide it.
+  const [seen] = useState(() => new Set(reports.map((r) => r.id)))
   useEffect(() => {
-    if (newest > seen.current) setFilter('all')
-    seen.current = Math.max(seen.current, newest)
-  }, [newest])
+    if (markSeen(seen, reports.map((r) => r.id))) setFilter('all')
+  }, [seen, reports])
   const [confirmDialog, confirm] = useConfirm()
   const count = (f: Filter): number => (f === 'all' ? reports.length : reports.filter((r) => r.source === f).length)
   const shown = filter === 'all' ? reports : reports.filter((r) => r.source === filter)
