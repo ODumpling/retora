@@ -35,9 +35,10 @@ const judge = () => ui.getByRole('button', { name: 'Finish and judge' }).click()
 /** Opens the new recording dialog and fills it in. */
 async function newRecording(name: string, url: string): Promise<void> {
   await ui.getByRole('button', { name: 'New recording', exact: true }).click()
-  await ui.getByLabel('Test name').fill(name)
-  await ui.getByLabel('Start URL').fill(url)
-  await ui.getByText('In-app browser', { exact: true }).click()
+  const dialog = ui.getByRole('dialog')
+  await dialog.getByLabel('Test name').fill(name)
+  await dialog.getByLabel('Start URL').fill(url)
+  await dialog.getByText('In-app browser', { exact: true }).click()
 }
 /** Picks an item in a test's ⋯ menu. */
 async function testMenu(testName: string, item: string): Promise<void> {
@@ -390,4 +391,30 @@ it('runs a suite against one of its environments', async () => {
   } finally {
     await staging.close()
   }
+})
+
+it('saving a recording leaves an editor with unsaved changes open, without asking', async () => {
+  await tree('All tests').click()
+  await ui.locator('.list li', { hasText: 'Order as Ada' }).getByRole('button', { name: 'Edit' }).click()
+  const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
+  await editor.getByLabel('Test name').fill('Order as Ada, unsaved')
+
+  await newRecording('Buy an egg', site.url + 'shop')
+  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  await browserWin.waitForSelector('#price')
+  await browserWin.click('#buy')
+  await ui.waitForSelector('.steps li:nth-child(2)')
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+
+  // back on the Tests tab, still in the editor with its changes, and nothing asked
+  await editor.waitFor()
+  expect(await editor.getByLabel('Test name').inputValue()).toBe('Order as Ada, unsaved')
+  expect(await ui.getByText('Discard your changes to this test?').count()).toBe(0)
+
+  // leaving it still asks, and the saved recording is listed
+  await editor.getByRole('button', { name: 'Cancel' }).click()
+  await ui.getByRole('button', { name: 'Discard changes' }).click()
+  await editor.waitFor({ state: 'detached' })
+  await ui.locator('.list li', { hasText: 'Buy an egg' }).waitFor()
 })
