@@ -78,6 +78,29 @@ describe('record → judge → replay in Chrome', () => {
     expect(site.orders).toEqual(['customer=Ada&pin=&size=l&gift=yes', 'customer=Ada&pin=&size=l&gift=yes'])
   })
 
+  it('saves a recording in the group picked for it', async () => {
+    const farm = await store.createSuite('Farm House')
+    const eggs = await store.createGroup(farm.id, 'Eggs')
+    const c = controller()
+    const start = { name: 'Add an egg to the basket', startUrl: site.url, browser: 'chrome' as const, capture: { network: false, database: null } }
+    await expect(c.startRecording({ ...start, groupId: 'gone' })).rejects.toThrow('That group no longer exists. Pick another.')
+    expect(c.isRecording).toBe(false)
+    // the group is held from the moment the recording starts, while the browser opens
+    const starting = c.startRecording({ ...start, groupId: eggs.id })
+    await expect(c.deleteGroup(farm.id, eggs.id)).rejects.toThrow('The recording in progress saves into this group.')
+    await starting
+    await lastHandle!.page!.waitForSelector('#order')
+    // the group it saves into stays while recording
+    await expect(c.deleteGroup(farm.id, eggs.id)).rejects.toThrow('The recording in progress saves into this group.')
+    await expect(c.deleteSuite(farm.id)).rejects.toThrow('The recording in progress saves into this group.')
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.groupId).toBe(eggs.id)
+    expect((await store.getTest(result.test.id)).groupId).toBe(eggs.id)
+    await store.deleteTest(result.test.id)
+    await c.deleteSuite(farm.id)
+  })
+
   it('creates a report with QA note, requests and screenshot when marked failed', async () => {
     const c = controller()
     await recordOrder(c)

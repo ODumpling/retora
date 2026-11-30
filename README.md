@@ -11,6 +11,8 @@ Record, judge and replay browser tests. Electron app for macOS and Windows.
 3. **Replay** – rerun saved tests from the Tests tab. Replays run headless, with no browser window; **Watch replay** shows the browser so you can see what happens. A failed replay creates a report pointing at the failing step.
 4. **Edit** – change a saved test's name, start URL and browser, and edit, reorder or remove its steps (selectors, typed text, captured names, checks). A check must come after the captures it uses.
 
+Tests are organised into **suites** and **groups**: a suite such as *Farm House* holds groups such as *Eggs*, which hold tests such as *Add an egg to the basket*. Create suites and groups in the Tests tab, pick a group when you start a recording, and move a test between groups from its row. A suite or group that still holds tests can't be deleted. Tests without a group are listed as ungrouped.
+
 Reports are self-contained HTML files with the QA note and two views of the run:
 
 - **Step-by-step guide** – each step with a picture of the page at that moment and the clicked or typed-in element outlined.
@@ -27,7 +29,7 @@ Password fields are masked in the step list and reports; the saved test keeps th
 
 Known limits: database connection strings are stored in plain text in the test file, so use a read-only database user. The in-app browser has no address bar; move between pages by using the site. Only the top frame of a page is recorded.
 
-Chrome and Edge are the user's installed browsers, driven through the DevTools protocol (`playwright-core`). Data lives in the app's user-data folder (`data/tests`, `data/reports`).
+Chrome and Edge are the user's installed browsers, driven through the DevTools protocol (`playwright-core`). Data lives in the app's user-data folder (`data/tests`, `data/reports`, `data/suites.json`).
 
 ## Develop
 

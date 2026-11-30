@@ -56,6 +56,8 @@ export class Controller {
   private active?: ActiveRecording
   /** Bumped by cancelRecording so a start still launching its browser gives up. */
   private startGeneration = 0
+  /** The group a starting recording will save into, kept from deletion until the recording is active. */
+  private startingGroupId?: string
   private replaying = false
 
   constructor(
@@ -73,7 +75,17 @@ export class Controller {
     if (!input.name.trim()) throw new Error('Give the test a name.')
     const req = { ...input, name: input.name.trim(), startUrl: normalizeUrl(input.startUrl) }
     const generation = ++this.startGeneration
-    const handle = await this.launch(req.browser, { headless: false })
+    this.startingGroupId = req.groupId
+    let handle: BrowserHandle
+    try {
+      if (req.groupId && !(await this.store.hasGroup(req.groupId))) {
+        throw new Error('That group no longer exists. Pick another.')
+      }
+      handle = await this.launch(req.browser, { headless: false })
+    } finally {
+      // From here the active recording holds its group (it's set without waiting). A cancelled start's was cleared on cancel.
+      if (generation === this.startGeneration) this.startingGroupId = undefined
+    }
     if (generation !== this.startGeneration || this.active) {
       await handle.close()
       throw new Error('Recording was cancelled.')
@@ -103,6 +115,27 @@ export class Controller {
       await handle.close()
       throw err
     }
+  }
+
+  /** Deletes an empty suite, unless a recording will save into one of its groups. */
+  async deleteSuite(id: string): Promise<void> {
+    const suite = (await this.store.listSuites()).find((s) => s.id === id)
+    if (suite?.groups.some((g) => this.recordingGroup(g.id))) this.refuseRecordingGroup()
+    await this.store.deleteSuite(id)
+  }
+
+  /** Deletes an empty group, unless a recording will save into it. */
+  async deleteGroup(suiteId: string, groupId: string): Promise<void> {
+    if (this.recordingGroup(groupId)) this.refuseRecordingGroup()
+    await this.store.deleteGroup(suiteId, groupId)
+  }
+
+  private recordingGroup(groupId: string): boolean {
+    return groupId === this.startingGroupId || groupId === this.active?.req.groupId
+  }
+
+  private refuseRecordingGroup(): never {
+    throw new Error('The recording in progress saves into this group. Finish or discard it first.')
   }
 
   /** Waits for the user to click an element in the recorded page. Null if they cancel. */
@@ -232,6 +265,7 @@ export class Controller {
       test = {
         id: (a.testId ??= Store.newId()),
         name: a.req.name,
+        ...(a.req.groupId ? { groupId: a.req.groupId } : {}),
         startUrl: a.req.startUrl,
         browser: a.req.browser,
         // Rects, spans and check results describe this run only; a replay has its own layout, timing and data.
@@ -265,6 +299,7 @@ export class Controller {
 
   async cancelRecording(): Promise<void> {
     this.startGeneration++
+    this.startingGroupId = undefined
     const a = this.active
     this.active = undefined
     a?.recorder.cancelPick()
