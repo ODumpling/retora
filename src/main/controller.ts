@@ -229,7 +229,7 @@ export class Controller {
   /** An open recording that isn't paused; captures and checks read the page as the test will see it. */
   private requireLiveRecording(): ActiveRecording {
     const a = this.requireOpenRecording()
-    if (a.recorder.paused) throw new Error('Resume recording to capture a value or add a check.')
+    if (a.recorder.paused || a.recorder.pausing) throw new Error('Resume recording to capture a value or add a check.')
     return a
   }
 
