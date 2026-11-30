@@ -47,6 +47,18 @@ async function newRecording(name: string, url: string): Promise<void> {
   await dialog.getByLabel('Start URL').fill(url)
   await dialog.getByText('In-app browser', { exact: true }).click()
 }
+/** Starts the recording and returns the in-app browser's page and its toolbar. */
+async function startRecording(): Promise<{ page: Page; toolbar: Page }> {
+  const before = new Set(app.windows())
+  await ui.getByRole('button', { name: 'Start recording' }).click()
+  const opened = (test: (url: string) => boolean) => app.windows().find((w) => !before.has(w) && test(w.url()))
+  for (const until = Date.now() + 30_000; Date.now() < until; await new Promise((r) => setTimeout(r, 50))) {
+    const page = opened((url) => /^https?:/.test(url))
+    const toolbar = opened((url) => url.endsWith('/toolbar.html'))
+    if (page && toolbar) return { page, toolbar }
+  }
+  throw new Error('The in-app browser did not open.')
+}
 /** Picks an item in a test's ⋯ menu. */
 async function testMenu(testName: string, item: string): Promise<void> {
   await ui.getByRole('button', { name: `More actions for ${testName}` }).click()
@@ -63,7 +75,7 @@ async function recordInApp(name: string, dbUrl?: string): Promise<Page> {
     await ui.waitForSelector('text=Connected.')
   }
   if (shots) await ui.screenshot({ path: join(shots, '1-new-recording.png') })
-  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  const { page: browserWin } = await startRecording()
   await browserWin.waitForSelector('#order')
   await browserWin.click('input[name=customer]')
   await browserWin.keyboard.type('Grace')
@@ -144,7 +156,7 @@ it('creates a failure report with the QA note', async () => {
 
 it('captures a value and checks it at checkout', async () => {
   await newRecording('Buy mug', site.url + 'shop')
-  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  const { page: browserWin } = await startRecording()
   await browserWin.waitForSelector('#price')
 
   await ui.getByRole('button', { name: 'Capture a value' }).click()
@@ -186,7 +198,7 @@ it('captures a value and checks it at checkout', async () => {
 
 it('offers only failing verdicts when a check is not met, and can save the test anyway', async () => {
   await newRecording('Mug page has no errors', site.url + 'shop')
-  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  const { page: browserWin } = await startRecording()
   await browserWin.waitForSelector('#price')
   await ui.getByRole('button', { name: 'Check the whole page' }).click()
   await ui.getByLabel('Page must not show').fill('Blue mug') // it does show it
@@ -213,7 +225,7 @@ it('offers only failing verdicts when a check is not met, and can save the test 
 
 it('pauses recording, edits the test, and replays it headless or watched', async () => {
   await newRecording('Order with a pause', site.url)
-  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  const { page: browserWin } = await startRecording()
   await browserWin.waitForSelector('#order')
   await browserWin.click('input[name=customer]')
   await browserWin.keyboard.type('Grace')
@@ -292,7 +304,7 @@ it('pauses recording, edits the test, and replays it headless or watched', async
 
 it('pauses recording while judging and resumes on going back', async () => {
   await newRecording('Judge pauses', site.url)
-  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  const { page: browserWin } = await startRecording()
   await browserWin.waitForSelector('#order')
   await browserWin.click('input[name=customer]')
   await browserWin.keyboard.type('Ada')
@@ -323,6 +335,53 @@ it('pauses recording while judging and resumes on going back', async () => {
   await ui.getByRole('button', { name: 'New recording', exact: true }).waitFor()
 })
 
+it('moves around with the in-app browser’s back, forward, reload and address bar, and records where it went', async () => {
+  await newRecording('Browse with the toolbar', site.url + 'shop')
+  const { page, toolbar } = await startRecording()
+  await page.waitForSelector('#price')
+  const button = (name: string) => toolbar.getByRole('button', { name, exact: true })
+  const address = toolbar.getByRole('textbox', { name: 'Address' })
+  await expect.poll(() => address.inputValue()).toBe(site.url + 'shop')
+  // the blank page the browser opened on isn't in its history
+  expect(await button('Back').isDisabled()).toBe(true)
+  expect(await button('Forward').isDisabled()).toBe(true)
+
+  await page.click('#buy')
+  await page.waitForSelector('#total')
+  await expect.poll(() => address.inputValue()).toBe(site.url + 'checkout')
+  if (shots) await toolbar.screenshot({ path: join(shots, '16-toolbar.png') })
+  // back to the start page straight after a click is still a step, so the replay goes there too
+  await button('Back').click()
+  await page.waitForSelector('#price')
+  await expect.poll(() => address.inputValue()).toBe(site.url + 'shop')
+  await button('Forward').click()
+  await page.waitForSelector('#total')
+  await address.fill(site.url.replace(/^http:\/\//, '') + 'login')
+  await address.press('Enter')
+  await page.waitForSelector('#login')
+  await expect.poll(() => address.inputValue()).toBe(site.url + 'login')
+  await button('Reload').click() // reloading the page a step just went to adds nothing
+  await page.waitForSelector('#login')
+  await button('Back').click()
+  await page.waitForSelector('#total')
+  await ui.waitForSelector('.steps li:nth-child(6)')
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual([
+    `Go to ${site.url}shop`,
+    'Click “Buy now” (#buy)',
+    `Go to ${site.url}shop`,
+    `Go to ${site.url}checkout`,
+    `Go to ${site.url}login`,
+    `Go to ${site.url}checkout`
+  ])
+  // an address that isn't one says so and keeps the typing
+  await address.fill('ftp://nope')
+  await address.press('Enter')
+  await toolbar.locator('[aria-invalid="true"]').waitFor()
+  await expect(address.inputValue()).resolves.toBe('ftp://nope')
+  await ui.getByRole('button', { name: 'Discard' }).click()
+  await ui.getByRole('button', { name: 'New recording', exact: true }).waitFor()
+})
+
 it('groups tests in suites and groups', async () => {
   await ui.getByRole('button', { name: 'New suite' }).click()
   await ui.getByLabel('Suite name').fill('Farm House')
@@ -343,7 +402,7 @@ it('groups tests in suites and groups', async () => {
   await newRecording('Add an egg to the basket', site.url + 'shop')
   await ui.getByLabel('Suite', { exact: true }).click()
   await ui.getByRole('option', { name: 'Farm House › Eggs' }).click()
-  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  const { page: browserWin } = await startRecording()
   await browserWin.waitForSelector('#price')
   await ui.locator('.sub', { hasText: 'Farm House › Eggs' }).waitFor()
   await browserWin.click('#buy')
@@ -456,7 +515,7 @@ it('saving a recording leaves an editor with unsaved changes open, without askin
   await editor.getByLabel('Test name').fill('Order as Ada, unsaved')
 
   await newRecording('Buy an egg', site.url + 'shop')
-  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  const { page: browserWin } = await startRecording()
   await browserWin.waitForSelector('#price')
   await browserWin.click('#buy')
   await ui.waitForSelector('.steps li:nth-child(2)')

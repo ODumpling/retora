@@ -35,7 +35,9 @@ They also include a screenshot at failure and, if enabled when recording:
 
 Password fields are masked in the step list and reports; the saved test keeps the value so it can replay the login.
 
-Known limits: database connection strings are stored in plain text in the test file, so use a read-only database user. The in-app browser has no address bar; move between pages by using the site. Only the top frame of a page is recorded.
+The in-app browser has **Back**, **Forward**, **Reload** and an address bar, with the usual shortcuts (⌘[ / ⌘] or Alt+←/→, ⌘R, ⌘L to type an address; Ctrl on Windows). While recording, the page each of them lands on becomes a *Go to* step, so a replay goes there too; reloading the page a step just went to adds nothing.
+
+Known limits: database connection strings are stored in plain text in the test file, so use a read-only database user. Only the top frame of a page is recorded.
 
 Chrome and Edge are the user's installed browsers, driven through the DevTools protocol (`playwright-core`). Data lives in the app's user-data folder (`data/tests`, `data/reports`, `data/suites.json`, which also holds environments).
 

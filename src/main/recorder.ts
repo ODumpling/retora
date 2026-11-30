@@ -19,6 +19,8 @@ export class Recorder {
   private pausingNow = false
   /** The page now loading started while paused, so no recorded action caused it. */
   private loadStartedPaused = false
+  /** The user went back, forward, reloaded or typed an address; the next page is theirs, not an action's. */
+  private userNavPending = false
 
   constructor(private session: CdpSession) {}
 
@@ -50,11 +52,15 @@ export class Recorder {
       if (p.frame.parentId || (this.mainFrameId && p.frame.id !== this.mainFrameId)) return
       this.mainFrameId = p.frame.id
       this.endPick(null) // the picker went with the old document
+      const byUser = this.userNavPending
+      this.userNavPending = false
       if (this.paused) return
       const url: string = p.frame.url
       const last = [...this.steps].reverse().find((st) => st.type === 'navigate')
-      if (!this.loadStartedPaused && Date.now() - this.lastActionAt < ACTION_NAV_WINDOW_MS) return
-      if (last && last.type === 'navigate' && last.url === url) return
+      if (!byUser && !this.loadStartedPaused && Date.now() - this.lastActionAt < ACTION_NAV_WINDOW_MS) return
+      // A redirect, or a reload of the page a step just went to, adds nothing.
+      const repeat = byUser ? this.steps.at(-1) : last
+      if (repeat && repeat.type === 'navigate' && repeat.url === url) return
       const at = Date.now()
       this.push({ type: 'navigate', url, at, ...(this.loadStartedAt ? { span: { from: this.loadStartedAt, to: at } } : {}) })
     })
@@ -66,6 +72,14 @@ export class Recorder {
     this.lastActionAt = Date.now() // redirects of the start URL are not new steps
     const res = await s.send('Page.navigate', { url: startUrl })
     if (res.errorText) throw new Error(`Could not open ${startUrl}: ${res.errorText}`)
+  }
+
+  /**
+   * The user moved the page with the browser's controls. The page it lands on is a step even if an action
+   * just happened or a step already went there: going back to the start page must replay as going there.
+   */
+  userNavigated(): void {
+    this.userNavPending = true
   }
 
   get paused(): boolean {

@@ -1,0 +1,195 @@
+import { BrowserWindow, ipcMain, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { join } from 'node:path'
+import type { InAppNavAction, InAppNavState } from '../shared/types'
+import type { BrowserHandle, LaunchOptions } from './browsers'
+import { fromElectronDebugger, type CdpSession } from './cdp'
+import { normalizeUrl } from './urls'
+
+/** Height of the toolbar above the page, in CSS pixels. Matches the toolbar's layout. */
+const TOOLBAR_HEIGHT = 44
+
+interface Browser {
+  page: WebContents
+  /** Moves the keyboard focus to the address bar. */
+  focusAddress(): void
+  /** Fires the handle's user-navigation listeners. */
+  userNavigated(): void
+}
+
+/** Open in-app browsers by their toolbar's webContents id, so toolbar calls reach their own page. */
+const browsers = new Map<number, Browser>()
+
+function navState(page: WebContents): InAppNavState {
+  return {
+    url: page.getURL(),
+    canGoBack: page.navigationHistory.canGoBack(),
+    canGoForward: page.navigationHistory.canGoForward(),
+    loading: page.isLoading()
+  }
+}
+
+function navigate(b: Browser, action: InAppNavAction): void {
+  const { page } = b
+  const history = page.navigationHistory
+  switch (action.type) {
+    case 'back':
+      if (!history.canGoBack()) return
+      b.userNavigated()
+      history.goBack()
+      return
+    case 'forward':
+      if (!history.canGoForward()) return
+      b.userNavigated()
+      history.goForward()
+      return
+    case 'reload':
+      b.userNavigated()
+      page.reload()
+      return
+    case 'stop':
+      page.stop()
+      return
+    case 'go': {
+      const url = normalizeUrl(action.url)
+      b.userNavigated()
+      void page.loadURL(url).catch(() => undefined) // a failed load shows the browser's error page
+      return
+    }
+  }
+}
+
+/** Handles the toolbar's calls. Call once, before any in-app browser opens. */
+export function registerInAppBrowserIpc(): void {
+  const browserOf = (e: IpcMainInvokeEvent): Browser => {
+    const b = browsers.get(e.sender.id)
+    if (!b) throw new Error('This browser has closed.')
+    return b
+  }
+  ipcMain.handle('inapp:state', (e) => navState(browserOf(e).page))
+  ipcMain.handle('inapp:navigate', (e, action: InAppNavAction) => navigate(browserOf(e), action))
+}
+
+/** The browser shortcut a key press stands for, if any. */
+function shortcut(input: Electron.Input): 'back' | 'forward' | 'reload' | 'stop' | 'address' | undefined {
+  if (input.type !== 'keyDown') return
+  const mac = process.platform === 'darwin'
+  const mod = mac ? input.meta && !input.control : input.control && !input.meta
+  const key = input.key.toLowerCase()
+  if (mod && !input.alt && key === '[') return 'back'
+  if (mod && !input.alt && key === ']') return 'forward'
+  if (input.alt && !input.meta && !input.control && key === 'arrowleft') return 'back'
+  if (input.alt && !input.meta && !input.control && key === 'arrowright') return 'forward'
+  if ((mod && !input.alt && key === 'r') || (!mac && key === 'f5')) return 'reload'
+  if (mod && !input.alt && key === 'l') return 'address'
+  if (key === 'escape' && !mod && !input.alt) return 'stop'
+}
+
+/**
+ * Opens a separate window as the in-app browser and attaches CDP to its page.
+ * A toolbar above the page has back, forward, reload and an address bar. Headless, the window stays hidden.
+ */
+export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserHandle> {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 860 + TOOLBAR_HEIGHT,
+    show: !headless,
+    title: 'Retora – in-app browser',
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true }
+  })
+  const toolbar = win.webContents
+  // A hidden window must keep its timers and painting going, or the page and screencast stall.
+  const view = new WebContentsView({
+    webPreferences: { partition: 'retora-inapp', sandbox: true, contextIsolation: true, backgroundThrottling: false }
+  })
+  const page = view.webContents
+  win.contentView.addChildView(view)
+  const layout = (): void => {
+    const { width, height } = win.getContentBounds()
+    view.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width, height: Math.max(0, height - TOOLBAR_HEIGHT) })
+  }
+  layout()
+  win.on('resize', layout)
+
+  const navListeners: (() => void)[] = []
+  const browser: Browser = {
+    page,
+    focusAddress: () => {
+      toolbar.focus()
+      toolbar.send('inapp:focus-address')
+    },
+    userNavigated: () => navListeners.forEach((l) => l())
+  }
+  browsers.set(toolbar.id, browser)
+
+  const sendState = (): void => {
+    if (!toolbar.isDestroyed() && !page.isDestroyed()) toolbar.send('inapp:state', navState(page))
+  }
+  // The blank page the browser opens on isn't somewhere to go back to.
+  let started = false
+  page.on('did-navigate', (_e, url) => {
+    if (started || url === 'about:blank') return
+    started = true
+    page.navigationHistory.clear()
+  })
+  for (const event of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'did-fail-load'] as const) {
+    page.on(event as 'did-start-loading', sendState)
+  }
+
+  // The toolbar is part of the app: it never navigates or opens windows itself.
+  toolbar.setWindowOpenHandler(() => ({ action: 'deny' }))
+  toolbar.on('will-navigate', (e) => e.preventDefault())
+  page.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) void page.loadURL(url).catch(() => undefined) // keep popups in the recorded window
+    return { action: 'deny' }
+  })
+  const onKey = (e: Electron.Event, input: Electron.Input): void => {
+    const action = shortcut(input)
+    if (!action) return
+    if (action === 'stop' && !page.isLoading()) return // Escape belongs to the page unless it's loading
+    e.preventDefault()
+    if (action === 'address') browser.focusAddress()
+    else navigate(browser, { type: action })
+  }
+  page.on('before-input-event', onKey)
+  toolbar.on('before-input-event', (e, input) => {
+    if (shortcut(input) !== 'stop') onKey(e, input) // in the address bar, Escape undoes the typing
+  })
+  win.on('app-command', (_e, cmd) => {
+    if (cmd === 'browser-backward') navigate(browser, { type: 'back' })
+    if (cmd === 'browser-forward') navigate(browser, { type: 'forward' })
+  })
+
+  const closedListeners: (() => void)[] = []
+  win.on('closed', () => {
+    browsers.delete(toolbar.id)
+    if (!page.isDestroyed()) page.close()
+    closedListeners.forEach((l) => l())
+  })
+
+  if (process.env.ELECTRON_RENDERER_URL) void toolbar.loadURL(`${process.env.ELECTRON_RENDERER_URL}/toolbar.html`)
+  else void toolbar.loadFile(join(__dirname, '../renderer/toolbar.html'))
+
+  page.debugger.attach('1.3')
+  await page.loadURL('about:blank')
+  const cdp = fromElectronDebugger(page.debugger)
+  const session: CdpSession = {
+    // The page is a view inside the window, so bringing it to the front means showing and focusing the window.
+    send: (method, params) => {
+      if (method !== 'Page.bringToFront') return cdp.send(method, params)
+      if (!win.isDestroyed() && win.isVisible()) {
+        win.focus()
+        page.focus()
+      }
+      return Promise.resolve({} as never)
+    },
+    on: cdp.on
+  }
+  return {
+    session,
+    onClosed: (l) => void closedListeners.push(l),
+    onUserNavigation: (l) => void navListeners.push(l),
+    close: async () => {
+      if (!win.isDestroyed()) win.close()
+    }
+  }
+}

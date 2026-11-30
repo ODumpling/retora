@@ -238,3 +238,14 @@ export interface ReplayResult {
   failedStepIndex?: number
   reportId?: string
 }
+
+/** Where the in-app browser's page is, for its toolbar. */
+export interface InAppNavState {
+  url: string
+  canGoBack: boolean
+  canGoForward: boolean
+  loading: boolean
+}
+
+/** A toolbar button, shortcut or address typed into the in-app browser. */
+export type InAppNavAction = { type: 'back' | 'forward' | 'reload' | 'stop' } | { type: 'go'; url: string }
