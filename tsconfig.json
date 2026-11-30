@@ -9,7 +9,8 @@
     "skipLibCheck": true,
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": ["node"],
-    "noEmit": true
+    "noEmit": true,
+    "paths": { "@/*": ["./src/renderer/src/*"] }
   },
   "include": ["src", "tests", "e2e", "electron.vite.config.ts", "vitest.config.mts", "vitest.e2e.config.mts"]
 }

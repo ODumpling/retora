@@ -29,11 +29,24 @@ afterAll(async () => {
   await rm(dataDir, { recursive: true, force: true })
 })
 
-async function recordInApp(name: string, dbUrl?: string): Promise<Page> {
-  await ui.getByRole('button', { name: 'Record', exact: true }).click()
+const nav = (name: string) => ui.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: new RegExp(`^${name}`) })
+const tree = (name: string) => ui.getByRole('navigation', { name: 'Suites' }).getByRole('button', { name: new RegExp(`^${name}`) })
+const judge = () => ui.getByRole('button', { name: 'Finish and judge' }).click()
+/** Opens the new recording dialog and fills it in. */
+async function newRecording(name: string, url: string): Promise<void> {
+  await ui.getByRole('button', { name: 'New recording', exact: true }).click()
   await ui.getByLabel('Test name').fill(name)
-  await ui.getByLabel('Start URL').fill(site.url)
+  await ui.getByLabel('Start URL').fill(url)
   await ui.getByText('In-app browser', { exact: true }).click()
+}
+/** Picks an item in a test's ⋯ menu. */
+async function testMenu(testName: string, item: string): Promise<void> {
+  await ui.getByRole('button', { name: `More actions for ${testName}` }).click()
+  await ui.getByRole('menuitem', { name: item }).click()
+}
+
+async function recordInApp(name: string, dbUrl?: string): Promise<Page> {
+  await newRecording(name, site.url)
   if (dbUrl) {
     await ui.getByLabel('Database snapshot').check()
     await ui.getByLabel('Connection string').fill(dbUrl)
@@ -68,8 +81,9 @@ it('records in the in-app browser, saves on pass, and replays', async () => {
   ])
   if (shots) await ui.screenshot({ path: join(shots, '2-recording.png') })
   // switching tabs mid-recording keeps the recording
-  await ui.getByRole('button', { name: 'Tests', exact: true }).click()
-  await ui.getByRole('button', { name: 'Record', exact: true }).click()
+  await nav('Tests').click()
+  await nav('Recording').click()
+  await judge()
   await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
   await ui.waitForSelector('text=Order as Grace')
   expect(site.orders).toEqual(['customer=Grace&pin=&size=s'])
@@ -79,7 +93,7 @@ it('records in the in-app browser, saves on pass, and replays', async () => {
   expect(site.orders).toEqual(['customer=Grace&pin=&size=s', 'customer=Grace&pin=&size=s'])
   if (shots) await ui.screenshot({ path: join(shots, '3-tests.png') })
 
-  await ui.getByRole('button', { name: 'Rename', exact: true }).click()
+  await testMenu('Order as Grace', 'Rename…')
   await ui.getByRole('textbox', { name: 'Test name' }).fill('Order as Grace, small')
   await ui.getByRole('button', { name: 'Save', exact: true }).click()
   await ui.waitForSelector('.title:has-text("Order as Grace, small")')
@@ -88,6 +102,7 @@ it('records in the in-app browser, saves on pass, and replays', async () => {
 it('creates a failure report with the QA note', async () => {
   const pg = process.env.RETORA_PG_URL // optional: also proves the database snapshot
   await recordInApp('Order fails', pg)
+  await judge()
   await ui.getByRole('button', { name: 'Mark failed' }).click()
   await ui.getByLabel('What failed?').fill('Confirmation page is missing the order number.')
   if (shots) await ui.screenshot({ path: join(shots, '4-fail-note.png') })
@@ -113,10 +128,7 @@ it('creates a failure report with the QA note', async () => {
 })
 
 it('captures a value and checks it at checkout', async () => {
-  await ui.getByRole('button', { name: 'Record', exact: true }).click()
-  await ui.getByLabel('Test name').fill('Buy mug')
-  await ui.getByLabel('Start URL').fill(site.url + 'shop')
-  await ui.getByText('In-app browser', { exact: true }).click()
+  await newRecording('Buy mug', site.url + 'shop')
   const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
   await browserWin.waitForSelector('#price')
 
@@ -145,6 +157,7 @@ it('captures a value and checks it at checkout', async () => {
   await ui.getByRole('button', { name: 'Add check' }).click()
   await ui.waitForSelector('.steps li.met:nth-child(5)')
   if (shots) await ui.screenshot({ path: join(shots, '8-checks.png') })
+  await judge()
   await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
   await ui.waitForSelector('text=Buy mug')
 
@@ -156,10 +169,7 @@ it('captures a value and checks it at checkout', async () => {
 })
 
 it('offers only failing verdicts when a check is not met, and can save the test anyway', async () => {
-  await ui.getByRole('button', { name: 'Record', exact: true }).click()
-  await ui.getByLabel('Test name').fill('Mug page has no errors')
-  await ui.getByLabel('Start URL').fill(site.url + 'shop')
-  await ui.getByText('In-app browser', { exact: true }).click()
+  await newRecording('Mug page has no errors', site.url + 'shop')
   const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
   await browserWin.waitForSelector('#price')
   await ui.getByRole('button', { name: 'Check the whole page' }).click()
@@ -167,21 +177,18 @@ it('offers only failing verdicts when a check is not met, and can save the test 
   await ui.getByRole('button', { name: 'Add check' }).click()
   await ui.waitForSelector('.steps li.unmet')
 
+  await judge()
   expect(await ui.getByRole('button', { name: 'Mark passed and save test' }).count()).toBe(0)
   if (shots) await ui.screenshot({ path: join(shots, '9-unmet.png') })
-  await ui.getByRole('button', { name: 'Mark failed and save test' }).click()
   expect(await ui.getByLabel('What failed?').inputValue()).toBe('Check not met: Must not show “Blue mug”, but the page showed “Blue mug Price: £100.00 Buy now”.')
   await ui.getByRole('button', { name: 'Create report and save test' }).click()
   await ui.waitForSelector('h1:has-text("Reports")')
-  await ui.locator('nav .nav', { hasText: 'Tests' }).click() // its name includes the count
+  await nav('Tests').click()
   await ui.locator('.list li:visible', { hasText: 'Mug page has no errors' }).waitFor()
 })
 
 it('pauses recording, edits the test, and replays it headless or watched', async () => {
-  await ui.getByRole('button', { name: 'Record', exact: true }).click()
-  await ui.getByLabel('Test name').fill('Order with a pause')
-  await ui.getByLabel('Start URL').fill(site.url)
-  await ui.getByText('In-app browser', { exact: true }).click()
+  await newRecording('Order with a pause', site.url)
   const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
   await browserWin.waitForSelector('#order')
   await browserWin.click('input[name=customer]')
@@ -204,6 +211,7 @@ it('pauses recording, edits the test, and replays it headless or watched', async
     'Click “Place order” (#order > div > button:nth-of-type(2))'
   ])
   expect(site.orders.at(-1)).toBe('customer=Grace+Hopper&pin=&size=l')
+  await judge()
   await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
   const row = ui.locator('.list li', { hasText: 'Order with a pause' })
   await row.waitFor()
@@ -234,7 +242,7 @@ it('pauses recording, edits the test, and replays it headless or watched', async
   expect(site.orders.at(-1)).toBe('customer=Ada&pin=&size=s')
   expect(await shown()).toEqual([false]) // headless: the browser window stays hidden
 
-  await edited.getByRole('button', { name: 'Watch replay' }).click()
+  await edited.getByRole('button', { name: 'Watch', exact: true }).click()
   await edited.getByRole('button', { name: 'Replay', exact: true }).waitFor() // done replaying
   await edited.locator('.ok:has-text("Passed")').waitFor()
   expect(await shown()).toEqual([false, true])
@@ -259,51 +267,60 @@ it('pauses recording, edits the test, and replays it headless or watched', async
 })
 
 it('groups tests in suites and groups', async () => {
-  await ui.locator('nav .nav', { hasText: 'Tests' }).click()
   await ui.getByRole('button', { name: 'New suite' }).click()
   await ui.getByLabel('Suite name').fill('Farm House')
   await ui.getByRole('button', { name: 'Create suite' }).click()
   const farm = ui.getByRole('region', { name: 'Farm House' })
   await farm.getByRole('button', { name: 'New group in Farm House' }).click()
-  await farm.getByLabel('Group name').fill('Eggs')
-  await farm.getByRole('button', { name: 'Create group' }).click()
+  await ui.getByLabel('Group name').fill('Eggs')
+  await ui.getByRole('button', { name: 'Create group' }).click()
   const eggs = farm.getByRole('region', { name: /^Eggs/ })
   await eggs.getByText('No tests in this group').waitFor()
   // a second group with the same name is refused
   await farm.getByRole('button', { name: 'New group in Farm House' }).click()
-  await farm.getByLabel('Group name').fill('eggs')
-  await farm.getByRole('button', { name: 'Create group' }).click()
-  await farm.getByText('“Farm House” already has a group called “eggs”.').waitFor()
-  await farm.getByRole('button', { name: 'Cancel' }).click()
+  await ui.getByLabel('Group name').fill('eggs')
+  await ui.getByRole('button', { name: 'Create group' }).click()
+  await ui.getByText('“Farm House” already has a group called “eggs”.').waitFor()
+  await ui.getByRole('button', { name: 'Cancel' }).click()
 
-  await ui.getByRole('button', { name: 'Record', exact: true }).click()
-  await ui.getByLabel('Test name').fill('Add an egg to the basket')
-  await ui.getByLabel('Start URL').fill(site.url + 'shop')
-  await ui.getByText('In-app browser', { exact: true }).click()
-  await ui.getByLabel('Suite', { exact: true }).selectOption({ label: 'Farm House › Eggs' })
+  await newRecording('Add an egg to the basket', site.url + 'shop')
+  await ui.getByLabel('Suite', { exact: true }).click()
+  await ui.getByRole('option', { name: 'Farm House › Eggs' }).click()
   const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
   await browserWin.waitForSelector('#price')
   await ui.locator('.sub', { hasText: 'Farm House › Eggs' }).waitFor()
   await browserWin.click('#buy')
   await ui.waitForSelector('.steps li:nth-child(2)')
+  await judge()
   await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
 
-  // saved under Farm House › Eggs; earlier tests are in no suite
-  await eggs.locator('.list li', { hasText: 'Add an egg to the basket' }).waitFor()
-  await ui.getByRole('region', { name: 'No suite' }).locator('li', { hasText: 'Order as Grace' }).waitFor()
+  // saved under Farm House › Eggs, which is shown; earlier tests are in no suite
+  await ui.getByRole('region', { name: 'Eggs', exact: true }).locator('.list li', { hasText: 'Add an egg to the basket' }).waitFor()
+  await tree('All tests').click()
+  await ui.getByRole('region', { name: /^No suite/ }).locator('li', { hasText: 'Order as Grace' }).waitFor()
   if (shots) await ui.screenshot({ path: join(shots, '13-suites.png') })
+  await tree('Farm House').click()
   await eggs.getByRole('button', { name: 'Delete group Eggs' }).click()
   await ui.getByText('“Eggs” has tests. Move or delete them first.').waitFor()
 
   // move an older test into the group, and the new one into the suite without a group, then out of it
-  await ui.getByLabel('Suite for Order as Grace').selectOption({ label: 'Farm House › Eggs' })
+  const moveTo = async (testName: string, place: string): Promise<void> => {
+    await ui.getByRole('button', { name: `More actions for ${testName}` }).click()
+    await ui.getByRole('menuitem', { name: 'Move to' }).click()
+    await ui.getByRole('menuitemradio', { name: place, exact: true }).click()
+  }
+  await tree('All tests').click()
+  await moveTo('Order as Grace', 'Farm House › Eggs')
+  await tree('Farm House').click()
   await eggs.locator('li', { hasText: 'Order as Grace' }).waitFor()
-  await ui.getByLabel('Suite for Add an egg to the basket').selectOption({ label: 'Farm House' })
-  await farm.locator(':scope > .list li', { hasText: 'Add an egg to the basket' }).waitFor()
+  await moveTo('Add an egg to the basket', 'Farm House')
+  await farm.getByRole('region', { name: /^Not in a group/ }).locator('li', { hasText: 'Add an egg to the basket' }).waitFor()
   await farm.getByRole('button', { name: 'Delete suite Farm House' }).click()
   await ui.getByText('“Farm House” has tests. Move or delete them first.').waitFor()
-  await ui.getByLabel('Suite for Add an egg to the basket').selectOption({ label: 'No suite' })
-  await ui.getByRole('region', { name: 'No suite' }).locator('li', { hasText: 'Add an egg to the basket' }).waitFor()
+  await moveTo('Add an egg to the basket', 'No suite')
+  await tree('No suite').click()
+  await ui.locator('.list li', { hasText: 'Add an egg to the basket' }).waitFor()
+  await tree('Farm House').click()
   const eggsRow = eggs.locator('li', { hasText: 'Order as Grace' })
   await eggsRow.getByRole('button', { name: 'Replay', exact: true }).click()
   await eggsRow.locator('.ok:has-text("Passed")').waitFor()
@@ -313,17 +330,17 @@ it('runs a suite against one of its environments', async () => {
   const staging = await startFixture()
   try {
     const farm = ui.getByRole('region', { name: 'Farm House' })
-    await farm.getByRole('button', { name: 'New environment in Farm House' }).click()
-    await farm.getByLabel('Environment name').fill('Staging')
-    await farm.getByLabel('Address').fill(staging.url + 'eggs')
     await farm.getByRole('button', { name: 'Add environment' }).click()
-    await farm.getByText(/Enter just the site’s address/).waitFor()
-    await farm.getByLabel('Address').fill(staging.url)
-    await farm.getByRole('button', { name: 'Add environment' }).click()
+    await ui.getByLabel('Environment name').fill('Staging')
+    await ui.getByLabel('Address').fill(staging.url + 'eggs')
+    await ui.getByRole('button', { name: 'Add environment' }).click()
+    await ui.getByText(/Enter just the site’s address/).waitFor()
+    await ui.getByLabel('Address').fill(staging.url)
+    await ui.getByRole('button', { name: 'Add environment' }).click()
     await farm.getByRole('list', { name: 'Environments of Farm House' }).getByText(staging.url.replace(/\/$/, '')).waitFor()
 
     // the new environment is picked; the suite's one test places its order on staging
-    await expect(farm.getByLabel('Run against').inputValue()).resolves.not.toBe('')
+    await expect(farm.getByLabel('Run against').textContent()).resolves.toContain('Staging')
     const before = site.orders.length
     await farm.getByRole('button', { name: 'Run suite' }).click()
     await farm.getByText('1 of 1 passed on Staging').waitFor({ timeout: 60_000 })
@@ -333,13 +350,14 @@ it('runs a suite against one of its environments', async () => {
     if (shots) await ui.screenshot({ path: join(shots, '14-environments.png') })
 
     // back on the recorded site
-    await farm.getByLabel('Run against').selectOption({ label: 'Recorded site' })
+    await farm.getByLabel('Run against').click()
+    await ui.getByRole('option', { name: 'Recorded site' }).click()
     await farm.getByRole('button', { name: 'Run suite' }).click()
     await farm.getByText('1 of 1 passed', { exact: true }).waitFor({ timeout: 60_000 })
     expect(site.orders).toHaveLength(before + 1)
 
-    ui.once('dialog', (d) => void d.accept())
     await farm.getByRole('button', { name: 'Delete environment Staging' }).click()
+    await ui.getByRole('button', { name: 'Delete environment' }).click()
     await farm.getByLabel('Run against').waitFor({ state: 'detached' })
   } finally {
     await staging.close()
