@@ -10,7 +10,15 @@ export interface BrowserHandle {
   close(): Promise<void>
 }
 
-export type InAppLauncher = () => Promise<BrowserHandle>
+export interface LaunchOptions {
+  /** Run without a visible window, as replays do unless the user wants to watch. */
+  headless: boolean
+}
+
+export type InAppLauncher = (opts: LaunchOptions) => Promise<BrowserHandle>
+
+/** Viewport of a headless browser, which has no window to size the page. */
+const HEADLESS_VIEWPORT = { width: 1280, height: 800 }
 
 /** Launches the user's installed Chrome or Edge. */
 export async function launchExternal(
@@ -24,7 +32,7 @@ export async function launchExternal(
     const name = channel === 'chrome' ? 'Google Chrome' : 'Microsoft Edge'
     throw new Error(`Could not start ${name}. Is it installed? (${(err as Error).message.split('\n')[0]})`)
   }
-  const context = await browser.newContext({ viewport: null })
+  const context = await browser.newContext({ viewport: opts.headless ? HEADLESS_VIEWPORT : null })
   const page = await context.newPage()
   const session = (await context.newCDPSession(page)) as unknown as CdpSession
   let closed = false
@@ -46,6 +54,6 @@ export async function launchExternal(
   }
 }
 
-export async function launchBrowser(kind: BrowserKind, inApp: InAppLauncher): Promise<BrowserHandle> {
-  return kind === 'inapp' ? inApp() : launchExternal(kind)
+export async function launchBrowser(kind: BrowserKind, inApp: InAppLauncher, opts: LaunchOptions): Promise<BrowserHandle> {
+  return kind === 'inapp' ? inApp(opts) : launchExternal(kind, opts)
 }

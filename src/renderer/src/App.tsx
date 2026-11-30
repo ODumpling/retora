@@ -13,7 +13,8 @@ import type {
   ReplayResult,
   ReportSummary,
   Step,
-  TestCase
+  TestCase,
+  TestEdit
 } from '../../shared/types'
 
 type View = 'record' | 'tests' | 'reports'
@@ -98,6 +99,7 @@ function RecordView({ onFinished }: { onFinished: (r: RecordFinishResult) => voi
   const [recording, setRecording] = useState(false)
   const [steps, setSteps] = useState<Step[]>([])
   const [browserClosed, setBrowserClosed] = useState(false)
+  const [paused, setPaused] = useState(false)
   /** The fail form is open; 'save' also saves the run as a test. */
   const [failing, setFailing] = useState<false | 'report' | 'save'>(false)
   const [qaNote, setQaNote] = useState('')
@@ -130,6 +132,7 @@ function RecordView({ onFinished }: { onFinished: (r: RecordFinishResult) => voi
       const req: RecordStartRequest = { name, startUrl, browser, capture: { network, database: useDb ? db : null } }
       setSteps([])
       setBrowserClosed(false)
+      setPaused(false)
       setFailing(false)
       setQaNote('')
       await api.invoke('record:start', req)
@@ -163,6 +166,8 @@ function RecordView({ onFinished }: { onFinished: (r: RecordFinishResult) => voi
             <p className="sub">
               {browserClosed ? (
                 <>The browser was closed. You can still mark the result.</>
+              ) : paused ? (
+                <>Paused. What you do in the browser isn’t recorded until you resume.</>
               ) : (
                 <>
                   <span className="dot" aria-hidden /> Recording in {browserLabel(browser)}. Use the page, then mark the result.
@@ -170,9 +175,26 @@ function RecordView({ onFinished }: { onFinished: (r: RecordFinishResult) => voi
               )}
             </p>
           </div>
-          <button className="ghost" disabled={busy} onClick={() => run(async () => { await api.invoke('record:cancel'); setRecording(false) })}>
-            Discard
-          </button>
+          <div className="row">
+            {!browserClosed && (
+              <button
+                className="ghost"
+                disabled={busy}
+                title={paused ? 'Record your actions again' : 'Stop recording your actions for now, say to set something up the test shouldn’t repeat'}
+                onClick={() =>
+                  run(async () => {
+                    await api.invoke(paused ? 'record:resume' : 'record:pause')
+                    setPaused(!paused)
+                  })
+                }
+              >
+                {paused ? 'Resume recording' : 'Pause recording'}
+              </button>
+            )}
+            <button className="ghost" disabled={busy} onClick={() => run(async () => { await api.invoke('record:cancel'); setRecording(false) })}>
+              Discard
+            </button>
+          </div>
         </header>
         <ol className="steps" aria-live="polite">
           {steps.map((s, i) => (
@@ -205,7 +227,7 @@ function RecordView({ onFinished }: { onFinished: (r: RecordFinishResult) => voi
             </li>
           ))}
         </ol>
-        {!failing && <CheckTools steps={steps} disabled={busy || browserClosed} onError={setError} />}
+        {!failing && <CheckTools steps={steps} disabled={busy || browserClosed || paused} onError={setError} />}
         {failing ? (
           <div className="failbox">
             <label htmlFor="qa-note">What failed?</label>
@@ -569,14 +591,16 @@ function TestsView({ tests, onChange }: { tests: TestCase[]; onChange: () => Pro
   const [running, setRunning] = useState<string | null>(null)
   const [progress, setProgress] = useState<{ index: number; total: number } | null>(null)
   const [results, setResults] = useState<Record<string, ReplayResult | { ok: false; error: string }>>({})
+  const [editing, setEditing] = useState<TestCase | null>(null)
 
   useEffect(() => api.on('replay:progress', (p: { index: number; total: number }) => setProgress(p)), [])
 
-  const runTest = async (t: TestCase): Promise<void> => {
+  /** Runs headless unless `visible`, which shows the browser so you can watch. */
+  const runTest = async (t: TestCase, visible: boolean): Promise<void> => {
     setRunning(t.id)
     setProgress(null)
     try {
-      const r = await api.invoke<ReplayResult>('replay:run', t.id)
+      const r = await api.invoke<ReplayResult>('replay:run', { id: t.id, visible })
       setResults((prev) => ({ ...prev, [t.id]: r }))
       if (r.reportId) await onChange()
     } catch (err) {
@@ -586,12 +610,27 @@ function TestsView({ tests, onChange }: { tests: TestCase[]; onChange: () => Pro
     }
   }
 
+  if (editing) {
+    return (
+      <TestEditor
+        key={editing.id}
+        test={editing}
+        onClose={() => setEditing(null)}
+        onSaved={async (t) => {
+          setResults(({ [t.id]: _old, ...rest }) => rest) // the last result was for the old steps
+          setEditing(null)
+          await onChange()
+        }}
+      />
+    )
+  }
+
   return (
     <section className="panel">
       <header className="head">
         <div>
           <h1>Tests</h1>
-          <p className="sub">Passed recordings you can replay.</p>
+          <p className="sub">Passed recordings you can replay. Replays run in the background; watch one to see the browser.</p>
         </div>
       </header>
       {tests.length === 0 ? (
@@ -625,8 +664,14 @@ function TestsView({ tests, onChange }: { tests: TestCase[]; onChange: () => Pro
                     </div>
                   )}
                 </div>
-                <button className="primary" disabled={running !== null} onClick={() => runTest(t)}>
+                <button className="primary" disabled={running !== null} onClick={() => runTest(t, false)}>
                   {running === t.id ? 'Replaying…' : 'Replay'}
+                </button>
+                <button className="ghost" disabled={running !== null} title="Replay with the browser showing" onClick={() => runTest(t, true)}>
+                  Watch replay
+                </button>
+                <button className="ghost" disabled={running !== null} onClick={() => setEditing(t)}>
+                  Edit
                 </button>
                 <button
                   className="ghost"
@@ -646,6 +691,185 @@ function TestsView({ tests, onChange }: { tests: TestCase[]; onChange: () => Pro
       )}
     </section>
   )
+}
+
+/** Edits a saved test: its name, start URL, browser and steps. */
+function TestEditor({ test, onClose, onSaved }: { test: TestCase; onClose: () => void; onSaved: (t: TestCase) => Promise<void> }) {
+  const [name, setName] = useState(test.name)
+  const [startUrl, setStartUrl] = useState(test.startUrl)
+  const [browser, setBrowser] = useState<BrowserKind>(test.browser)
+  // Rows keep their key when moved, so inputs keep focus.
+  const [rows, setRows] = useState(() => test.steps.map((step, key) => ({ key, step })))
+  const steps = rows.map((r) => r.step)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  const update = (i: number, patch: Partial<Step>): void =>
+    setRows((prev) => prev.map((r, j) => (j === i ? { ...r, step: { ...r.step, ...patch } as Step } : r)))
+  const move = (i: number, by: -1 | 1): void =>
+    setRows((prev) => {
+      const next = [...prev]
+      ;[next[i], next[i + by]] = [next[i + by], next[i]]
+      return next
+    })
+
+  const save = async (): Promise<void> => {
+    setSaving(true)
+    setError('')
+    try {
+      const edit: TestEdit = { name, startUrl, browser, steps }
+      await onSaved(await api.invoke<TestCase>('tests:update', test.id, edit))
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className="panel">
+      <header className="head">
+        <div>
+          <h1>Edit test</h1>
+          <p className="sub">Change what the test does on replay. To add actions, record a new run.</p>
+        </div>
+      </header>
+      <form className="form" onSubmit={(e) => (e.preventDefault(), void save())}>
+        <label>
+          Test name
+          <input required value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label>
+          Start URL
+          <input required value={startUrl} onChange={(e) => setStartUrl(e.target.value)} />
+        </label>
+        <fieldset>
+          <legend>Browser</legend>
+          <div className="segmented">
+            {BROWSERS.map((b) => (
+              <label key={b.value} className={browser === b.value ? 'on' : ''}>
+                <input type="radio" name="edit-browser" value={b.value} checked={browser === b.value} onChange={() => setBrowser(b.value)} />
+                {b.label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Steps</legend>
+          <ol className="steps edit">
+            {rows.map(({ key, step: s }, i) => (
+              <li key={key} role="group" aria-label={`Step ${i + 1}`}>
+                <span className={`tag ${s.type}`}>{s.type}</span>
+                <div className="fields">
+                  {i === 0 ? <span className="muted">Opens the start URL.</span> : <StepFields step={s} onChange={(p) => update(i, p)} />}
+                </div>
+                {i > 0 && (
+                  <div className="stepactions">
+                    <button type="button" className="icon" aria-label={`Move step ${i + 1} up`} disabled={i === 1} onClick={() => move(i, -1)}>
+                      ↑
+                    </button>
+                    <button type="button" className="icon" aria-label={`Move step ${i + 1} down`} disabled={i === steps.length - 1} onClick={() => move(i, 1)}>
+                      ↓
+                    </button>
+                    <button type="button" className="link" aria-label={`Remove step ${i + 1}`} onClick={() => setRows((prev) => prev.filter((_, j) => j !== i))}>
+                      Remove
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ol>
+        </fieldset>
+        <div className="row end">
+          <button type="button" className="ghost" disabled={saving} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={saving}>
+            {saving ? 'Saving…' : 'Save changes'}
+          </button>
+        </div>
+        {error && <p className="error" role="alert">{error}</p>}
+      </form>
+    </section>
+  )
+}
+
+/** The editable fields of one step. */
+function StepFields({ step, onChange }: { step: Step; onChange: (patch: Partial<Step>) => void }) {
+  const field = (label: string, value: string, key: string, opts: { type?: string; mono?: boolean } = {}) => (
+    <label className={opts.mono === false ? undefined : 'mono'}>
+      {label}
+      <input type={opts.type ?? 'text'} value={value} onChange={(e) => onChange({ [key]: e.target.value } as Partial<Step>)} />
+    </label>
+  )
+  const selector = 'selector' in step ? field(step.type === 'check' && step.selector === PAGE ? 'Selector (body is the whole page)' : 'Selector', step.selector, 'selector') : null
+  switch (step.type) {
+    case 'navigate':
+      return field('URL', step.url, 'url')
+    case 'click':
+      return (
+        <>
+          {step.text && <span className="muted">“{step.text}”</span>}
+          {selector}
+        </>
+      )
+    case 'fill':
+      return (
+        <>
+          {selector}
+          {step.secret ? (
+            field('Text (password)', step.value, 'value', { type: 'password', mono: false })
+          ) : (
+            // A textarea keeps line breaks typed into a recorded <textarea>.
+            <label>
+              Text
+              <textarea rows={Math.min(6, step.value.split('\n').length)} value={step.value} onChange={(e) => onChange({ value: e.target.value })} />
+            </label>
+          )}
+        </>
+      )
+    case 'select':
+      return (
+        <>
+          {selector}
+          {field('Value', step.value, 'value')}
+        </>
+      )
+    case 'press':
+      return (
+        <>
+          <span className="muted">Press {step.key}</span>
+          {selector}
+        </>
+      )
+    case 'capture':
+      return (
+        <>
+          {field('Name', step.name, 'name')}
+          {selector}
+        </>
+      )
+    case 'check':
+      return (
+        <>
+          {selector}
+          <div className="row">
+            <label>
+              Match
+              <select value={step.match} onChange={(e) => onChange({ match: e.target.value as CheckMatch })}>
+                <option value="contains">Contains</option>
+                <option value="equals">Is exactly</option>
+                <option value="excludes">Doesn’t contain</option>
+              </select>
+            </label>
+            <label className="grow mono">
+              Expected text
+              <input value={step.expected} onChange={(e) => onChange({ expected: e.target.value })} />
+            </label>
+          </div>
+        </>
+      )
+  }
 }
 
 function ReportsView({ reports, onChange }: { reports: ReportSummary[]; onChange: () => Promise<void> }) {

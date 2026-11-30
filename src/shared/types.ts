@@ -150,6 +150,20 @@ export interface RecordFinishRequest {
 
 export type RecordFinishResult = { kind: 'test'; test: TestCase } | { kind: 'report'; report: ReportSummary; test?: TestCase }
 
+/** A saved test as changed in the editor. The first step always opens `startUrl`. */
+export interface TestEdit {
+  name: string
+  startUrl: string
+  browser: BrowserKind
+  steps: Step[]
+}
+
+export interface ReplayRequest {
+  id: string
+  /** Show the browser while the test runs. By default it runs headless. */
+  visible?: boolean
+}
+
 export interface ReplayResult {
   ok: boolean
   /** Checks that passed and how many the test has. */

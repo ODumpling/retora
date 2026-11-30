@@ -171,3 +171,84 @@ it('offers only failing verdicts when a check is not met, and can save the test 
   await ui.locator('nav .nav', { hasText: 'Tests' }).click() // its name includes the count
   await ui.locator('.list li:visible', { hasText: 'Mug page has no errors' }).waitFor()
 })
+
+it('pauses recording, edits the test, and replays it headless or watched', async () => {
+  await ui.getByRole('button', { name: 'Record', exact: true }).click()
+  await ui.getByLabel('Test name').fill('Order with a pause')
+  await ui.getByLabel('Start URL').fill(site.url)
+  await ui.getByText('In-app browser', { exact: true }).click()
+  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  await browserWin.waitForSelector('#order')
+  await browserWin.click('input[name=customer]')
+  await browserWin.keyboard.type('Grace')
+  await ui.getByRole('button', { name: 'Pause recording' }).click()
+  await ui.waitForSelector('text=Paused. What you do in the browser isn’t recorded until you resume.')
+  expect(await ui.getByRole('button', { name: 'Add a check' }).isDisabled()).toBe(true)
+  await browserWin.keyboard.type(' Hopper')
+  await browserWin.selectOption('select[name=size]', 'l')
+  if (shots) await ui.screenshot({ path: join(shots, '10-paused.png') })
+  await ui.getByRole('button', { name: 'Resume recording' }).click()
+  await ui.getByRole('button', { name: 'Pause recording' }).waitFor()
+  await browserWin.click('button[type=submit]')
+  await browserWin.waitForSelector('#done')
+  await ui.waitForSelector('.steps li:nth-child(4)')
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual([
+    `Go to ${site.url}`,
+    'Click (input[name="customer"])',
+    'Type “Grace” into input[name="customer"]',
+    'Click “Place order” (#order > div > button:nth-of-type(2))'
+  ])
+  expect(site.orders.at(-1)).toBe('customer=Grace+Hopper&pin=&size=l')
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Order with a pause' })
+  await row.waitFor()
+
+  // edit the typed name
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
+  await editor.getByRole('group', { name: 'Step 3' }).getByLabel('Text').fill('Ada')
+  await editor.getByLabel('Test name').fill('Order as Ada')
+  if (shots) await ui.screenshot({ path: join(shots, '11-edit.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  const edited = ui.locator('.list li', { hasText: 'Order as Ada' })
+  await edited.waitFor()
+
+  // Record which windows the replays show.
+  await app.evaluate(({ app }) => {
+    const g = globalThis as unknown as { shown: boolean[] }
+    g.shown = []
+    app.on('browser-window-created', (_e, w) => {
+      const i = g.shown.push(w.isVisible()) - 1
+      w.on('show', () => (g.shown[i] = true))
+    })
+  })
+  const shown = (): Promise<boolean[]> => app.evaluate(() => (globalThis as unknown as { shown: boolean[] }).shown)
+
+  await edited.getByRole('button', { name: 'Replay', exact: true }).click()
+  await edited.locator('.ok:has-text("Passed")').waitFor()
+  expect(site.orders.at(-1)).toBe('customer=Ada&pin=&size=s')
+  expect(await shown()).toEqual([false]) // headless: the browser window stays hidden
+
+  await edited.getByRole('button', { name: 'Watch replay' }).click()
+  await edited.getByRole('button', { name: 'Replay', exact: true }).waitFor() // done replaying
+  await edited.locator('.ok:has-text("Passed")').waitFor()
+  expect(await shown()).toEqual([false, true])
+
+  // a broken step fails a headless replay, and its report still has the video
+  await edited.getByRole('button', { name: 'Edit' }).click()
+  await editor.getByRole('group', { name: 'Step 4' }).getByLabel('Selector').fill('#nope')
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await edited.getByRole('button', { name: 'Replay', exact: true }).click()
+  await edited.locator('.error:has-text("Failed at step 4")').waitFor()
+  const reportsDir = join(dataDir, 'reports')
+  const reports = await Promise.all(
+    (await readdir(reportsDir)).map(async (d) => JSON.parse(await readFile(join(reportsDir, d, 'report.json'), 'utf8')))
+  )
+  const report = reports.find((r) => r.testName === 'Order as Ada')
+  expect(report).toMatchObject({ source: 'replay', failedStepIndex: 3 })
+  expect(report.screenshot).toMatch(/^iVBOR/)
+  const html = await readFile(join(reportsDir, report.id, 'report.html'), 'utf8')
+  const video = JSON.parse(html.match(/<script type="application\/json" id="vdata">(.*?)<\/script>/s)![1])
+  expect(video.frames.length).toBeGreaterThan(0)
+  if (shots) await ui.screenshot({ path: join(shots, '12-tests.png') })
+})

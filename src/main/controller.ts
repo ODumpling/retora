@@ -10,9 +10,10 @@ import type {
   ReplayResult,
   Report,
   Step,
-  TestCase
+  TestCase,
+  TestEdit
 } from '../shared/types'
-import type { BrowserHandle } from './browsers'
+import type { BrowserHandle, LaunchOptions } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
 import { snapshotDatabase } from './db'
 import { NetworkCapture } from './network'
@@ -22,7 +23,7 @@ import { readTextNow, replay, StepError, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
 import { Store } from './store'
 
-export type Launcher = (kind: BrowserKind) => Promise<BrowserHandle>
+export type Launcher = (kind: BrowserKind, opts: LaunchOptions) => Promise<BrowserHandle>
 export type Emit = (channel: string, payload?: unknown) => void
 
 interface ActiveRecording {
@@ -72,7 +73,7 @@ export class Controller {
     if (!input.name.trim()) throw new Error('Give the test a name.')
     const req = { ...input, name: input.name.trim(), startUrl: normalizeUrl(input.startUrl) }
     const generation = ++this.startGeneration
-    const handle = await this.launch(req.browser)
+    const handle = await this.launch(req.browser, { headless: false })
     if (generation !== this.startGeneration || this.active) {
       await handle.close()
       throw new Error('Recording was cancelled.')
@@ -106,7 +107,7 @@ export class Controller {
 
   /** Waits for the user to click an element in the recorded page. Null if they cancel. */
   async pickElement(mode: 'capture' | 'check'): Promise<PickedElement | null> {
-    const a = this.requireOpenRecording()
+    const a = this.requireLiveRecording()
     await a.handle.session.send('Page.bringToFront').catch(() => undefined)
     const picked = await a.recorder.pick(mode === 'capture' ? 'Click the value to remember' : 'Click what the page must show')
     return picked && { ...picked, text: normalizeText(picked.text) }
@@ -118,14 +119,14 @@ export class Controller {
 
   /** The whole page as a checkable element, for checks on text that may be anywhere or nowhere. */
   async pageText(): Promise<PickedElement> {
-    const a = this.requireOpenRecording()
+    const a = this.requireLiveRecording()
     await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
     return { selector: PAGE, text: await readTextNow(a.handle.session, PAGE) }
   }
 
   /** Adds a capture or check to the recording. A check is judged against what the page showed when picked. */
   addStep(input: NewCheckStep): Step {
-    const a = this.requireOpenRecording()
+    const a = this.requireLiveRecording()
     const vars = capturedValues(a.recorder.steps)
     let step: Step
     if (input.type === 'capture') {
@@ -173,6 +174,16 @@ export class Controller {
     a.recorder.remove(index)
   }
 
+  /** Stops recording what the user does in the page, say to set something up that the test shouldn't repeat. */
+  async pauseRecording(): Promise<void> {
+    await this.requireOpenRecording().recorder.pause()
+  }
+
+  /** Records again. Returns the step added if the page moved while paused. */
+  async resumeRecording(): Promise<Step | undefined> {
+    return this.requireOpenRecording().recorder.resume()
+  }
+
   private requireRecording(): ActiveRecording {
     if (!this.active) throw new Error('No recording in progress.')
     return this.active
@@ -181,6 +192,13 @@ export class Controller {
   private requireOpenRecording(): ActiveRecording {
     const a = this.requireRecording()
     if (a.closed) throw new Error('The browser was closed.')
+    return a
+  }
+
+  /** An open recording that isn't paused; captures and checks read the page as the test will see it. */
+  private requireLiveRecording(): ActiveRecording {
+    const a = this.requireOpenRecording()
+    if (a.recorder.paused) throw new Error('Resume recording to capture a value or add a check.')
     return a
   }
 
@@ -253,7 +271,16 @@ export class Controller {
     await a?.handle.close()
   }
 
-  async replayTest(id: string): Promise<ReplayResult> {
+  /** Saves changes made to a test in the editor. */
+  async updateTest(id: string, edit: TestEdit): Promise<TestCase> {
+    const test = await this.store.getTest(id)
+    const updated: TestCase = { ...test, ...validateEdit(edit), id: test.id }
+    await this.store.saveTest(updated)
+    return updated
+  }
+
+  /** Runs a saved test, headless unless `visible`. */
+  async replayTest(id: string, { visible = false }: { visible?: boolean } = {}): Promise<ReplayResult> {
     if (this.replaying) throw new Error('A replay is already running.')
     const test = await this.store.getTest(id)
     this.replaying = true
@@ -266,7 +293,7 @@ export class Controller {
     const checks = (): ReplayResult['checks'] =>
       totalChecks ? { passed: outcomes.filter((o) => 'result' in o && o.result.ok).length, total: totalChecks } : undefined
     try {
-      handle = await this.launch(test.browser)
+      handle = await this.launch(test.browser, { headless: !visible })
       screencast = new Screencast(handle.session)
       await screencast.start()
       if (test.capture.network) {
@@ -384,6 +411,72 @@ export function maskSecrets(body: string, steps: Step[]): string {
     pos = end
   }
   return out + body.slice(pos)
+}
+
+const BROWSER_KINDS: BrowserKind[] = ['chrome', 'msedge', 'inapp']
+const MATCHES = ['contains', 'equals', 'excludes'] as const
+
+/**
+ * Checks an edited test and keeps only the fields each step type has. The first step opens
+ * the start URL; captures must come before the checks that use them.
+ */
+export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps'> {
+  const name = String(edit.name ?? '').trim()
+  if (!name) throw new Error('Give the test a name.')
+  const startUrl = normalizeUrl(String(edit.startUrl ?? ''))
+  if (!BROWSER_KINDS.includes(edit.browser)) throw new Error('Pick a browser.')
+  if (!Array.isArray(edit.steps) || edit.steps.length === 0 || edit.steps[0]?.type !== 'navigate') {
+    throw new Error('The first step must open the start URL.')
+  }
+  const captured = new Set<string>()
+  const steps = edit.steps.map((raw, i): Step => {
+    const n = i + 1
+    const at = Number(raw.at) || 0
+    const selector = (): string => {
+      const v = 'selector' in raw ? String(raw.selector ?? '') : ''
+      if (!v.trim()) throw new Error(`Step ${n} needs a selector.`)
+      return v
+    }
+    switch (raw.type) {
+      case 'navigate':
+        if (i === 0) return { type: 'navigate', url: startUrl, at }
+        try {
+          return { type: 'navigate', url: normalizeUrl(String(raw.url ?? '')), at }
+        } catch (err) {
+          throw new Error(`Step ${n}: ${(err as Error).message}`)
+        }
+      case 'click': {
+        const text = typeof raw.text === 'string' && raw.text ? { text: raw.text } : {}
+        return { type: 'click', selector: selector(), ...text, at }
+      }
+      case 'fill':
+        return { type: 'fill', selector: selector(), value: String(raw.value ?? ''), ...(raw.secret ? { secret: true } : {}), at }
+      case 'select':
+        return { type: 'select', selector: selector(), value: String(raw.value ?? ''), at }
+      case 'press':
+        return { type: 'press', selector: selector(), key: 'Enter', at }
+      case 'capture': {
+        const name = String(raw.name ?? '').trim()
+        if (!isValidName(name)) throw new Error(`Step ${n}: name the value with letters, digits, _ or -, starting with a letter.`)
+        if (captured.has(name)) throw new Error(`Step ${n}: a value is already captured as {{${name}}}.`)
+        captured.add(name)
+        return { type: 'capture', selector: selector(), name, value: String(raw.value ?? ''), at }
+      }
+      case 'check': {
+        const expected = normalizeText(String(raw.expected ?? ''))
+        if (!expected) throw new Error(`Step ${n}: enter what the page must show.`)
+        const missing = referencedNames(expected).filter((v) => !captured.has(v))
+        if (missing.length) {
+          throw new Error(`Step ${n} checks ${missing.map((v) => `{{${v}}}`).join(', ')}, which isn’t captured before it.`)
+        }
+        if (!MATCHES.includes(raw.match)) throw new Error(`Step ${n}: pick how the text must match.`)
+        return { type: 'check', selector: selector(), expected, match: raw.match, at }
+      }
+      default:
+        throw new Error(`Step ${n} has an unknown type.`)
+    }
+  })
+  return { name, startUrl, browser: edit.browser, steps }
 }
 
 /** Values captured so far, by name. */

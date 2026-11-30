@@ -419,6 +419,106 @@ describe('record → judge → replay in Chrome', () => {
     expect(html).toContain('Must not show “Wrong email or password”, but the page showed “Sign in Sign in Wrong email or password”')
   })
 
+  it('pauses and resumes recording, and replays headless unless watched', async () => {
+    const launches: { headless: boolean }[] = []
+    const c = new Controller(
+      store,
+      async (_kind, opts) => {
+        launches.push(opts)
+        return (lastHandle = await launchExternal('chrome', { headless: true }))
+      },
+      () => undefined
+    )
+    await c.startRecording({ name: 'Paused order', startUrl: site.url, browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#order')
+    await page.click('input[name=customer]')
+    await page.keyboard.type('Ada')
+    await c.pauseRecording()
+    // typing so far is kept; what happens while paused isn't
+    await page.keyboard.type(' Lovelace')
+    await page.selectOption('select[name=size]', 'l')
+    await page.click('.ping')
+    await expect(c.pickElement('check')).rejects.toThrow('Resume recording')
+    expect(await c.resumeRecording()).toBeUndefined() // still on the same page
+    await page.click('button[type=submit]')
+    await page.waitForSelector('#done')
+    // moving to another page while paused adds a step there, so a replay follows
+    await c.pauseRecording()
+    await page.goto(site.url + 'shop')
+    expect(await c.resumeRecording()).toMatchObject({ type: 'navigate', url: site.url + 'shop' })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.map(({ at, ...s }: Step) => s)).toEqual([
+      { type: 'navigate', url: site.url },
+      { type: 'click', selector: 'input[name="customer"]' },
+      { type: 'fill', selector: 'input[name="customer"]', value: 'Ada' },
+      { type: 'click', selector: '#order > div > button:nth-of-type(2)', text: 'Place order' },
+      { type: 'navigate', url: site.url + 'shop' }
+    ])
+    expect(site.orders.at(-1)).toBe('customer=Ada+Lovelace&pin=&size=l')
+
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
+    expect(site.orders.at(-1)).toBe('customer=Ada&pin=&size=s')
+    expect(await c.replayTest(result.test.id, { visible: true })).toEqual({ ok: true })
+    // recording shows the browser; replays run headless unless watched
+    expect(launches).toEqual([{ headless: false }, { headless: true }, { headless: false }])
+  })
+
+  it('edits a saved test and replays the edited steps', async () => {
+    site.price = '£100.00'
+    site.checkoutTotal = undefined
+    const c = controller()
+    const test = {
+      id: Store.newId(),
+      name: 'Order',
+      startUrl: site.url,
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate', url: site.url, at: 1 },
+        { type: 'fill', selector: 'input[name="customer"]', value: 'Ada', at: 2 },
+        { type: 'click', selector: 'button[type=submit]', text: 'Place order', at: 3 },
+        { type: 'navigate', url: site.url + 'shop', at: 4 },
+        { type: 'capture', selector: '#price', name: 'price', value: '£100.00', at: 5 },
+        { type: 'click', selector: '#buy', at: 6 },
+        { type: 'check', selector: '#total', expected: 'Total: {{price}}', match: 'contains', at: 7 }
+      ] as Step[]
+    }
+    await store.saveTest(test)
+    const steps = test.steps.map((s) => ({ ...s }))
+    const fill = steps[1] as Extract<Step, { type: 'fill' }>
+    fill.value = 'Grace'
+    const updated = await c.updateTest(test.id, {
+      name: '  Order as Grace ',
+      startUrl: site.url.replace('http://', ''),
+      browser: 'chrome',
+      // fields from the renderer that a step type doesn't have are dropped
+      steps: steps.map((s, i) => (i === 6 ? { ...s, result: { ok: true, expected: '', actual: '' }, rect: { x: 0, y: 0, width: 1, height: 1, vw: 1, vh: 1 } } : s))
+    })
+    expect(updated).toMatchObject({ id: test.id, name: 'Order as Grace', startUrl: site.url, createdAt: test.createdAt })
+    expect(updated.steps[6]).toEqual({ type: 'check', selector: '#total', expected: 'Total: {{price}}', match: 'contains', at: 7 })
+    expect(await store.getTest(test.id)).toEqual(updated)
+    expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+    expect(site.orders.at(-1)).toBe('customer=Grace&pin=&size=s')
+
+    const edit = { name: 'Order', startUrl: site.url, browser: 'chrome' as const, steps: updated.steps }
+    // a check can't come before the capture it uses
+    const swapped = [...updated.steps]
+    ;[swapped[4], swapped[6]] = [swapped[6], swapped[4]]
+    await expect(c.updateTest(test.id, { ...edit, steps: swapped })).rejects.toThrow('Step 5 checks {{price}}, which isn’t captured before it.')
+    await expect(c.updateTest(test.id, { ...edit, steps: updated.steps.slice(1) })).rejects.toThrow('first step')
+    await expect(c.updateTest(test.id, { ...edit, name: ' ' })).rejects.toThrow('name')
+    await expect(
+      c.updateTest(test.id, { ...edit, steps: updated.steps.map((s, i) => (i === 5 ? { ...s, selector: ' ' } : s)) })
+    ).rejects.toThrow('Step 6 needs a selector.')
+
+    // an edited check that the page doesn't meet fails the replay
+    await c.updateTest(test.id, { ...edit, steps: updated.steps.map((s, i) => (i === 6 ? { ...s, expected: 'Total: {{price}} incl. delivery' } : s)) })
+    expect(await c.replayTest(test.id)).toMatchObject({ ok: false, failedStepIndex: 6 })
+  })
+
   it('reports the failing step when a replay breaks', async () => {
     const c = controller()
     const test = {

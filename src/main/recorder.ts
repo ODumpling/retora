@@ -13,6 +13,10 @@ export class Recorder {
   private loadStartedAt?: number
   private listeners: ((step: Step) => void)[] = []
   private resolvePick?: (picked: PickedElement | null) => void
+  /** While paused, what the user does in the page isn't recorded. Set to the page's URL when paused. */
+  private pausedAt?: string
+  /** The page now loading started while paused, so no recorded action caused it. */
+  private loadStartedPaused = false
 
   constructor(private session: CdpSession) {}
 
@@ -31,19 +35,23 @@ export class Recorder {
         return // malformed payload from page; ignore
       }
       if (data && typeof data === 'object' && 'pick' in data) this.endPick(data.pick ?? null)
-      else this.push({ ...data, at: Date.now() })
+      else if (!this.paused) this.push({ ...data, at: Date.now() })
     })
     // A navigation commits after its document request; remember when it began.
     s.on('Page.frameStartedLoading', (p) => {
-      if (!this.mainFrameId || p.frameId === this.mainFrameId) this.loadStartedAt = Date.now()
+      if (!this.mainFrameId || p.frameId === this.mainFrameId) {
+        this.loadStartedAt = Date.now()
+        this.loadStartedPaused = this.paused
+      }
     })
     s.on('Page.frameNavigated', (p) => {
       if (p.frame.parentId || (this.mainFrameId && p.frame.id !== this.mainFrameId)) return
       this.mainFrameId = p.frame.id
       this.endPick(null) // the picker went with the old document
+      if (this.paused) return
       const url: string = p.frame.url
       const last = [...this.steps].reverse().find((st) => st.type === 'navigate')
-      if (Date.now() - this.lastActionAt < ACTION_NAV_WINDOW_MS) return
+      if (!this.loadStartedPaused && Date.now() - this.lastActionAt < ACTION_NAV_WINDOW_MS) return
       if (last && last.type === 'navigate' && last.url === url) return
       const at = Date.now()
       this.push({ type: 'navigate', url, at, ...(this.loadStartedAt ? { span: { from: this.loadStartedAt, to: at } } : {}) })
@@ -56,6 +64,38 @@ export class Recorder {
     this.lastActionAt = Date.now() // redirects of the start URL are not new steps
     const res = await s.send('Page.navigate', { url: startUrl })
     if (res.errorText) throw new Error(`Could not open ${startUrl}: ${res.errorText}`)
+  }
+
+  get paused(): boolean {
+    return this.pausedAt !== undefined
+  }
+
+  /** Stops recording what the user does. Typing so far is recorded first. */
+  async pause(): Promise<void> {
+    if (this.paused) return
+    await evaluate(this.session, 'window.__retoraFlush?.()').catch(() => undefined)
+    this.cancelPick()
+    this.pausedAt = await this.currentUrl()
+  }
+
+  /**
+   * Records again. If the user moved to another page while paused, a step goes to that page,
+   * so a replay continues where the recording does.
+   */
+  async resume(): Promise<Step | undefined> {
+    if (!this.paused) return
+    const pausedAt = this.pausedAt
+    await evaluate(this.session, 'window.__retoraDiscard?.()').catch(() => undefined)
+    const url = await this.currentUrl()
+    this.pausedAt = undefined
+    if (!url || url === pausedAt) return
+    const step: Step = { type: 'navigate', url, at: Date.now() }
+    this.push(step)
+    return step
+  }
+
+  private async currentUrl(): Promise<string> {
+    return (await evaluate<string>(this.session, 'location.href').catch(() => undefined)) ?? ''
   }
 
   /** Adds a step that didn't come from the page, such as a capture or check. */
