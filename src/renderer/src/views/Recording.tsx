@@ -1,7 +1,7 @@
-import { useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { ArrowLeft, ArrowRight, Check, CircleAlert, FileText, ScanLine, X } from 'lucide-react'
 import { fillTemplate, linkValues, nextName, PAGE, resultText, textMatches } from '../../../shared/checks'
-import { describeStep } from '../../../shared/steps'
+import { announceStep, describeStep } from '../../../shared/steps'
 import type { CheckMatch, NewCheckStep, PickedElement, RecordFinishResult, RecordStartRequest, Step, TestSuite } from '../../../shared/types'
 import { api, browserLabel, errorText, findPlace, placePath, plural } from '@/lib/app'
 import { cn } from '@/lib/utils'
@@ -117,6 +117,7 @@ export function RecordingView(props: {
 
   return (
     <section aria-label="Recording">
+      <StepAnnouncer steps={steps} />
       {header}
       {browserClosed ? (
         <Banner tone="muted">The browser was closed. You can still mark the result.</Banner>
@@ -179,6 +180,21 @@ export function RecordingView(props: {
   )
 }
 
+/** Tells screen readers about each newly recorded step, and only that step. Removing a step says nothing. */
+function StepAnnouncer({ steps }: { steps: Step[] }) {
+  const [text, setText] = useState('')
+  const seen = useRef(steps.length)
+  useEffect(() => {
+    if (steps.length > seen.current) setText(announceStep(steps.length, steps[steps.length - 1]))
+    seen.current = steps.length
+  }, [steps])
+  return (
+    <p className="step-announcer sr-only" role="status">
+      {text}
+    </p>
+  )
+}
+
 function Banner({ tone, children }: { tone: 'warning' | 'muted'; children: ReactNode }) {
   return (
     <div
@@ -216,7 +232,7 @@ function StepsCard(props: { title: string; steps: Step[]; note?: string; childre
       }
       aside={props.note}
     >
-      <ol className="steps max-h-[60vh] overflow-auto" aria-live="polite">
+      <ol className="steps max-h-[60vh] overflow-auto">
         {props.steps.length === 0 && <li className="px-4 py-4 text-muted-foreground">Waiting for your first action…</li>}
         {props.steps.map((s, i) => (
           <li

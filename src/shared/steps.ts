@@ -19,3 +19,10 @@ export function describeStep(step: Step): string {
       return `Check ${targetName(step.selector)} ${matchVerb(step.match)} “${step.expected}”`
   }
 }
+
+/** What a screen reader hears when a step is recorded: its number, what it does, and for a check, how it went. */
+export function announceStep(n: number, step: Step): string {
+  const text = `Step ${n}: ${describeStep(step)}`
+  if (step.type !== 'check' || !step.result) return text
+  return `${text}. Check ${step.result.ok ? 'met' : 'not met'}`
+}
