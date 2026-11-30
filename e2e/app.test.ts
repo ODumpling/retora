@@ -80,6 +80,9 @@ it('records in the in-app browser, saves on pass, and replays', async () => {
     'Click “Check stock” (#order > div > button:nth-of-type(1))',
     'Click “Place order” (#order > div > button:nth-of-type(2))'
   ])
+  // screen readers hear only the newest step, not the whole list
+  expect(await ui.locator('.steps').getAttribute('aria-live')).toBeNull()
+  await ui.locator('.step-announcer').filter({ hasText: 'Step 6: Click “Place order” (#order > div > button:nth-of-type(2))' }).waitFor({ state: 'attached' })
   if (shots) await ui.screenshot({ path: join(shots, '2-recording.png') })
   // switching tabs mid-recording keeps the recording
   await nav('Tests').click()
@@ -150,6 +153,7 @@ it('captures a value and checks it at checkout', async () => {
   if (shots) await ui.screenshot({ path: join(shots, '6-add-check.png') })
   await ui.getByRole('button', { name: 'Add check' }).click()
   await ui.waitForSelector('.steps li.met')
+  await ui.locator('.step-announcer').filter({ hasText: /^Step 4: Check .+\. Check met$/ }).waitFor({ state: 'attached' })
   // text that must not appear anywhere on the page
   await ui.getByRole('button', { name: 'Check the whole page' }).click()
   await ui.getByLabel('Page must not show').fill('Out of stock')
@@ -177,6 +181,14 @@ it('offers only failing verdicts when a check is not met, and can save the test 
   await ui.getByLabel('Page must not show').fill('Blue mug') // it does show it
   await ui.getByRole('button', { name: 'Add check' }).click()
   await ui.waitForSelector('.steps li.unmet')
+  await ui.locator('.step-announcer').filter({ hasText: /^Step 2: .+\. Check not met$/ }).waitFor({ state: 'attached' })
+  // removing it clears the announcement, so the same check added again is heard again
+  await ui.getByRole('button', { name: 'Remove step 2' }).click()
+  await ui.locator('.step-announcer:empty').waitFor({ state: 'attached' })
+  await ui.getByRole('button', { name: 'Check the whole page' }).click()
+  await ui.getByLabel('Page must not show').fill('Blue mug')
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.locator('.step-announcer').filter({ hasText: /^Step 2: .+\. Check not met$/ }).waitFor({ state: 'attached' })
 
   await judge()
   expect(await ui.getByRole('button', { name: 'Mark passed and save test' }).count()).toBe(0)
