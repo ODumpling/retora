@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
-import type { ReplayResult, TestCase, TestEnvironment, TestSuite } from '../../../shared/types'
+import type { ReplayResult, ReportSummary, TestCase, TestEnvironment, TestSuite } from '../../../shared/types'
 import { allPlaces, api, browserLabel, checkCount, errorText, findPlace, formatDate, NO_SUITE, placeFromValue, placePath, placeValueOf, plural } from '@/lib/app'
 import { cn } from '@/lib/utils'
 import { ErrorText, Field, FormDialog, PageHead, useConfirm } from '@/components/common'
@@ -26,7 +26,7 @@ import { TestEditor } from './TestEditor'
 /** The part of the Tests tab in view, picked in the sidebar. */
 export type Scope = { kind: 'all' } | { kind: 'suite'; suiteId: string } | { kind: 'group'; suiteId: string; groupId: string } | { kind: 'none' }
 
-type RunOutcome = (ReplayResult | { ok: false; error: string }) & { env?: string }
+type RunOutcome = (ReplayResult | { ok: false; error: string }) & { env?: string; at?: number }
 interface SuiteResult {
   passed: number
   total: number
@@ -41,6 +41,8 @@ const RECORDED = 'recorded'
 export function TestsView(props: {
   suites: TestSuite[]
   tests: TestCase[]
+  /** To link a result to its report only while the report exists. */
+  reports: ReportSummary[]
   /** Resolved by App, so it always names a suite or group that exists. */
   scope: Scope
   setScope: (s: Scope) => void
@@ -51,7 +53,8 @@ export function TestsView(props: {
   const { suites, tests, onChange } = props
   const [running, setRunning] = useState<string | null>(null)
   const [progress, setProgress] = useState<{ index: number; total: number } | null>(null)
-  const [results, setResults] = useState<Record<string, RunOutcome>>({})
+  /** Results of replays run since the app started, by test id; null once an edit clears one. Others come from `test.lastReplay`. */
+  const [results, setResults] = useState<Record<string, RunOutcome | null>>({})
   /** The environment picked in each suite, by suite id. Unset: the site each test was recorded on. */
   const [envChoice, setEnvChoice] = useState<Record<string, string>>({})
   /** Suites whose environment list is open. */
@@ -108,11 +111,11 @@ export function TestsView(props: {
     setProgress(null)
     try {
       const r = await api.invoke<ReplayResult>('replay:run', { id: t.id, visible, ...(env ? { environmentId: env.id } : {}) })
-      setResults((prev) => ({ ...prev, [t.id]: { ...r, env: env?.name } }))
+      setResults((prev) => ({ ...prev, [t.id]: { ...r, env: env?.name, at: Date.now() } }))
       if (r.reportId) await onChange()
       return r.ok
     } catch (err) {
-      setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err), env: env?.name } }))
+      setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err), env: env?.name, at: Date.now() } }))
       return false
     } finally {
       setRunning(null)
@@ -165,7 +168,7 @@ export function TestsView(props: {
           onState={(s) => void (editorState.current = s)}
           onClose={() => void leaveEditor()}
           onSaved={async (t) => {
-            setResults(({ [t.id]: _old, ...rest }) => rest) // the last result was for the old steps
+            setResults((prev) => ({ ...prev, [t.id]: null })) // the last result was for the old steps
             editorState.current = { dirty: false, saving: false }
             setEditing(null)
             await onChange()
@@ -177,14 +180,14 @@ export function TestsView(props: {
   }
 
   const row = (t: TestCase) => {
-    const r = results[t.id]
+    const r = t.id in results ? results[t.id] : t.lastReplay
     const where = findPlace(suites, t)
     return (
       <li key={t.id} className="flex items-center gap-3 border-t px-4 py-3 first:border-t-0">
         <span
           className={cn('size-2 shrink-0 rounded-full', !r ? 'bg-border' : r.ok ? 'bg-success' : 'bg-destructive')}
           aria-hidden
-          title={!r ? 'Not replayed yet' : undefined}
+          title={!r ? 'Not replayed yet' : r.at ? `Last replayed ${formatDate(r.at)}` : undefined}
         />
         <div className="min-w-0 flex-1">
           <div className="title truncate font-semibold">{t.name}</div>
@@ -207,7 +210,7 @@ export function TestsView(props: {
                   ? ` · ${r.checks.passed} of ${r.checks.total} checks met`
                   : ''
                 : `${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}` : ''}: ${r.error}`}
-              {'reportId' in r && r.reportId && (
+              {'reportId' in r && r.reportId && props.reports.some((p) => p.id === r.reportId) && (
                 <Button variant="link" size="xs" className="h-auto py-0" onClick={() => api.invoke('reports:open', r.reportId)}>
                   Open report
                 </Button>

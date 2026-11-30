@@ -572,12 +572,14 @@ describe('record → judge → replay in Chrome', () => {
     await expect(c.updateTest(test.id, { ...edit, steps: swapped })).rejects.toThrow('Step 5 checks {{price}}, which isn’t captured before it.')
     await expect(c.updateTest(test.id, { ...edit, steps: updated.steps.slice(1) })).rejects.toThrow('first step')
     await expect(c.updateTest(test.id, { ...edit, name: ' ' })).rejects.toThrow('name')
+    expect((await store.getTest(test.id)).lastReplay).toMatchObject({ ok: true })
     await expect(
       c.updateTest(test.id, { ...edit, steps: updated.steps.map((s, i) => (i === 5 ? { ...s, selector: ' ' } : s)) })
     ).rejects.toThrow('Step 6 needs a selector.')
 
     // an edited check that the page doesn't meet fails the replay
     await c.updateTest(test.id, { ...edit, steps: updated.steps.map((s, i) => (i === 6 ? { ...s, expected: 'Total: {{price}} incl. delivery' } : s)) })
+    expect((await store.getTest(test.id)).lastReplay).toBeUndefined() // it was for the old steps
     expect(await c.replayTest(test.id)).toMatchObject({ ok: false, failedStepIndex: 6 })
   })
 
@@ -636,8 +638,10 @@ describe('record → judge → replay in Chrome', () => {
       expect(await c.replayTest(test.id, { environmentId: env.id })).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
       expect(staging.orders).toHaveLength(1)
       expect(site.orders).toHaveLength(before)
-      // the saved test still opens the recorded site
-      expect((await store.getTest(test.id)).steps[0]).toMatchObject({ url: site.url })
+      // the saved test still opens the recorded site, and keeps how the replay went
+      const saved = await store.getTest(test.id)
+      expect(saved.steps[0]).toMatchObject({ url: site.url })
+      expect(saved.lastReplay).toEqual({ ok: true, checks: { passed: 1, total: 1 }, env: 'Staging', at: expect.any(Number) })
 
       const r = await c.replayTest(test.id, { environmentId: down.id })
       expect(r).toMatchObject({ ok: false, failedStepIndex: 0 })
@@ -645,6 +649,7 @@ describe('record → judge → replay in Chrome', () => {
       expect(report.environment).toEqual({ name: 'Down', baseUrl: 'http://127.0.0.1:9' })
       expect(report.startUrl).toBe('http://127.0.0.1:9/')
       expect(report.qaNote).toMatch(/^Automated replay against Down failed at step 1/)
+      expect((await store.getTest(test.id)).lastReplay).toEqual({ ...r, env: 'Down', at: expect.any(Number) })
 
       // an environment of another suite can't be used
       const other = await store.createEnvironment((await store.createSuite('Other')).id, { name: 'Elsewhere', baseUrl: staging.url })

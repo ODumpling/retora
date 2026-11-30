@@ -185,7 +185,7 @@ export function App() {
           )}
         </div>
         <div hidden={view !== 'tests'}>
-          <TestsView suites={suites} tests={tests} scope={scope} setScope={setScope} leaveEditor={leaveEditor} onChange={refresh} />
+          <TestsView suites={suites} tests={tests} reports={reports} scope={scope} setScope={setScope} leaveEditor={leaveEditor} onChange={refresh} />
         </div>
         <div hidden={view !== 'reports'}>
           <ReportsView reports={reports} onChange={refresh} />

@@ -12,9 +12,7 @@ let site: Awaited<ReturnType<typeof startFixture>>
 let dataDir: string
 const shots = process.env.RETORA_SHOTS
 
-beforeAll(async () => {
-  site = await startFixture()
-  dataDir = await mkdtemp(join(tmpdir(), 'retora-e2e-'))
+async function launch(): Promise<void> {
   app = await electron.launch({
     args: ['.'],
     executablePath: require('electron') as unknown as string,
@@ -22,6 +20,12 @@ beforeAll(async () => {
   })
   ui = await app.firstWindow()
   await ui.waitForSelector('text=New recording')
+}
+
+beforeAll(async () => {
+  site = await startFixture()
+  dataDir = await mkdtemp(join(tmpdir(), 'retora-e2e-'))
+  await launch()
 })
 afterAll(async () => {
   await app?.close()
@@ -429,4 +433,34 @@ it('saving a recording leaves an editor with unsaved changes open, without askin
   await ui.getByRole('button', { name: 'Discard changes' }).click()
   await editor.waitFor({ state: 'detached' })
   await ui.locator('.list li', { hasText: 'Buy an egg' }).waitFor()
+})
+
+it('shows each test’s last replay after a restart', async () => {
+  await app.close()
+  await launch()
+  await tree('All tests').click()
+  const row = (name: string) => ui.locator('.list li', { hasText: name })
+  await row('Buy mug').locator('.ok:has-text("Passed · 2 of 2 checks met")').waitFor()
+  await row('Order as Grace').locator('.ok:has-text("Passed")').waitFor()
+  await row('Order as Ada').locator('.error:has-text("Failed at step 4")').getByRole('button', { name: 'Open report' }).waitFor()
+  await expect(row('Order as Ada').locator('[title^="Last replayed "]').count()).resolves.toBe(1)
+  await expect(row('Mug page has no errors').locator('[title="Not replayed yet"]').count()).resolves.toBe(1)
+  if (shots) await ui.screenshot({ path: join(shots, '15-after-restart.png') })
+
+  // with its report deleted, the result stays but doesn't link to it
+  await nav('Reports').click()
+  await ui.getByRole('button', { name: 'Delete report for Order as Ada' }).click()
+  await ui.getByRole('button', { name: 'Delete report', exact: true }).click()
+  await ui.getByRole('button', { name: 'Delete report for Order as Ada' }).waitFor({ state: 'detached' })
+  await nav('Tests').click()
+  await row('Order as Ada').locator('.error:has-text("Failed at step 4")').waitFor()
+  await expect(row('Order as Ada').getByRole('button', { name: 'Open report' }).count()).resolves.toBe(0)
+
+  // editing the steps clears it
+  await row('Order as Ada').getByRole('button', { name: 'Edit' }).click()
+  const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
+  await editor.getByRole('group', { name: 'Step 4' }).getByLabel('Selector').fill('button[type=submit]')
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row('Order as Ada').locator('[title="Not replayed yet"]').waitFor()
+  await expect(row('Order as Ada').locator('.error').count()).resolves.toBe(0)
 })

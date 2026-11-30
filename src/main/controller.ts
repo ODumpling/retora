@@ -2,6 +2,7 @@ import { excerpt, fillTemplate, isValidName, normalizeText, PAGE, referencedName
 import type {
   BrowserKind,
   CaptureOptions,
+  LastReplay,
   NewCheckStep,
   PickedElement,
   RecordFinishRequest,
@@ -306,10 +307,7 @@ export class Controller {
 
   /** Saves changes made to a test in the editor. */
   async updateTest(id: string, edit: TestEdit): Promise<TestCase> {
-    const test = await this.store.getTest(id)
-    const updated: TestCase = { ...test, ...validateEdit(edit), id: test.id }
-    await this.store.saveTest(updated)
-    return updated
+    return this.store.editTest(id, validateEdit(edit))
   }
 
   /** Runs a saved test, headless unless `visible`; against one of its suite's environments when `environmentId` is given. */
@@ -318,6 +316,16 @@ export class Controller {
     const saved = await this.store.getTest(id)
     const environment = environmentId ? await this.findEnvironment(saved, environmentId) : undefined
     const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl) } : saved
+    const result = await this.runReplay(test, environment, visible)
+    const lastReplay: LastReplay = { ...result, ...(environment ? { env: environment.name } : {}), at: Date.now() }
+    // A result that can't be kept still shows until the app restarts.
+    await this.store.saveLastReplay(id, saved, lastReplay).catch(() => undefined)
+    return result
+  }
+
+  /** Replays the test, already pointed at the environment if any. */
+  private async runReplay(test: TestCase, environment: TestEnvironment | undefined, visible: boolean): Promise<ReplayResult> {
+    const id = test.id
     this.replaying = true
     let handle: BrowserHandle | undefined
     let network: NetworkCapture | undefined

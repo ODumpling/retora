@@ -115,6 +115,16 @@ export interface TestCase {
   steps: Step[]
   capture: CaptureOptions
   createdAt: number
+  /** How the last replay went. Dropped when the steps are edited. */
+  lastReplay?: LastReplay
+}
+
+/** A test's last replay, kept with the test so it shows after the app restarts. */
+export interface LastReplay extends ReplayResult {
+  /** The environment it ran against; missing when it used the recorded site. */
+  env?: string
+  /** When it finished. */
+  at: number
 }
 
 export interface NetworkEntry {
