@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
 const api = {
-  invoke: <T = unknown>(channel: string, arg?: unknown): Promise<T> => ipcRenderer.invoke(channel, arg),
+  invoke: <T = unknown>(channel: string, ...args: unknown[]): Promise<T> => ipcRenderer.invoke(channel, ...args),
   on: (channel: string, listener: (payload: any) => void): (() => void) => {
     const wrapped = (_e: unknown, payload: unknown): void => listener(payload)
     ipcRenderer.on(channel, wrapped)

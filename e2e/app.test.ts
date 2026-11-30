@@ -111,3 +111,196 @@ it('creates a failure report with the QA note', async () => {
   expect(html.match(/<img loading="lazy"/g)).toHaveLength(report.steps.length)
   expect(report.network.some((n: { url: string; status: number }) => n.url.endsWith('/api/stock') && n.status === 200)).toBe(true)
 })
+
+it('captures a value and checks it at checkout', async () => {
+  await ui.getByRole('button', { name: 'Record', exact: true }).click()
+  await ui.getByLabel('Test name').fill('Buy mug')
+  await ui.getByLabel('Start URL').fill(site.url + 'shop')
+  await ui.getByText('In-app browser', { exact: true }).click()
+  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  await browserWin.waitForSelector('#price')
+
+  await ui.getByRole('button', { name: 'Capture a value' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  await browserWin.click('#price')
+  await ui.getByLabel('Name').fill('price')
+  await ui.getByRole('button', { name: 'Capture as {{price}}' }).click()
+
+  await browserWin.click('#buy')
+  await browserWin.waitForSelector('#total:has-text("Total")')
+  await ui.getByRole('button', { name: 'Add a check' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  await browserWin.click('#total')
+  // the price on the checkout page is linked to the captured value
+  expect(await ui.getByLabel('Must show', { exact: true }).inputValue()).toBe('Total: {{price}}')
+  await ui.waitForSelector('text=Matches the page now')
+  if (shots) await ui.screenshot({ path: join(shots, '6-add-check.png') })
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met')
+  // text that must not appear anywhere on the page
+  await ui.getByRole('button', { name: 'Check the whole page' }).click()
+  await ui.getByLabel('Page must not show').fill('Out of stock')
+  await ui.waitForSelector('text=Matches the page now')
+  if (shots) await ui.screenshot({ path: join(shots, '7-page-check.png') })
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met:nth-child(5)')
+  if (shots) await ui.screenshot({ path: join(shots, '8-checks.png') })
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  await ui.waitForSelector('text=Buy mug')
+
+  site.price = '£120.00'
+  const row = ui.locator('.list li', { hasText: 'Buy mug' })
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · 2 of 2 checks met")').waitFor()
+  site.price = '£100.00'
+})
+
+it('offers only failing verdicts when a check is not met, and can save the test anyway', async () => {
+  await ui.getByRole('button', { name: 'Record', exact: true }).click()
+  await ui.getByLabel('Test name').fill('Mug page has no errors')
+  await ui.getByLabel('Start URL').fill(site.url + 'shop')
+  await ui.getByText('In-app browser', { exact: true }).click()
+  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  await browserWin.waitForSelector('#price')
+  await ui.getByRole('button', { name: 'Check the whole page' }).click()
+  await ui.getByLabel('Page must not show').fill('Blue mug') // it does show it
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.unmet')
+
+  expect(await ui.getByRole('button', { name: 'Mark passed and save test' }).count()).toBe(0)
+  if (shots) await ui.screenshot({ path: join(shots, '9-unmet.png') })
+  await ui.getByRole('button', { name: 'Mark failed and save test' }).click()
+  expect(await ui.getByLabel('What failed?').inputValue()).toBe('Check not met: Must not show “Blue mug”, but the page showed “Blue mug Price: £100.00 Buy now”.')
+  await ui.getByRole('button', { name: 'Create report and save test' }).click()
+  await ui.waitForSelector('h1:has-text("Reports")')
+  await ui.locator('nav .nav', { hasText: 'Tests' }).click() // its name includes the count
+  await ui.locator('.list li:visible', { hasText: 'Mug page has no errors' }).waitFor()
+})
+
+it('pauses recording, edits the test, and replays it headless or watched', async () => {
+  await ui.getByRole('button', { name: 'Record', exact: true }).click()
+  await ui.getByLabel('Test name').fill('Order with a pause')
+  await ui.getByLabel('Start URL').fill(site.url)
+  await ui.getByText('In-app browser', { exact: true }).click()
+  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  await browserWin.waitForSelector('#order')
+  await browserWin.click('input[name=customer]')
+  await browserWin.keyboard.type('Grace')
+  await ui.getByRole('button', { name: 'Pause recording' }).click()
+  await ui.waitForSelector('text=Paused. What you do in the browser isn’t recorded until you resume.')
+  expect(await ui.getByRole('button', { name: 'Add a check' }).isDisabled()).toBe(true)
+  await browserWin.keyboard.type(' Hopper')
+  await browserWin.selectOption('select[name=size]', 'l')
+  if (shots) await ui.screenshot({ path: join(shots, '10-paused.png') })
+  await ui.getByRole('button', { name: 'Resume recording' }).click()
+  await ui.getByRole('button', { name: 'Pause recording' }).waitFor()
+  await browserWin.click('button[type=submit]')
+  await browserWin.waitForSelector('#done')
+  await ui.waitForSelector('.steps li:nth-child(4)')
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual([
+    `Go to ${site.url}`,
+    'Click (input[name="customer"])',
+    'Type “Grace” into input[name="customer"]',
+    'Click “Place order” (#order > div > button:nth-of-type(2))'
+  ])
+  expect(site.orders.at(-1)).toBe('customer=Grace+Hopper&pin=&size=l')
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Order with a pause' })
+  await row.waitFor()
+
+  // edit the typed name
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
+  await editor.getByRole('group', { name: 'Step 3' }).getByLabel('Text').fill('Ada')
+  await editor.getByLabel('Test name').fill('Order as Ada')
+  if (shots) await ui.screenshot({ path: join(shots, '11-edit.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  const edited = ui.locator('.list li', { hasText: 'Order as Ada' })
+  await edited.waitFor()
+
+  // Record which windows the replays show.
+  await app.evaluate(({ app }) => {
+    const g = globalThis as unknown as { shown: boolean[] }
+    g.shown = []
+    app.on('browser-window-created', (_e, w) => {
+      const i = g.shown.push(w.isVisible()) - 1
+      w.on('show', () => (g.shown[i] = true))
+    })
+  })
+  const shown = (): Promise<boolean[]> => app.evaluate(() => (globalThis as unknown as { shown: boolean[] }).shown)
+
+  await edited.getByRole('button', { name: 'Replay', exact: true }).click()
+  await edited.locator('.ok:has-text("Passed")').waitFor()
+  expect(site.orders.at(-1)).toBe('customer=Ada&pin=&size=s')
+  expect(await shown()).toEqual([false]) // headless: the browser window stays hidden
+
+  await edited.getByRole('button', { name: 'Watch replay' }).click()
+  await edited.getByRole('button', { name: 'Replay', exact: true }).waitFor() // done replaying
+  await edited.locator('.ok:has-text("Passed")').waitFor()
+  expect(await shown()).toEqual([false, true])
+
+  // a broken step fails a headless replay, and its report still has the video
+  await edited.getByRole('button', { name: 'Edit' }).click()
+  await editor.getByRole('group', { name: 'Step 4' }).getByLabel('Selector').fill('#nope')
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await edited.getByRole('button', { name: 'Replay', exact: true }).click()
+  await edited.locator('.error:has-text("Failed at step 4")').waitFor()
+  const reportsDir = join(dataDir, 'reports')
+  const reports = await Promise.all(
+    (await readdir(reportsDir)).map(async (d) => JSON.parse(await readFile(join(reportsDir, d, 'report.json'), 'utf8')))
+  )
+  const report = reports.find((r) => r.testName === 'Order as Ada')
+  expect(report).toMatchObject({ source: 'replay', failedStepIndex: 3 })
+  expect(report.screenshot).toMatch(/^iVBOR/)
+  const html = await readFile(join(reportsDir, report.id, 'report.html'), 'utf8')
+  const video = JSON.parse(html.match(/<script type="application\/json" id="vdata">(.*?)<\/script>/s)![1])
+  expect(video.frames.length).toBeGreaterThan(0)
+  if (shots) await ui.screenshot({ path: join(shots, '12-tests.png') })
+})
+
+it('groups tests in suites and groups', async () => {
+  await ui.locator('nav .nav', { hasText: 'Tests' }).click()
+  await ui.getByRole('button', { name: 'New suite' }).click()
+  await ui.getByLabel('Suite name').fill('Farm House')
+  await ui.getByRole('button', { name: 'Create suite' }).click()
+  const farm = ui.getByRole('region', { name: 'Farm House' })
+  await farm.getByRole('button', { name: 'New group in Farm House' }).click()
+  await farm.getByLabel('Group name').fill('Eggs')
+  await farm.getByRole('button', { name: 'Create group' }).click()
+  const eggs = farm.getByRole('region', { name: /^Eggs/ })
+  await eggs.getByText('No tests in this group').waitFor()
+  // a second group with the same name is refused
+  await farm.getByRole('button', { name: 'New group in Farm House' }).click()
+  await farm.getByLabel('Group name').fill('eggs')
+  await farm.getByRole('button', { name: 'Create group' }).click()
+  await farm.getByText('“Farm House” already has a group called “eggs”.').waitFor()
+  await farm.getByRole('button', { name: 'Cancel' }).click()
+
+  await ui.getByRole('button', { name: 'Record', exact: true }).click()
+  await ui.getByLabel('Test name').fill('Add an egg to the basket')
+  await ui.getByLabel('Start URL').fill(site.url + 'shop')
+  await ui.getByText('In-app browser', { exact: true }).click()
+  await ui.getByLabel('Group', { exact: true }).selectOption({ label: 'Eggs' })
+  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  await browserWin.waitForSelector('#price')
+  await ui.getByText('Farm House › Eggs').waitFor()
+  await browserWin.click('#buy')
+  await ui.waitForSelector('.steps li:nth-child(2)')
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+
+  // saved under Farm House › Eggs; earlier tests are ungrouped
+  await eggs.locator('.list li', { hasText: 'Add an egg to the basket' }).waitFor()
+  await ui.getByRole('region', { name: 'Ungrouped' }).locator('li', { hasText: 'Order as Grace' }).waitFor()
+  if (shots) await ui.screenshot({ path: join(shots, '13-suites.png') })
+  await eggs.getByRole('button', { name: 'Delete group Eggs' }).click()
+  await ui.getByText('“Eggs” has tests. Move or delete them first.').waitFor()
+
+  // move an older test into the group, and the new one out of it
+  await ui.getByLabel('Group for Order as Grace').selectOption({ label: 'Eggs' })
+  await eggs.locator('li', { hasText: 'Order as Grace' }).waitFor()
+  await ui.getByLabel('Group for Add an egg to the basket').selectOption({ label: 'No group' })
+  await ui.getByRole('region', { name: 'Ungrouped' }).locator('li', { hasText: 'Add an egg to the basket' }).waitFor()
+  const eggsRow = eggs.locator('li', { hasText: 'Order as Grace' })
+  await eggsRow.getByRole('button', { name: 'Replay', exact: true }).click()
+  await eggsRow.locator('.ok:has-text("Passed")').waitFor()
+})

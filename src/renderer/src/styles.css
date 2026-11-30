@@ -110,3 +110,45 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 .rename input { flex: 1; min-width: 160px; }
 .rename .error { flex-basis: 100%; margin: 0; }
 .note { margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.steps li.unmet .tag { color: var(--danger); }
+.steps li.met .tag { color: var(--ok); }
+.steps li .desc { flex: 1; min-width: 0; }
+.verdictline { display: block; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 12.5px; }
+.pickbox { display: flex; flex-direction: column; gap: 10px; margin: 0 0 20px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.pickbox label { display: flex; flex-direction: column; gap: 6px; font-weight: 550; }
+.pickbox .row { align-items: flex-end; }
+.pickbox .row.end { justify-content: flex-end; }
+.pickbox .hint { margin: 0; font-size: 12.5px; }
+.pickbox code, .pickbox .value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
+.pickbox .value { color: var(--fg); }
+.chips { align-items: center !important; }
+button.chip { border: 1px solid var(--line); background: var(--accent-soft); border-radius: 999px; padding: 2px 10px; cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.pickbox.row { flex-direction: row; align-items: center; }
+.failbox .hint { margin: 0; font-size: 12.5px; }
+
+.steps.edit { max-height: none; overflow: visible; margin: 0; }
+.steps.edit li { align-items: flex-start; }
+.steps.edit li::before, .steps.edit .tag { padding-top: 8px; }
+.steps.edit .fields { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.steps.edit .fields > .muted { padding-top: 6px; }
+.steps.edit label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; font-weight: 550; }
+.steps.edit .row { align-items: flex-end; flex-wrap: nowrap; }
+.steps.edit label.mono input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.stepactions { display: flex; gap: 4px; align-items: center; padding-top: 4px; }
+button.icon { border: 1px solid var(--line); background: transparent; border-radius: 6px; width: 30px; height: 30px; cursor: pointer; }
+.form .row.end { justify-content: flex-end; }
+.form > .field { display: flex; flex-direction: column; gap: 6px; }
+.form > .field > label { font-weight: 550; }
+.form .hint { font-size: 12.5px; }
+h2 { font-size: 16px; margin: 0; font-weight: 650; }
+h3 { font-size: 14px; margin: 0; font-weight: 600; }
+.suite { display: flex; flex-direction: column; gap: 12px; margin-bottom: 28px; }
+.suite > header { gap: 8px; }
+.group { display: flex; flex-direction: column; gap: 8px; padding-left: 12px; border-left: 2px solid var(--line); }
+.group h3 .count { font-weight: 400; margin-left: 4px; }
+.group > p { margin: 0; }
+.nameform { display: flex; flex-direction: column; gap: 8px; margin-bottom: 20px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.nameform label { display: flex; flex-direction: column; gap: 6px; font-weight: 550; }
+.nameform .row { align-items: flex-end; }
+.list li select { max-width: 180px; }

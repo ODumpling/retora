@@ -1,10 +1,18 @@
-import type { Step } from '../shared/types'
+import { excerpt, fillTemplate, normalizeText, targetName, textMatches, type Vars } from '../shared/checks'
+import type { CheckResult, Step } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
+
+/** What a capture read, or how a check went. */
+export type StepOutcome = { value: string } | { result: CheckResult }
 
 export interface ReplayOptions {
   /** How long to wait for an element to appear. */
   timeoutMs?: number
+  /** How long a check waits for the page to show the expected text. */
+  checkTimeoutMs?: number
   onStep?: (index: number, step: Step) => void
+  /** Called for each capture and check, including a check that fails. */
+  onOutcome?: (index: number, outcome: StepOutcome) => void
 }
 
 export class StepError extends Error {
@@ -21,18 +29,132 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 /** Replays recorded steps through CDP. Throws StepError on the first failing step. */
 export async function replay(session: CdpSession, steps: Step[], opts: ReplayOptions = {}): Promise<void> {
   const timeoutMs = opts.timeoutMs ?? 10_000
+  const checkTimeoutMs = opts.checkTimeoutMs ?? 5_000
+  const vars: Vars = {}
   await session.send('Page.enable')
   await session.send('Runtime.enable')
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]
     opts.onStep?.(i, step)
     try {
+      if (step.type === 'capture') {
+        const value = await readText(session, step.selector, timeoutMs, (t) => t !== '').catch((err) => {
+          if (!(err instanceof ReadTimeout)) throw err
+          throw new Error(`Nothing to capture as {{${step.name}}}: ${step.selector} was ${err.last === undefined ? 'not found' : 'empty'}.`)
+        })
+        vars[step.name] = value
+        opts.onOutcome?.(i, { value })
+        continue
+      }
+      if (step.type === 'check') {
+        const result = await runCheck(session, step, vars, checkTimeoutMs)
+        opts.onOutcome?.(i, { result })
+        if (!result.ok) throw new Error(checkFailure(step, result))
+        continue
+      }
       await runStep(session, step, timeoutMs)
       await settle(session, timeoutMs)
     } catch (err) {
       throw new StepError(i, (err as Error).message)
     }
   }
+}
+
+type CheckStep = Extract<Step, { type: 'check' }>
+
+/** How long unwanted text must stay away for an `excludes` check to pass; errors often arrive a moment after the action. */
+export const EXCLUDES_QUIET_MS = 1500
+
+/**
+ * Waits up to `timeoutMs` for the element to show the expected text; the page may still be updating.
+ * An `excludes` check passes once the text has stayed away for EXCLUDES_QUIET_MS; a missing element counts as not showing it.
+ */
+export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeoutMs: number): Promise<CheckResult> {
+  const { text: expected, missing } = fillTemplate(step.expected, vars)
+  if (missing.length) throw new Error(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
+  const result = (ok: boolean, actual: string | undefined): CheckResult => ({
+    ok,
+    expected,
+    actual: excerpt(actual ?? '', expected, step.match)
+  })
+  const deadline = Date.now() + timeoutMs
+  let last: string | undefined
+  let quietSince: number | undefined
+  for (;;) {
+    const text = await readOnce(s, step.selector)
+    if (text !== undefined) {
+      if (step.match === 'excludes') {
+        if (textMatches(text ?? '', expected, 'excludes')) {
+          quietSince ??= Date.now()
+          if (Date.now() - quietSince >= EXCLUDES_QUIET_MS) return result(true, text ?? '')
+        } else {
+          quietSince = undefined
+          last = text ?? ''
+        }
+      } else if (text !== null) {
+        last = text
+        if (textMatches(text, expected, step.match)) return result(true, text)
+      }
+    }
+    if (Date.now() >= deadline) return result(false, last)
+    await sleep(100)
+  }
+}
+
+export function checkFailure(step: CheckStep, r: CheckResult): string {
+  const target = targetName(step.selector)
+  if (step.match === 'excludes') return `Expected ${target} not to show “${r.expected}”, but it showed “${r.actual}”.`
+  const how = step.match === 'equals' ? 'to be exactly' : 'to show'
+  return r.actual === ''
+    ? `Expected ${target} ${how} “${r.expected}”, but it was empty or missing.`
+    : `Expected ${target} ${how} “${r.expected}”, but it showed “${r.actual}”.`
+}
+
+const TEXT_OF = (selector: string): string => `(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
+    if (el instanceof HTMLSelectElement) return el.selectedOptions[0]?.textContent ?? el.value;
+    return (el instanceof HTMLElement ? el.innerText : el.textContent) ?? '';
+  })()`
+
+/** The element's text (or a field's value), null if it's missing, undefined if the page is mid-navigation. */
+async function readOnce(s: CdpSession, selector: string): Promise<string | null | undefined> {
+  try {
+    const v = await evaluate<string | null>(s, TEXT_OF(selector))
+    return v === null ? null : normalizeText(v)
+  } catch {
+    return undefined
+  }
+}
+
+/** Reads what the element shows now. */
+export async function readTextNow(s: CdpSession, selector: string): Promise<string> {
+  return normalizeText((await evaluate<string | null>(s, TEXT_OF(selector))) ?? '')
+}
+
+class ReadTimeout extends Error {
+  constructor(
+    message: string,
+    readonly last?: string
+  ) {
+    super(message)
+  }
+}
+
+/** Polls the element's text until `accept` returns true. Throws ReadTimeout with the last text seen. */
+async function readText(s: CdpSession, selector: string, timeoutMs: number, accept: (text: string) => boolean): Promise<string> {
+  const deadline = Date.now() + timeoutMs
+  let last: string | undefined
+  do {
+    const v = await readOnce(s, selector)
+    if (typeof v === 'string') {
+      last = v
+      if (accept(v)) return v
+    }
+    await sleep(100)
+  } while (Date.now() < deadline)
+  throw new ReadTimeout(last === undefined ? `Element not found: ${selector}` : `Unexpected text in ${selector}`, last)
 }
 
 async function runStep(s: CdpSession, step: Step, timeoutMs: number): Promise<void> {
@@ -79,6 +201,9 @@ async function runStep(s: CdpSession, step: Step, timeoutMs: number): Promise<vo
       })
       await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
       return
+    case 'capture':
+    case 'check':
+      return // handled by replay()
   }
 }
 

@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
-import type { DbConfig, RecordFinishRequest, RecordStartRequest } from '../shared/types'
-import { launchBrowser, type BrowserHandle } from './browsers'
+import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, TestEdit } from '../shared/types'
+import { launchBrowser, type BrowserHandle, type LaunchOptions } from './browsers'
 import { fromElectronDebugger } from './cdp'
 import { Controller } from './controller'
 import { testDatabase } from './db'
@@ -12,13 +12,15 @@ let controller: Controller
 
 const emit = (channel: string, payload?: unknown): void => mainWindow?.webContents.send(channel, payload)
 
-/** Opens a separate window as the in-app browser and attaches CDP to it. */
-async function launchInApp(): Promise<BrowserHandle> {
+/** Opens a separate window as the in-app browser and attaches CDP to it. Headless, the window stays hidden. */
+async function launchInApp({ headless }: LaunchOptions): Promise<BrowserHandle> {
   const win = new BrowserWindow({
     width: 1280,
     height: 860,
+    show: !headless,
     title: 'Retora – in-app browser',
-    webPreferences: { partition: 'retora-inapp', sandbox: true, contextIsolation: true }
+    // A hidden window must keep its timers and painting going, or the page and screencast stall.
+    webPreferences: { partition: 'retora-inapp', sandbox: true, contextIsolation: true, backgroundThrottling: false }
   })
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) void win.loadURL(url) // keep popups in the recorded window
@@ -56,11 +58,18 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   const store = new Store(process.env.RETORA_DATA_DIR ?? join(app.getPath('userData'), 'data'))
-  controller = new Controller(store, (kind) => launchBrowser(kind, launchInApp), emit)
+  controller = new Controller(store, (kind, opts) => launchBrowser(kind, launchInApp, opts), emit)
 
   ipcMain.handle('tests:list', () => store.listTests())
   ipcMain.handle('tests:rename', (_e, req: { id: string; name: string }) => store.renameTest(req.id, req.name))
+  ipcMain.handle('tests:update', (_e, id: string, edit: TestEdit) => controller.updateTest(id, edit))
   ipcMain.handle('tests:delete', (_e, id: string) => store.deleteTest(id))
+  ipcMain.handle('tests:move', (_e, req: { testId: string; groupId: string | null }) => store.moveTest(req.testId, req.groupId))
+  ipcMain.handle('suites:list', () => store.listSuites())
+  ipcMain.handle('suites:create', (_e, name: string) => store.createSuite(name))
+  ipcMain.handle('suites:delete', (_e, id: string) => controller.deleteSuite(id))
+  ipcMain.handle('groups:create', (_e, req: { suiteId: string; name: string }) => store.createGroup(req.suiteId, req.name))
+  ipcMain.handle('groups:delete', (_e, req: { suiteId: string; groupId: string }) => controller.deleteGroup(req.suiteId, req.groupId))
   ipcMain.handle('reports:list', () => store.listReports())
   ipcMain.handle('reports:delete', (_e, id: string) => store.deleteReport(id))
   ipcMain.handle('reports:open', (_e, id: string) => shell.openPath(store.reportHtmlPath(id)))
@@ -68,7 +77,14 @@ app.whenReady().then(() => {
   ipcMain.handle('record:start', (_e, req: RecordStartRequest) => controller.startRecording(req))
   ipcMain.handle('record:finish', (_e, req: RecordFinishRequest) => controller.finishRecording(req))
   ipcMain.handle('record:cancel', () => controller.cancelRecording())
-  ipcMain.handle('replay:run', (_e, id: string) => controller.replayTest(id))
+  ipcMain.handle('record:pick', (_e, mode: 'capture' | 'check') => controller.pickElement(mode))
+  ipcMain.handle('record:pick-cancel', () => controller.cancelPick())
+  ipcMain.handle('record:page-text', () => controller.pageText())
+  ipcMain.handle('record:add-step', (_e, step: NewCheckStep) => controller.addStep(step))
+  ipcMain.handle('record:remove-step', (_e, index: number) => controller.removeStep(index))
+  ipcMain.handle('record:pause', () => controller.pauseRecording())
+  ipcMain.handle('record:resume', () => controller.resumeRecording())
+  ipcMain.handle('replay:run', (_e, req: ReplayRequest) => controller.replayTest(req.id, { visible: req.visible }))
   ipcMain.handle('db:test', (_e, cfg: DbConfig) => testDatabase(cfg))
 
   createWindow()

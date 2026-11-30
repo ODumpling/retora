@@ -79,6 +79,11 @@ export function pageRecorder(): void {
     typing.clear()
   }
   w.__retoraFlush = flush // called by Retora before it reads the steps
+  // Called when recording resumes: typing done while paused isn't a step.
+  w.__retoraDiscard = (): void => {
+    pending.clear()
+    typing.clear()
+  }
 
   document.addEventListener(
     'input',
@@ -144,6 +149,72 @@ export function pageRecorder(): void {
   )
   window.addEventListener('pagehide', flush, true)
   window.addEventListener('blur', flush)
+
+  // Pick mode: the next click chooses an element to capture or check instead of acting on the page.
+  const textOf = (el: Element): string => {
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value
+    if (el instanceof HTMLSelectElement) return el.selectedOptions[0]?.textContent ?? el.value
+    return (el instanceof HTMLElement ? el.innerText : el.textContent) ?? ''
+  }
+  let stopPick: (() => void) | null = null
+  w.__retoraCancelPick = () => stopPick?.()
+  w.__retoraPick = (hint: string) => {
+    stopPick?.()
+    flush() // typing so far comes before the picked step
+    const box = document.createElement('div')
+    box.style.cssText =
+      'position:fixed;z-index:2147483647;pointer-events:none;display:none;border:2px solid #0891b2;border-radius:3px;background:rgba(8,145,178,.12);box-shadow:0 0 0 4px rgba(8,145,178,.25)'
+    const tip = document.createElement('div')
+    tip.textContent = `${hint} · Esc to cancel`
+    tip.setAttribute('data-retora-pick', '')
+    tip.style.cssText =
+      'position:fixed;z-index:2147483647;pointer-events:none;left:50%;top:12px;transform:translateX(-50%);max-width:90vw;background:#111827;color:#fff;font:13px/1.4 system-ui,sans-serif;padding:6px 12px;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.3)'
+    document.documentElement.append(box, tip)
+    let target: Element | null = null
+    const place = (): void => {
+      if (!target) return
+      const r = target.getBoundingClientRect()
+      Object.assign(box.style, { display: 'block', left: `${r.left - 2}px`, top: `${r.top - 2}px`, width: `${r.width + 4}px`, height: `${r.height + 4}px` })
+    }
+    const move = (e: Event): void => {
+      if (e.target instanceof Element) (target = e.target), place()
+    }
+    // Swallow the pick's pointer events before the page or the click recorder sees them.
+    const block = (e: Event): void => {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+    }
+    const click = (e: Event): void => {
+      block(e)
+      const el = e.target instanceof Element ? e.target : target
+      stop()
+      if (el) send({ pick: { selector: selectorFor(el), text: textOf(el), rect: rectOf(el) } })
+      else send({ pick: null })
+    }
+    const key = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      block(e)
+      stop()
+      send({ pick: null })
+    }
+    const blocked = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'dblclick', 'auxclick', 'contextmenu', 'touchstart', 'touchend']
+    const stop = (): void => {
+      stopPick = null
+      box.remove()
+      tip.remove()
+      window.removeEventListener('mouseover', move, true)
+      window.removeEventListener('scroll', place, true)
+      window.removeEventListener('click', click, true)
+      window.removeEventListener('keydown', key, true)
+      blocked.forEach((t) => window.removeEventListener(t, block, true))
+    }
+    stopPick = stop
+    window.addEventListener('mouseover', move, true)
+    window.addEventListener('scroll', place, true)
+    window.addEventListener('click', click, true)
+    window.addEventListener('keydown', key, true)
+    blocked.forEach((t) => window.addEventListener(t, block, true))
+  }
 }
 
 export const pageRecorderSource = `(${pageRecorder.toString()})()`
