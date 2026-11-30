@@ -1,8 +1,9 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { Report, ReportSummary, TestCase, TestGroup, TestSuite } from '../shared/types'
+import type { Report, ReportSummary, TestCase, TestEnvironment, TestGroup, TestSuite } from '../shared/types'
 import { renderReportHtml } from './report'
+import { normalizeBaseUrl } from './urls'
 
 /** JSON-on-disk storage for tests and failure reports. */
 export class Store {
@@ -78,7 +79,12 @@ export class Store {
 
   createSuite(name: string): Promise<TestSuite> {
     return this.changeSuites((suites) => {
-      const suite: TestSuite = { id: Store.newId(), name: uniqueName(name, suites, (n) => `A suite is already called “${n}”.`), groups: [] }
+      const suite: TestSuite = {
+        id: Store.newId(),
+        name: uniqueName(name, suites, (n) => `A suite is already called “${n}”.`),
+        groups: [],
+        environments: []
+      }
       suites.push(suite)
       return suite
     })
@@ -96,8 +102,7 @@ export class Store {
 
   createGroup(suiteId: string, name: string): Promise<TestGroup> {
     return this.changeSuites((suites) => {
-      const suite = suites.find((s) => s.id === suiteId)
-      if (!suite) throw new Error('That suite no longer exists.')
+      const suite = findSuite(suites, suiteId)
       const group: TestGroup = { id: Store.newId(), name: uniqueName(name, suite.groups, (n) => `“${suite.name}” already has a group called “${n}”.`) }
       suite.groups.push(group)
       return group
@@ -112,6 +117,44 @@ export class Store {
       if (!suite || i === -1) return
       await this.requireEmpty([suite.groups[i]], `“${suite.groups[i].name}” has tests. Move or delete them first.`)
       suite.groups.splice(i, 1)
+    })
+  }
+
+  /** Adds a copy of the site, such as Staging, that the suite's tests can run against. */
+  createEnvironment(suiteId: string, env: { name: string; baseUrl: string }): Promise<TestEnvironment> {
+    return this.changeSuites((suites) => {
+      const suite = findSuite(suites, suiteId)
+      const envs = (suite.environments ??= [])
+      const created: TestEnvironment = {
+        id: Store.newId(),
+        name: uniqueName(env.name, envs, (n) => `“${suite.name}” already has an environment called “${n}”.`),
+        baseUrl: normalizeBaseUrl(String(env.baseUrl ?? ''))
+      }
+      envs.push(created)
+      return created
+    })
+  }
+
+  updateEnvironment(suiteId: string, envId: string, env: { name: string; baseUrl: string }): Promise<TestEnvironment> {
+    return this.changeSuites((suites) => {
+      const suite = findSuite(suites, suiteId)
+      const envs = suite.environments ?? []
+      const i = envs.findIndex((e) => e.id === envId)
+      if (i === -1) throw new Error('That environment no longer exists.')
+      const others = envs.filter((e) => e.id !== envId)
+      envs[i] = {
+        id: envId,
+        name: uniqueName(env.name, others, (n) => `“${suite.name}” already has an environment called “${n}”.`),
+        baseUrl: normalizeBaseUrl(String(env.baseUrl ?? ''))
+      }
+      return envs[i]
+    })
+  }
+
+  deleteEnvironment(suiteId: string, envId: string): Promise<void> {
+    return this.changeSuites((suites) => {
+      const suite = suites.find((s) => s.id === suiteId)
+      if (suite?.environments) suite.environments = suite.environments.filter((e) => e.id !== envId)
     })
   }
 
@@ -190,6 +233,12 @@ async function writeWhole(path: string, data: string): Promise<void> {
   const tmp = `${path}.${randomUUID()}.tmp`
   await writeFile(tmp, data)
   await rename(tmp, path)
+}
+
+function findSuite(suites: TestSuite[], id: string): TestSuite {
+  const suite = suites.find((s) => s.id === id)
+  if (!suite) throw new Error('That suite no longer exists.')
+  return suite
 }
 
 /** A trimmed name that no sibling has yet (ignoring case). */

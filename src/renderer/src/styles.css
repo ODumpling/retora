@@ -152,3 +152,8 @@ h3 { font-size: 14px; margin: 0; font-weight: 600; }
 .nameform label { display: flex; flex-direction: column; gap: 6px; font-weight: 550; }
 .nameform .row { align-items: flex-end; }
 .list li select { max-width: 180px; }
+.envbar { display: flex; flex-direction: column; gap: 8px; }
+.envbar label.inline { display: flex; align-items: center; gap: 8px; font-weight: 550; }
+.envbar label.inline select { max-width: 220px; }
+.envs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 13px; }
+.envs code { color: var(--muted); }

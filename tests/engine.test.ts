@@ -568,4 +568,50 @@ describe('record → judge → replay in Chrome', () => {
     expect(report.qaNote).toContain('step 2')
     expect(report.network.length).toBeGreaterThan(0)
   })
+
+  it('replays a suite’s test against one of its environments', async () => {
+    const staging = await startFixture()
+    try {
+      const c = controller()
+      const farm = await store.createSuite('Environments')
+      const orders = await store.createGroup(farm.id, 'Orders')
+      const env = await store.createEnvironment(farm.id, { name: 'Staging', baseUrl: staging.url })
+      const down = await store.createEnvironment(farm.id, { name: 'Down', baseUrl: 'http://127.0.0.1:9' })
+      const test = {
+        id: Store.newId(),
+        name: 'Order on staging',
+        groupId: orders.id,
+        startUrl: site.url,
+        browser: 'chrome' as const,
+        capture: { network: false, database: null },
+        createdAt: Date.now(),
+        steps: [
+          { type: 'navigate' as const, url: site.url, at: 0 },
+          { type: 'click' as const, selector: 'button[type=submit]', at: 0 },
+          { type: 'check' as const, selector: '#done', expected: 'Thanks', match: 'equals' as const, at: 0 }
+        ]
+      }
+      await store.saveTest(test)
+      const before = site.orders.length
+
+      expect(await c.replayTest(test.id, { environmentId: env.id })).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+      expect(staging.orders).toHaveLength(1)
+      expect(site.orders).toHaveLength(before)
+      // the saved test still opens the recorded site
+      expect((await store.getTest(test.id)).steps[0]).toMatchObject({ url: site.url })
+
+      const r = await c.replayTest(test.id, { environmentId: down.id })
+      expect(r).toMatchObject({ ok: false, failedStepIndex: 0 })
+      const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+      expect(report.environment).toEqual({ name: 'Down', baseUrl: 'http://127.0.0.1:9' })
+      expect(report.startUrl).toBe('http://127.0.0.1:9/')
+      expect(report.qaNote).toMatch(/^Automated replay against Down failed at step 1/)
+
+      // an environment of another suite can't be used
+      const other = await store.createEnvironment((await store.createSuite('Other')).id, { name: 'Elsewhere', baseUrl: staging.url })
+      await expect(c.replayTest(test.id, { environmentId: other.id })).rejects.toThrow('isn’t in its suite')
+    } finally {
+      await staging.close()
+    }
+  })
 })

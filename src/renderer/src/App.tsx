@@ -15,6 +15,7 @@ import type {
   Step,
   TestCase,
   TestEdit,
+  TestEnvironment,
   TestSuite
 } from '../../shared/types'
 
@@ -676,10 +677,67 @@ function NameForm(props: { label: string; placeholder: string; submit: string; o
   )
 }
 
+/** Names an environment and gives its address; edits one when `initial` is given. */
+function EnvironmentForm(props: {
+  initial?: TestEnvironment
+  onSubmit: (env: { name: string; baseUrl: string }) => Promise<void>
+  onCancel: () => void
+}) {
+  const [name, setName] = useState(props.initial?.name ?? '')
+  const [baseUrl, setBaseUrl] = useState(props.initial?.baseUrl ?? '')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  return (
+    <form
+      className="nameform"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        setBusy(true)
+        setError('')
+        try {
+          await props.onSubmit({ name, baseUrl })
+        } catch (err) {
+          setError(errorText(err))
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      <div className="row">
+        <label className="grow">
+          Environment name
+          <input autoFocus required value={name} onChange={(e) => setName(e.target.value)} placeholder="Staging" />
+        </label>
+        <label className="grow">
+          Address
+          <input required value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://staging.farm.example" />
+        </label>
+        <button type="button" className="ghost" onClick={props.onCancel}>
+          Cancel
+        </button>
+        <button type="submit" className="primary" disabled={busy || !name.trim() || !baseUrl.trim()}>
+          {props.initial ? 'Save environment' : 'Add environment'}
+        </button>
+      </div>
+      <p className="muted hint">On replay, pages of the site a test was recorded on open at this address instead. Other sites stay as recorded.</p>
+      {error && <p className="error" role="alert">{error}</p>}
+    </form>
+  )
+}
+
+type RunOutcome = (ReplayResult | { ok: false; error: string }) & { env?: string }
+
 function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: TestCase[]; onChange: () => Promise<void> }) {
   const [running, setRunning] = useState<string | null>(null)
   const [progress, setProgress] = useState<{ index: number; total: number } | null>(null)
-  const [results, setResults] = useState<Record<string, ReplayResult | { ok: false; error: string }>>({})
+  const [results, setResults] = useState<Record<string, RunOutcome>>({})
+  /** The environment picked in each suite, by suite id. Unset: the site each test was recorded on. */
+  const [envChoice, setEnvChoice] = useState<Record<string, string>>({})
+  /** The environment form open in a suite: a new environment, or `env` to edit. */
+  const [envForm, setEnvForm] = useState<{ suiteId: string; env?: TestEnvironment } | null>(null)
+  const [suiteRun, setSuiteRun] = useState<{ suiteId: string; done: number; total: number } | null>(null)
+  const [suiteResults, setSuiteResults] = useState<Record<string, { passed: number; total: number; env?: string; stopped: boolean }>>({})
+  const stopSuite = useRef(false)
   const [editing, setEditing] = useState<TestCase | null>(null)
   /** Which name form is open: a new suite, or a new group in the suite with this id. */
   const [adding, setAdding] = useState<'suite' | string | null>(null)
@@ -698,20 +756,51 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
 
   useEffect(() => api.on('replay:progress', (p: { index: number; total: number }) => setProgress(p)), [])
 
-  /** Runs headless unless `visible`, which shows the browser so you can watch. */
-  const runTest = async (t: TestCase, visible: boolean): Promise<void> => {
+  /** The environment picked for the test's suite, if any. */
+  const envFor = (t: TestCase): TestEnvironment | undefined => {
+    const suite = findGroup(suites, t.groupId)?.suite
+    return suite?.environments?.find((e) => e.id === envChoice[suite.id])
+  }
+
+  /** Runs headless unless `visible`, which shows the browser so you can watch. Uses the environment picked for its suite. */
+  const runTest = async (t: TestCase, visible: boolean): Promise<boolean> => {
+    const env = envFor(t)
     setRunning(t.id)
     setProgress(null)
     try {
-      const r = await api.invoke<ReplayResult>('replay:run', { id: t.id, visible })
-      setResults((prev) => ({ ...prev, [t.id]: r }))
+      const r = await api.invoke<ReplayResult>('replay:run', { id: t.id, visible, ...(env ? { environmentId: env.id } : {}) })
+      setResults((prev) => ({ ...prev, [t.id]: { ...r, env: env?.name } }))
       if (r.reportId) await onChange()
+      return r.ok
     } catch (err) {
-      setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err) } }))
+      setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err), env: env?.name } }))
+      return false
     } finally {
       setRunning(null)
     }
   }
+
+  /** Replays every test in the suite, one after another, headless. */
+  const runSuite = async (suite: TestSuite): Promise<void> => {
+    const suiteTests = suite.groups.flatMap((g) => inGroup(g.id))
+    const env = suite.environments?.find((e) => e.id === envChoice[suite.id])
+    stopSuite.current = false
+    setSuiteResults(({ [suite.id]: _old, ...rest }) => rest)
+    let passed = 0
+    let done = 0
+    try {
+      for (const t of suiteTests) {
+        if (stopSuite.current) break
+        setSuiteRun({ suiteId: suite.id, done, total: suiteTests.length })
+        if (await runTest(t, false)) passed++
+        done++
+      }
+    } finally {
+      setSuiteRun(null)
+      setSuiteResults((prev) => ({ ...prev, [suite.id]: { passed, total: done, env: env?.name, stopped: done < suiteTests.length } }))
+    }
+  }
+  const busy = running !== null || suiteRun !== null
 
   if (editing) {
     return (
@@ -785,7 +874,13 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
           )}
           {r && running !== t.id && (
             <div className={r.ok ? 'ok' : 'error'} role="status">
-              {r.ok ? `Passed${'checks' in r && r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}` : `Failed${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}` : ''}: ${r.error}`}
+              {r.ok ? 'Passed' : 'Failed'}
+              {r.env ? ` on ${r.env}` : ''}
+              {r.ok
+                ? 'checks' in r && r.checks
+                  ? ` · ${r.checks.passed} of ${r.checks.total} checks met`
+                  : ''
+                : `${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}` : ''}: ${r.error}`}
               {'reportId' in r && r.reportId && (
                 <button className="link" onClick={() => api.invoke('reports:open', r.reportId)}>
                   Open report
@@ -799,25 +894,25 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
             label={`Group for ${t.name}`}
             suites={suites}
             value={findGroup(suites, t.groupId) ? t.groupId! : ''}
-            disabled={running === t.id}
+            disabled={running === t.id || suiteRun !== null}
             onChange={(groupId) => act(() => api.invoke('tests:move', { testId: t.id, groupId: groupId || null }))}
           />
         )}
-        <button className="primary" disabled={running !== null} onClick={() => runTest(t, false)}>
+        <button className="primary" disabled={busy} onClick={() => runTest(t, false)} title={envFor(t) ? `Replay on ${envFor(t)!.name}` : undefined}>
           {running === t.id ? 'Replaying…' : 'Replay'}
         </button>
-        <button className="ghost" disabled={running !== null} title="Replay with the browser showing" onClick={() => runTest(t, true)}>
+        <button className="ghost" disabled={busy} title="Replay with the browser showing" onClick={() => runTest(t, true)}>
           Watch replay
         </button>
         <button className="ghost" disabled={renaming?.id === t.id} onClick={() => setRenaming({ id: t.id, name: t.name })}>
           Rename
         </button>
-        <button className="ghost" disabled={running !== null} onClick={() => setEditing(t)}>
+        <button className="ghost" disabled={busy} onClick={() => setEditing(t)}>
           Edit
         </button>
         <button
           className="ghost"
-          disabled={running !== null}
+          disabled={busy}
           onClick={async () => {
             if (confirm(`Delete “${t.name}”?`)) await act(() => api.invoke('tests:delete', t.id))
           }}
@@ -869,6 +964,9 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
             <button className="ghost" aria-label={`New group in ${suite.name}`} onClick={() => setAdding(suite.id)}>
               New group
             </button>
+            <button className="ghost" aria-label={`New environment in ${suite.name}`} onClick={() => setEnvForm({ suiteId: suite.id })}>
+              New environment
+            </button>
             <button
               className="ghost"
               aria-label={`Delete suite ${suite.name}`}
@@ -891,6 +989,37 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
               }}
             />
           )}
+          {envForm?.suiteId === suite.id && (
+            <EnvironmentForm
+              key={envForm.env?.id ?? 'new'}
+              initial={envForm.env}
+              onCancel={() => setEnvForm(null)}
+              onSubmit={async (env) => {
+                if (envForm.env) await api.invoke('environments:update', { suiteId: suite.id, id: envForm.env.id, ...env })
+                else {
+                  const created = await api.invoke<TestEnvironment>('environments:create', { suiteId: suite.id, ...env })
+                  setEnvChoice((prev) => ({ ...prev, [suite.id]: created.id }))
+                }
+                setEnvForm(null)
+                await onChange()
+              }}
+            />
+          )}
+          <SuiteRunBar
+            suite={suite}
+            testCount={suite.groups.reduce((n, g) => n + inGroup(g.id).length, 0)}
+            envId={suite.environments?.some((e) => e.id === envChoice[suite.id]) ? envChoice[suite.id] : ''}
+            onPickEnv={(id) => setEnvChoice((prev) => ({ ...prev, [suite.id]: id }))}
+            busy={busy}
+            run={suiteRun?.suiteId === suite.id ? suiteRun : null}
+            result={suiteResults[suite.id]}
+            onRun={() => runSuite(suite)}
+            onStop={() => (stopSuite.current = true)}
+            onEdit={(env) => setEnvForm({ suiteId: suite.id, env })}
+            onDelete={async (env) => {
+              if (confirm(`Delete the “${env.name}” environment?`)) await act(() => api.invoke('environments:delete', { suiteId: suite.id, id: env.id }))
+            }}
+          />
           {suite.groups.length === 0 && adding !== suite.id && <p className="muted">No groups yet. Add one, such as “Eggs”, to put tests in.</p>}
           {suite.groups.map((group) => {
             const groupTests = inGroup(group.id)
@@ -925,6 +1054,81 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
         </section>
       )}
     </section>
+  )
+}
+
+/** Picks where a suite's tests run, runs them all, and lists the suite's environments. */
+function SuiteRunBar(props: {
+  suite: TestSuite
+  testCount: number
+  envId: string
+  onPickEnv: (id: string) => void
+  busy: boolean
+  run: { done: number; total: number } | null
+  result?: { passed: number; total: number; env?: string; stopped: boolean }
+  onRun: () => void
+  onStop: () => void
+  onEdit: (env: TestEnvironment) => void
+  onDelete: (env: TestEnvironment) => void
+}) {
+  const envs = props.suite.environments ?? []
+  if (!envs.length && !props.testCount) return null
+  const r = props.result
+  return (
+    <div className="envbar">
+      {props.testCount > 0 && (
+        <div className="row">
+          {envs.length > 0 && (
+            <label className="inline">
+              Run against
+              <select value={props.envId} disabled={props.busy} onChange={(e) => props.onPickEnv(e.target.value)}>
+                <option value="">Recorded site</option>
+                {envs.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {props.run ? (
+            <>
+              <span className="muted" aria-live="polite">
+                Running test {props.run.done + 1} of {props.run.total}…
+              </span>
+              <button className="ghost" onClick={props.onStop}>
+                Stop after this test
+              </button>
+            </>
+          ) : (
+            <button className="ghost" disabled={props.busy} onClick={props.onRun}>
+              Run suite
+            </button>
+          )}
+          {r && !props.run && (
+            <span className={r.passed === r.total && !r.stopped ? 'ok' : 'error'} role="status">
+              {r.passed} of {r.total} passed{r.env ? ` on ${r.env}` : ''}
+              {r.stopped ? ' · stopped' : ''}
+            </span>
+          )}
+        </div>
+      )}
+      {envs.length > 0 && (
+        <ul className="envs" aria-label={`Environments of ${props.suite.name}`}>
+          {envs.map((e) => (
+            <li key={e.id}>
+              <strong>{e.name}</strong> <code>{e.baseUrl}</code>
+              <button className="link" aria-label={`Edit environment ${e.name}`} onClick={() => props.onEdit(e)}>
+                Edit
+              </button>
+              <button className="link" aria-label={`Delete environment ${e.name}`} disabled={props.busy} onClick={() => props.onDelete(e)}>
+                Delete
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 

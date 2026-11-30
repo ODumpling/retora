@@ -76,6 +76,19 @@ export interface TestSuite {
   id: string
   name: string
   groups: TestGroup[]
+  /** Sites the suite's tests can run against. Missing in suites saved before environments existed. */
+  environments?: TestEnvironment[]
+}
+
+/**
+ * A copy of the site to run tests against, such as "Staging" at https://staging.farm.example.
+ * On replay, steps that open the site the test was recorded on open this one instead.
+ */
+export interface TestEnvironment {
+  id: string
+  name: string
+  /** An origin, such as https://staging.farm.example. */
+  baseUrl: string
 }
 
 /** Tests for one area of a suite, such as "Eggs". */
@@ -130,6 +143,8 @@ export interface Report {
   steps: Step[]
   failedStepIndex?: number
   error?: string
+  /** The environment a replay ran against; missing when it used the recorded site. */
+  environment?: { name: string; baseUrl: string }
   screenshot?: string // base64 PNG
   /** Screencast of the run; written to report.html only. Unreached replay steps have `at: 0`. */
   frames?: Frame[]
@@ -179,6 +194,8 @@ export interface ReplayRequest {
   id: string
   /** Show the browser while the test runs. By default it runs headless. */
   visible?: boolean
+  /** Run against this environment of the test's suite instead of the site it was recorded on. */
+  environmentId?: string
 }
 
 export interface ReplayResult {
