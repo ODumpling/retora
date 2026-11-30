@@ -366,6 +366,13 @@ it('runs a suite against one of its environments', async () => {
     await tree('Farm House').click()
     const egg = farm.getByRole('region', { name: /^Not in a group/ }).locator('li', { hasText: 'Add an egg to the basket' })
     expect(await egg.getByRole('status').count()).toBe(0)
+    // the whole suite still runs from the group's page
+    await tree('Eggs').click()
+    await eggsPage.getByRole('button', { name: 'Run all 2 in Farm House' }).click()
+    await eggsPage.getByText('2 of 2 passed in Farm House on Staging').waitFor({ timeout: 60_000 })
+    expect(staging.orders).toHaveLength(3)
+    await tree('Farm House').click()
+    await farm.getByText('2 of 2 passed on Staging').waitFor()
     await testMenu('Add an egg to the basket', 'Move to')
     await ui.getByRole('menuitemradio', { name: 'No suite', exact: true }).click()
     await farm.getByRole('region', { name: /^Not in a group/ }).waitFor({ state: 'detached' })

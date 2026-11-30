@@ -56,8 +56,8 @@ export function TestsView(props: {
   const [envChoice, setEnvChoice] = useState<Record<string, string>>({})
   /** Suites whose environment list is open. */
   const [showEnvs, setShowEnvs] = useState<Record<string, boolean>>({})
-  /** The suite or group being run, by its id, and its suite. */
-  const [suiteRun, setSuiteRun] = useState<{ runId: string; suiteId: string; done: number; total: number } | null>(null)
+  /** The suite or group being run, by its id. */
+  const [suiteRun, setSuiteRun] = useState<{ runId: string; done: number; total: number } | null>(null)
   /** The last run of each suite or group, by its id. */
   const [suiteResults, setSuiteResults] = useState<Record<string, SuiteResult>>({})
   const stopSuite = useRef(false)
@@ -134,7 +134,7 @@ export function TestsView(props: {
     try {
       for (const t of items) {
         if (stopSuite.current) break
-        setSuiteRun({ runId, suiteId: suite.id, done, total: items.length })
+        setSuiteRun({ runId, done, total: items.length })
         if (await runTest(t, false)) passed++
         done++
       }
@@ -365,7 +365,7 @@ export function TestsView(props: {
           envId={suite.environments?.some((e) => e.id === envChoice[suite.id]) ? envChoice[suite.id] : RECORDED}
           onPickEnv={(id) => setEnvChoice((prev) => ({ ...prev, [suite.id]: id }))}
           busy={busy}
-          run={suiteRun?.suiteId === suite.id ? suiteRun : null}
+          run={suiteRun && (suiteRun.runId === suite.id || suiteRun.runId === group?.id) ? suiteRun : null}
           result={shownResult && group && shownResult === suiteResult ? { ...shownResult, of: suite.name } : shownResult}
           onRun={() => runSuite(suite, group)}
           onStop={() => (stopSuite.current = true)}
