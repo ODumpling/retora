@@ -95,7 +95,15 @@ export function RecordingView(props: {
           Discard
         </Button>
         {!judging && (
-          <Button size="sm" disabled={busy || steps.length === 0} onClick={() => setJudging(true)}>
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              // A pick still waiting in the page would outlive its Cancel button.
+              void api.invoke('record:pick-cancel')
+              setJudging(true)
+            }}
+          >
             Finish and judge
             <ArrowRight />
           </Button>

@@ -36,20 +36,44 @@ interface SuiteResult {
 /** The Run against value for the site each test was recorded on. */
 const RECORDED = 'recorded'
 
-export function TestsView(props: { suites: TestSuite[]; tests: TestCase[]; scope: Scope; setScope: (s: Scope) => void; onChange: () => Promise<void> }) {
+export function TestsView(props: {
+  suites: TestSuite[]
+  tests: TestCase[]
+  /** Resolved by App, so it always names a suite or group that exists. */
+  scope: Scope
+  setScope: (s: Scope) => void
+  /** Changes when the user navigates to the Tests tab, which closes the editor. */
+  navKey: number
+  onChange: () => Promise<void>
+}) {
   const { suites, tests, onChange } = props
   const [running, setRunning] = useState<string | null>(null)
   const [progress, setProgress] = useState<{ index: number; total: number } | null>(null)
   const [results, setResults] = useState<Record<string, RunOutcome>>({})
   /** The environment picked in each suite, by suite id. Unset: the site each test was recorded on. */
   const [envChoice, setEnvChoice] = useState<Record<string, string>>({})
-  const [showEnvs, setShowEnvs] = useState(false)
+  /** Suites whose environment list is open. */
+  const [showEnvs, setShowEnvs] = useState<Record<string, boolean>>({})
   const [suiteRun, setSuiteRun] = useState<{ suiteId: string; done: number; total: number } | null>(null)
   const [suiteResults, setSuiteResults] = useState<Record<string, SuiteResult>>({})
   const stopSuite = useRef(false)
   const [editing, setEditing] = useState<TestCase | null>(null)
+  /** The editor has unsaved changes. */
+  const editorDirty = useRef(false)
   const [error, setError] = useState('')
   const [confirmDialog, confirm] = useConfirm()
+  /** The ⋯ button of the last menu opened, to return focus to after a dialog it opened. */
+  const menuTrigger = useRef<HTMLButtonElement | null>(null)
+
+  // Navigating to the Tests tab leaves the editor, after asking if there are unsaved changes.
+  const closeEditor = useRef(async () => {})
+  closeEditor.current = async () => {
+    if (!editing) return
+    if (editorDirty.current && !(await confirm({ title: 'Discard your changes to this test?', action: 'Discard changes' }))) return
+    editorDirty.current = false
+    setEditing(null)
+  }
+  useEffect(() => void closeEditor.current(), [props.navKey])
 
   // Dialogs
   const [newGroup, setNewGroup] = useState<{ suiteId: string; name: string } | null>(null)
@@ -123,16 +147,24 @@ export function TestsView(props: { suites: TestSuite[]; tests: TestCase[]; scope
 
   if (editing) {
     return (
-      <TestEditor
-        key={editing.id}
-        test={editing}
-        onClose={() => setEditing(null)}
-        onSaved={async (t) => {
-          setResults(({ [t.id]: _old, ...rest }) => rest) // the last result was for the old steps
-          setEditing(null)
-          await onChange()
-        }}
-      />
+      <>
+        <TestEditor
+          key={editing.id}
+          test={editing}
+          onDirty={(d) => void (editorDirty.current = d)}
+          onClose={() => {
+            editorDirty.current = false
+            setEditing(null)
+          }}
+          onSaved={async (t) => {
+            setResults(({ [t.id]: _old, ...rest }) => rest) // the last result was for the old steps
+            editorDirty.current = false
+            setEditing(null)
+            await onChange()
+          }}
+        />
+        {confirmDialog}
+      </>
     )
   }
 
@@ -189,7 +221,7 @@ export function TestsView(props: { suites: TestSuite[]; tests: TestCase[]; scope
           </Button>
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="icon-sm" aria-label={`More actions for ${t.name}`}>
+              <Button variant="outline" size="icon-sm" aria-label={`More actions for ${t.name}`} onClick={(e) => (menuTrigger.current = e.currentTarget)}>
                 <Ellipsis />
               </Button>
             </DropdownMenuTrigger>
@@ -218,7 +250,14 @@ export function TestsView(props: { suites: TestSuite[]; tests: TestCase[]; scope
                 variant="destructive"
                 disabled={busy}
                 onSelect={async () => {
-                  if (await confirm({ title: `Delete “${t.name}”?`, description: 'The test is removed. Its reports stay.', action: 'Delete test' }))
+                  if (
+                    await confirm({
+                      title: `Delete “${t.name}”?`,
+                      description: 'The test is removed. Its reports stay.',
+                      action: 'Delete test',
+                      returnFocus: menuTrigger.current
+                    })
+                  )
                     await act(() => api.invoke('tests:delete', t.id))
                 }}
               >
@@ -267,14 +306,8 @@ export function TestsView(props: { suites: TestSuite[]; tests: TestCase[]; scope
     </Button>
   )
 
-  // Fall back to all tests when the picked suite or group is gone.
-  const found = props.scope.kind === 'suite' || props.scope.kind === 'group' ? findPlace(suites, props.scope) : undefined
-  const scope: Scope =
-    (props.scope.kind === 'suite' || props.scope.kind === 'group') && !found
-      ? { kind: 'all' }
-      : props.scope.kind === 'group' && !found?.group
-        ? { kind: 'suite', suiteId: props.scope.suiteId }
-        : props.scope
+  const { scope } = props
+  const found = scope.kind === 'suite' || scope.kind === 'group' ? findPlace(suites, scope) : undefined
 
   let page: ReactNode
   if (found && (scope.kind === 'suite' || scope.kind === 'group')) {
@@ -322,8 +355,9 @@ export function TestsView(props: { suites: TestSuite[]; tests: TestCase[]; scope
           result={suiteResults[suite.id]}
           onRun={() => runSuite(suite)}
           onStop={() => (stopSuite.current = true)}
-          showEnvs={showEnvs}
-          onToggleEnvs={() => setShowEnvs(!showEnvs)}
+          showEnvs={!!showEnvs[suite.id]}
+          onToggleEnvs={() => setShowEnvs((prev) => ({ ...prev, [suite.id]: !prev[suite.id] }))}
+          runLabel={group ? `Run all ${all.length} in ${suite.name}` : 'Run suite'}
           onAddEnv={() => setEnvForm({ suiteId: suite.id, name: '', baseUrl: '' })}
           onEditEnv={(env) => setEnvForm({ suiteId: suite.id, env, name: env.name, baseUrl: env.baseUrl })}
           onDeleteEnv={async (env) => {
@@ -412,7 +446,7 @@ export function TestsView(props: { suites: TestSuite[]; tests: TestCase[]; scope
           else {
             const created = await api.invoke<TestEnvironment>('environments:create', { suiteId: f.suiteId, name: f.name, baseUrl: f.baseUrl })
             setEnvChoice((prev) => ({ ...prev, [f.suiteId]: created.id }))
-            setShowEnvs(true)
+            setShowEnvs((prev) => ({ ...prev, [f.suiteId]: true }))
           }
           setEnvForm(null)
           await onChange()
@@ -435,6 +469,7 @@ export function TestsView(props: { suites: TestSuite[]; tests: TestCase[]; scope
         open={renaming !== null}
         onOpenChange={(o) => !o && setRenaming(null)}
         title="Rename test"
+        returnFocus={menuTrigger.current}
         submit="Save"
         canSubmit={!!renaming?.name.trim()}
         onSubmit={async () => {
@@ -464,6 +499,7 @@ function SuiteRunBar(props: {
   onStop: () => void
   showEnvs: boolean
   onToggleEnvs: () => void
+  runLabel: string
   onAddEnv: () => void
   onEditEnv: (env: TestEnvironment) => void
   onDeleteEnv: (env: TestEnvironment) => void
@@ -486,8 +522,8 @@ function SuiteRunBar(props: {
               <SelectContent>
                 <SelectItem value={RECORDED}>Recorded site</SelectItem>
                 {envs.map((e) => (
-                  <SelectItem key={e.id} value={e.id}>
-                    {e.name} <span className="font-mono text-xs text-muted-foreground">{e.baseUrl}</span>
+                  <SelectItem key={e.id} value={e.id} title={e.baseUrl}>
+                    {e.name}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -518,7 +554,7 @@ function SuiteRunBar(props: {
               )}
               <Button size="sm" disabled={props.busy || props.testCount === 0} onClick={props.onRun}>
                 <Play />
-                Run suite
+                {props.runLabel}
               </Button>
             </>
           )}

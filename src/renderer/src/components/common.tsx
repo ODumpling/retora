@@ -23,7 +23,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
  * a control with text of its own, like a select, needs `htmlFor` so its text stays out of the label.
  */
 export function Field(props: { label: ReactNode; htmlFor?: string; hint?: ReactNode; className?: string; children: ReactNode }) {
-  const labelClass = 'flex flex-col items-stretch gap-1.5 text-[13px] font-semibold'
+  // Controls inside the label keep a normal weight.
+  const labelClass = 'flex flex-col items-stretch gap-1.5 text-[13px] font-semibold [&_input,&_textarea,&_button]:font-normal'
   return (
     <div className={cn('flex min-w-0 flex-col gap-1.5', props.className)}>
       {props.htmlFor ? (
@@ -111,34 +112,47 @@ interface ConfirmOptions {
   title: string
   description?: string
   action: string
+  /** Where focus goes when the dialog closes, for one opened from a menu that has since closed. */
+  returnFocus?: HTMLElement | null
+}
+
+/** Moves focus to `el` when a dialog closes, if it is still on the page; otherwise Radix's default applies. */
+const focusBack = (el: HTMLElement | null | undefined) => (e: Event) => {
+  if (!el?.isConnected) return
+  e.preventDefault()
+  el.focus()
 }
 
 /** Asks before something destructive. Render `dialog` once; `confirm` resolves true if the user goes ahead. */
 export function useConfirm(): [ReactNode, (o: ConfirmOptions) => Promise<boolean>] {
   const [open, setOpen] = useState<ConfirmOptions | null>(null)
+  const [returnFocus, setReturnFocus] = useState<HTMLElement | null>(null)
   const resolve = useRef<(ok: boolean) => void>(() => {})
   const confirm = useCallback(
     (o: ConfirmOptions) =>
       new Promise<boolean>((r) => {
+        resolve.current(false) // a question still open is answered no
         resolve.current = r
+        setReturnFocus(o.returnFocus ?? null)
         setOpen(o)
       }),
     []
   )
   const close = (ok: boolean): void => {
     resolve.current(ok)
+    resolve.current = () => {}
     setOpen(null)
   }
   const dialog = (
     <AlertDialog open={open !== null} onOpenChange={(o) => !o && close(false)}>
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={focusBack(returnFocus)}>
         <AlertDialogHeader>
           <AlertDialogTitle>{open?.title}</AlertDialogTitle>
           {open?.description && <AlertDialogDescription>{open.description}</AlertDialogDescription>}
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" onClick={() => close(true)}>
+          <AlertDialogAction variant="destructive" onClick={() => close(true)}>
             {open?.action}
           </AlertDialogAction>
         </AlertDialogFooter>
@@ -148,7 +162,10 @@ export function useConfirm(): [ReactNode, (o: ConfirmOptions) => Promise<boolean
   return [dialog, confirm]
 }
 
-/** A small form in a dialog. `onSubmit` throws to show an error and keep the dialog open. */
+/**
+ * A small form in a dialog. `onSubmit` throws to show an error and keep the dialog open.
+ * The dialog can't be dismissed while it's saving, so a late result never lands in a form opened after it.
+ */
 export function FormDialog(props: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -157,19 +174,20 @@ export function FormDialog(props: {
   submit: string
   canSubmit: boolean
   onSubmit: () => Promise<void>
+  /** Where focus goes when the dialog closes, for one opened from a menu that has since closed. */
+  returnFocus?: HTMLElement | null
   children: ReactNode
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const close = (): void => {
+    if (busy) return
+    setError('')
+    props.onOpenChange(false)
+  }
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={(o) => {
-        if (!o) setError('')
-        props.onOpenChange(o)
-      }}
-    >
-      <DialogContent className="sm:max-w-md">
+    <Dialog open={props.open} onOpenChange={(o) => !o && close()}>
+      <DialogContent className="bg-card sm:max-w-md" onCloseAutoFocus={focusBack(props.returnFocus)}>
         <form
           className="flex flex-col gap-4"
           onSubmit={async (e) => {
@@ -192,7 +210,7 @@ export function FormDialog(props: {
           {props.children}
           <ErrorText>{error}</ErrorText>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => props.onOpenChange(false)}>
+            <Button type="button" variant="outline" disabled={busy} onClick={close}>
               Cancel
             </Button>
             <Button type="submit" disabled={busy || !props.canSubmit}>

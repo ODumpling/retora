@@ -294,8 +294,8 @@ it('groups tests in suites and groups', async () => {
   await judge()
   await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
 
-  // saved under Farm House › Eggs; earlier tests are in no suite
-  await eggs.locator('.list li', { hasText: 'Add an egg to the basket' }).waitFor()
+  // saved under Farm House › Eggs, which is shown; earlier tests are in no suite
+  await ui.getByRole('region', { name: 'Eggs', exact: true }).locator('.list li', { hasText: 'Add an egg to the basket' }).waitFor()
   await tree('All tests').click()
   await ui.getByRole('region', { name: /^No suite/ }).locator('li', { hasText: 'Order as Grace' }).waitFor()
   if (shots) await ui.screenshot({ path: join(shots, '13-suites.png') })

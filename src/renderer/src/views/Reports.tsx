@@ -36,6 +36,8 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
       </PageHead>
       {reports.length === 0 ? (
         <p className="py-8 text-muted-foreground">No reports. Failed runs create one here.</p>
+      ) : shown.length === 0 ? (
+        <p className="py-8 text-muted-foreground">No {filter === 'replay' ? 'replay' : 'recording'} reports.</p>
       ) : (
         <ul className="list flex flex-col gap-2.5">
           {shown.map((r) => (

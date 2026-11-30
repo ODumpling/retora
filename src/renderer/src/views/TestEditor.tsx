@@ -1,6 +1,6 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp } from 'lucide-react'
-import { PAGE } from '../../../shared/checks'
+import { PAGE, referencedNames } from '../../../shared/checks'
 import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit } from '../../../shared/types'
 import { api, errorText } from '@/lib/app'
 import { ErrorText, Field, StepTag } from '@/components/common'
@@ -12,7 +12,8 @@ import { BrowserPicker } from './NewRecording'
 import { Panel } from './Recording'
 
 /** Edits a saved test: its name, start URL, browser and steps. */
-export function TestEditor({ test, onClose, onSaved }: { test: TestCase; onClose: () => void; onSaved: (t: TestCase) => Promise<void> }) {
+export function TestEditor(props: { test: TestCase; onClose: () => void; onSaved: (t: TestCase) => Promise<void>; onDirty: (dirty: boolean) => void }) {
+  const { test, onClose, onSaved, onDirty } = props
   const [name, setName] = useState(test.name)
   const [startUrl, setStartUrl] = useState(test.startUrl)
   const [browser, setBrowser] = useState<BrowserKind>(test.browser)
@@ -21,6 +22,18 @@ export function TestEditor({ test, onClose, onSaved }: { test: TestCase; onClose
   const steps = rows.map((r) => r.step)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const edit: TestEdit = { name, startUrl, browser, steps }
+  const dirty = JSON.stringify(edit) !== JSON.stringify({ name: test.name, startUrl: test.startUrl, browser: test.browser, steps: test.steps })
+  useEffect(() => {
+    onDirty(dirty)
+  }, [dirty, onDirty])
+
+  /** For each check, the names it uses that no earlier step captures. */
+  const captured = new Set<string>()
+  const uncaptured = steps.map((s) => {
+    if (s.type === 'capture') captured.add(s.name)
+    return s.type === 'check' ? referencedNames(s.expected).filter((n) => !captured.has(n)) : []
+  })
 
   const update = (i: number, patch: Partial<Step>): void =>
     setRows((prev) => prev.map((r, j) => (j === i ? { ...r, step: { ...r.step, ...patch } as Step } : r)))
@@ -35,7 +48,6 @@ export function TestEditor({ test, onClose, onSaved }: { test: TestCase; onClose
     setSaving(true)
     setError('')
     try {
-      const edit: TestEdit = { name, startUrl, browser, steps }
       await onSaved(await api.invoke<TestCase>('tests:update', test.id, edit))
     } catch (err) {
       setError(errorText(err))
@@ -97,6 +109,11 @@ export function TestEditor({ test, onClose, onSaved }: { test: TestCase; onClose
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
                   {i === 0 ? <span className="pt-1 text-muted-foreground">Opens the start URL.</span> : <StepFields step={s} onChange={(p) => update(i, p)} />}
+                  {uncaptured[i].length > 0 && (
+                    <p className="text-[12.5px] text-destructive" role="status">
+                      No earlier step captures {uncaptured[i].map((n) => `{{${n}}}`).join(', ')}. Move this check after the capture.
+                    </p>
+                  )}
                 </div>
                 {i > 0 && (
                   <div className="flex items-center gap-1 pt-5">

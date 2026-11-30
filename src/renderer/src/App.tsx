@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { CircleDot, FileText, Folder, List, Plus } from 'lucide-react'
 import icon from '../icon.svg'
 import type { RecordStartRequest, ReportSummary, Step, TestCase, TestSuite } from '../../shared/types'
-import { api, findPlace } from '@/lib/app'
+import { api, findPlace, type FoundPlace } from '@/lib/app'
 import { cn } from '@/lib/utils'
 import { FormDialog, Field } from '@/components/common'
 import { Button } from '@/components/ui/button'
@@ -16,7 +16,9 @@ type View = 'tests' | 'recording' | 'reports'
 
 export function App() {
   const [view, setView] = useState<View>('tests')
-  const [scope, setScope] = useState<Scope>({ kind: 'all' })
+  const [pickedScope, setScope] = useState<Scope>({ kind: 'all' })
+  /** Bumped when the user goes to the Tests tab or picks in the tree, which closes the test editor. */
+  const [navKey, setNavKey] = useState(0)
   const [tests, setTests] = useState<TestCase[]>([])
   const [reports, setReports] = useState<ReportSummary[]>([])
   const [suites, setSuites] = useState<TestSuite[]>([])
@@ -56,10 +58,12 @@ export function App() {
   const showTests = (s: Scope): void => {
     setScope(s)
     setView('tests')
+    setNavKey((k) => k + 1)
   }
   const inSuite = (suiteId: string): number => tests.filter((t) => findPlace(suites, t)?.suite.id === suiteId).length
-  const inGroup = (suiteId: string, groupId: string): number => tests.filter((t) => findPlace(suites, t)?.group?.id === groupId).length
+  const inGroup = (groupId: string): number => tests.filter((t) => findPlace(suites, t)?.group?.id === groupId).length
   const noSuite = tests.filter((t) => !findPlace(suites, t)).length
+  const scope = resolveScope(pickedScope, suites, noSuite)
   const isScope = (s: Scope): boolean => view === 'tests' && JSON.stringify(s) === JSON.stringify(scope)
 
   return (
@@ -71,10 +75,10 @@ export function App() {
         </div>
         <Button className="mb-3 w-full font-semibold" onClick={() => (session ? setView('recording') : setNewRecording(true))}>
           <span className="size-2 rounded-full bg-current" aria-hidden />
-          New recording
+          {session ? 'Back to recording' : 'New recording'}
         </Button>
         <nav aria-label="Sections" className="flex flex-col gap-0.5">
-          <NavItem icon={<List />} active={view === 'tests'} onClick={() => setView('tests')} aside={<Count n={tests.length} />}>
+          <NavItem icon={<List />} active={view === 'tests'} onClick={() => showTests(scope)} aside={<Count n={tests.length} />}>
             Tests
           </NavItem>
           {session && (
@@ -123,7 +127,7 @@ export function App() {
                   indent
                   active={isScope({ kind: 'group', suiteId: suite.id, groupId: group.id })}
                   onClick={() => showTests({ kind: 'group', suiteId: suite.id, groupId: group.id })}
-                  count={inGroup(suite.id, group.id)}
+                  count={inGroup(group.id)}
                 >
                   {group.name}
                 </TreeItem>
@@ -154,13 +158,15 @@ export function App() {
               onFinished={async (r) => {
                 setSession(null)
                 await refresh()
+                // Show where a saved test went, unless every test is in view anyway.
+                if (r.test && scope.kind !== 'all') setScope(scopeOf(findPlace(suites, r.test)))
                 setView(r.kind === 'test' ? 'tests' : 'reports')
               }}
             />
           )}
         </div>
         <div hidden={view !== 'tests'}>
-          <TestsView suites={suites} tests={tests} scope={scope} setScope={setScope} onChange={refresh} />
+          <TestsView suites={suites} tests={tests} scope={scope} setScope={setScope} navKey={navKey} onChange={refresh} />
         </div>
         <div hidden={view !== 'reports'}>
           <ReportsView reports={reports} onChange={refresh} />
@@ -188,6 +194,18 @@ export function App() {
     </div>
   )
 }
+
+/** The picked scope, or the nearest one that still exists: a deleted group's suite, or all tests. */
+function resolveScope(scope: Scope, suites: TestSuite[], noSuite: number): Scope {
+  if (scope.kind === 'none') return noSuite ? scope : { kind: 'all' }
+  if (scope.kind === 'all') return scope
+  const found = findPlace(suites, scope)
+  if (!found) return { kind: 'all' }
+  return scope.kind === 'group' && !found.group ? { kind: 'suite', suiteId: found.suite.id } : scope
+}
+
+const scopeOf = (found: FoundPlace | undefined): Scope =>
+  !found ? { kind: 'none' } : found.group ? { kind: 'group', suiteId: found.suite.id, groupId: found.group.id } : { kind: 'suite', suiteId: found.suite.id }
 
 function Count({ n }: { n: number }) {
   return <span className="ml-auto rounded-full bg-secondary px-1.5 text-[11px] font-semibold text-muted-foreground tabular-nums">{n}</span>

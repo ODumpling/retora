@@ -12,7 +12,8 @@
   --card-foreground: #0f172a;
   --popover: #ffffff;
   --popover-foreground: #0f172a;
-  --primary: #0891b2;
+  /* cyan-700, so white labels on primary buttons reach 4.5:1 */
+  --primary: #0e7490;
   --primary-foreground: #ffffff;
   --secondary: #f1f5f9;
   --secondary-foreground: #0f172a;
