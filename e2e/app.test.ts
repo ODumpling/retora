@@ -301,15 +301,14 @@ it('pauses recording while judging and resumes on going back', async () => {
   await browserWin.selectOption('select[name=size]', 'l')
   await browserWin.click('.ping')
   await browserWin.waitForSelector('#stock:has-text("In stock")')
-  await ui.waitForTimeout(500)
-  expect(await ui.locator('.steps .desc').allTextContents()).toEqual(recorded)
   if (shots) await ui.screenshot({ path: join(shots, '6-judge-paused.png') })
 
   await ui.getByRole('region', { name: 'Recording' }).getByRole('button', { name: 'Back to recording' }).click()
   await ui.getByRole('button', { name: 'Pause recording' }).waitFor() // recording again
-  expect(await ui.locator('.steps .desc').allTextContents()).toEqual(recorded) // same page, so no step added
   await browserWin.click('button[type=submit]')
   await ui.waitForSelector('.steps li:nth-child(4)')
+  // nothing from judging, and no step to the page since it didn't change
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual([...recorded, 'Click “Place order” (#order > div > button:nth-of-type(2))'])
   await ui.getByRole('button', { name: 'Discard' }).click()
   await ui.getByRole('button', { name: 'New recording', exact: true }).waitFor()
 })

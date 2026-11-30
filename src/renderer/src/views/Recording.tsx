@@ -105,9 +105,7 @@ export function RecordingView(props: {
             disabled={busy}
             onClick={() =>
               run(async () => {
-                // A pick still waiting in the page would outlive its Cancel button.
-                void api.invoke('record:pick-cancel')
-                // What the user does while judging, like opening a tab to look, isn't part of the test.
+                // What the user does while judging, like opening a tab to look, isn't part of the test. Pausing also ends a pick.
                 pausedForJudge.current = !browserClosed && !paused
                 if (pausedForJudge.current) {
                   await api.invoke('record:pause')
@@ -131,7 +129,7 @@ export function RecordingView(props: {
       {header}
       {browserClosed ? (
         <Banner tone="muted">The browser was closed. You can still mark the result.</Banner>
-      ) : paused && judging ? (
+      ) : judging && pausedForJudge.current ? (
         <Banner tone="warning">
           <span>
             Paused while you judge. What you do in the browser isn’t added to the test. If you go back to recording from another page, the test goes
