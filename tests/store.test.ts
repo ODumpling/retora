@@ -1,9 +1,9 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Store } from '../src/main/store'
-import type { TestCase } from '../src/shared/types'
+import type { LastReplay, Step, TestCase } from '../src/shared/types'
 
 let dir: string
 let store: Store
@@ -41,4 +41,34 @@ it('lists the environment a replay ran against, and none for older reports', asy
   const [newer, older] = await store.listReports()
   expect(newer).toEqual({ id: 'new', testName: 'Checkout', source: 'replay', qaNote: '', environment: 'Staging', createdAt: 2 })
   expect(older).not.toHaveProperty('environment')
+})
+
+describe('last replay', () => {
+  const last: LastReplay = { ok: false, error: 'No element', failedStepIndex: 0, checks: { passed: 0, total: 1 }, env: 'Staging', reportId: 'r1', at: 5 }
+
+  it('keeps the last replay with the test, through renames', async () => {
+    await store.saveLastReplay(test.id, test, last)
+    expect((await store.listTests())[0].lastReplay).toEqual(last)
+    expect((await store.renameTest(test.id, 'Checkout 2')).lastReplay).toEqual(last)
+    expect((await new Store(dir).getTest(test.id)).lastReplay).toEqual(last)
+  })
+
+  it('drops it when the test is edited', async () => {
+    await store.saveLastReplay(test.id, test, last)
+    const steps: Step[] = [...test.steps, { type: 'click', selector: '#buy', at: 1 }]
+    expect((await store.editTest(test.id, { name: 'Renamed', startUrl: test.startUrl, browser: test.browser, steps })).lastReplay).toBeUndefined()
+    expect((await store.getTest(test.id)).lastReplay).toBeUndefined()
+  })
+
+  it('skips a result for steps or a browser the test no longer has, or a deleted test', async () => {
+    const steps: Step[] = [...test.steps, { type: 'click', selector: '#buy', at: 1 }]
+    await store.editTest(test.id, { name: test.name, startUrl: test.startUrl, browser: test.browser, steps })
+    await store.saveLastReplay(test.id, test, last)
+    expect((await store.getTest(test.id)).lastReplay).toBeUndefined()
+    await store.saveLastReplay(test.id, { steps, browser: 'msedge' }, last)
+    expect((await store.getTest(test.id)).lastReplay).toBeUndefined()
+    await store.deleteTest(test.id)
+    await store.saveLastReplay(test.id, { steps, browser: test.browser }, last)
+    expect(await store.listTests()).toEqual([])
+  })
 })

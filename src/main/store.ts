@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { Report, ReportSummary, TestCase, TestEnvironment, TestGroup, TestPlace, TestSuite } from '../shared/types'
+import type { LastReplay, Report, ReportSummary, TestCase, TestEnvironment, TestGroup, TestPlace, TestSuite } from '../shared/types'
 import { renderReportHtml } from './report'
 import { normalizeBaseUrl } from './urls'
 
@@ -52,6 +52,29 @@ export class Store {
       const test = { ...(await this.getTest(id)), name: trimmed }
       await this.saveTest(test)
       return test
+    })
+  }
+
+  /** Saves changes from the editor. The last replay was of the old steps, so it goes. */
+  editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps'>): Promise<TestCase> {
+    // Queued, so a replay finishing as the edit is saved can't write the old steps back.
+    return this.serial(async () => {
+      const { lastReplay: _last, ...test } = await this.getTest(id)
+      const edited: TestCase = { ...test, ...fields, id: test.id }
+      await this.saveTest(edited)
+      return edited
+    })
+  }
+
+  /**
+   * Keeps how a replay of `ran` went with the test. Skipped if the test was deleted or
+   * its steps or browser changed while it ran, as the result would describe a test it no longer is.
+   */
+  saveLastReplay(id: string, ran: Pick<TestCase, 'steps' | 'browser'>, lastReplay: LastReplay): Promise<void> {
+    return this.serial(async () => {
+      const test = await this.getTest(id).catch(() => undefined)
+      if (!test || test.browser !== ran.browser || JSON.stringify(test.steps) !== JSON.stringify(ran.steps)) return
+      await this.saveTest({ ...test, lastReplay })
     })
   }
 
