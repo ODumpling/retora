@@ -287,6 +287,33 @@ it('pauses recording, edits the test, and replays it headless or watched', async
   if (shots) await ui.screenshot({ path: join(shots, '12-tests.png') })
 })
 
+it('pauses recording while judging and resumes on going back', async () => {
+  await newRecording('Judge pauses', site.url)
+  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  await browserWin.waitForSelector('#order')
+  await browserWin.click('input[name=customer]')
+  await browserWin.keyboard.type('Ada')
+  const recorded = [`Go to ${site.url}`, 'Click (input[name="customer"])', 'Type “Ada” into input[name="customer"]']
+  await judge()
+  await ui.waitForSelector('text=Paused while you judge. What you do in the browser isn’t added to the test.')
+  // the typing shows up on the Judge screen; what's done while judging doesn't
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual(recorded)
+  await browserWin.selectOption('select[name=size]', 'l')
+  await browserWin.click('.ping')
+  await browserWin.waitForSelector('#stock:has-text("In stock")')
+  await ui.waitForTimeout(500)
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual(recorded)
+  if (shots) await ui.screenshot({ path: join(shots, '6-judge-paused.png') })
+
+  await ui.getByRole('region', { name: 'Recording' }).getByRole('button', { name: 'Back to recording' }).click()
+  await ui.getByRole('button', { name: 'Pause recording' }).waitFor() // recording again
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual(recorded) // same page, so no step added
+  await browserWin.click('button[type=submit]')
+  await ui.waitForSelector('.steps li:nth-child(4)')
+  await ui.getByRole('button', { name: 'Discard' }).click()
+  await ui.getByRole('button', { name: 'New recording', exact: true }).waitFor()
+})
+
 it('groups tests in suites and groups', async () => {
   await ui.getByRole('button', { name: 'New suite' }).click()
   await ui.getByLabel('Suite name').fill('Farm House')
