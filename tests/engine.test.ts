@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle } from '../src/main/browsers'
 import { Controller, maskSecrets, normalizeUrl } from '../src/main/controller'
+import { requestsByStep, videoTimeline } from '../src/main/report'
+import { Screencast } from '../src/main/screencast'
 import { Store } from '../src/main/store'
 import type { Step } from '../src/shared/types'
 import { startFixture } from './fixture'
@@ -98,6 +100,30 @@ describe('record → judge → replay in Chrome', () => {
     expect(html).toContain('/api/stock')
     expect(html).toContain('<th>Authorization</th><td>[redacted]</td>')
     expect(html).not.toContain('Bearer secret-token</td>')
+
+    // Step-by-step guide: a frame per step, with the clicked element outlined
+    const guide = html.slice(html.indexOf('<section id="guide"'), html.indexOf('<section id="video"'))
+    expect(guide.match(/<li class="g/g)).toHaveLength(report.steps.length)
+    expect(guide.match(/<img loading="lazy"/g)).toHaveLength(report.steps.length)
+    expect(guide).toContain('class="hl" style="left:')
+    // Video: frames and steps on one timeline, in step order
+    const video = JSON.parse(html.match(/<script type="application\/json" id="vdata">(.*?)<\/script>/s)![1])
+    expect(video.frames.length).toBeGreaterThan(1)
+    expect(video.steps.map((s: { n: number }) => s.n)).toEqual(report.steps.map((_: unknown, i: number) => i + 1))
+    const ts = video.steps.map((s: { t: number }) => s.t)
+    expect(ts).toEqual([...ts].sort((a, b) => a - b))
+    expect(video.total).toBeGreaterThan(ts.at(-1))
+    expect(report.frames).toBeUndefined() // frames stay out of report.json
+    // Requests appear under the action that sent them
+    const reqs = html.slice(html.indexOf('<h2>Requests by step'))
+    const row = (path: string) => reqs.indexOf(`class="u">${site.url}${path}<`)
+    const heading = (text: string) => reqs.indexOf(`</span> ${text}`)
+    expect(heading('Go to')).toBeLessThan(row(''))
+    expect(row('')).toBeLessThan(heading('Click “Check stock”'))
+    expect(heading('Click “Check stock”')).toBeLessThan(row('api/stock'))
+    expect(row('api/stock')).toBeLessThan(heading('Click “Place order”'))
+    expect(heading('Click “Place order”')).toBeLessThan(row('submit'))
+    expect(heading('Click (input')).toBe(-1) // actions that sent nothing get no group
   })
 
   it('records Enter as one submit and replays it', async () => {
@@ -128,6 +154,9 @@ describe('record → judge → replay in Chrome', () => {
     if (result.kind !== 'report') throw new Error('expected a report')
     const report = JSON.parse(await readFile(join(dir, 'reports', result.report.id, 'report.json'), 'utf8'))
     expect(report.steps.at(-1)).toMatchObject({ type: 'fill', selector: 'input[name="pin"]', secret: true, value: '••••••' })
+    const { span, at } = report.steps.at(-1)
+    expect(span.from).toBeLessThanOrEqual(span.to) // typing time, for grouping requests
+    expect(span.to).toBeLessThanOrEqual(at + 50)
     const html = await readFile(join(dir, 'reports', result.report.id, 'report.html'), 'utf8')
     expect(html).not.toContain('4321')
   })
@@ -170,6 +199,71 @@ describe('record → judge → replay in Chrome', () => {
     expect(maskSecrets('password=abcd&x=1', partial)).toBe('••••••&x=1')
     const lone: Step[] = [{ type: 'fill', selector: '#c', value: 'x\ud800y', secret: true, at: 0 }]
     expect(() => maskSecrets('c=x', lone)).not.toThrow()
+  })
+
+  it('thins frames over budget but keeps the ones the guide uses', async () => {
+    const listeners: Record<string, (p: any) => void> = {}
+    const session = { send: async <T,>() => ({}) as T, on: (e: string, l: (p: any) => void) => void (listeners[e] = l) }
+    const cast = new Screencast(session, 100)
+    await cast.start()
+    for (let i = 0; i < 12; i++) {
+      listeners['Page.screencastFrame']({ sessionId: i, data: String(i % 10).repeat(10) })
+      if (i === 3) cast.pin()
+    }
+    const kept = cast.snapshot().map((f) => f.data[0])
+    expect(kept.length).toBeLessThan(12)
+    expect(kept).toContain('3') // pinned
+    expect(kept.at(-1)).toBe('1') // latest (frame 11)
+  })
+
+  it('groups requests under the action that caused them', () => {
+    const steps: Step[] = [
+      { type: 'navigate', url: 'http://x/', at: 1000, span: { from: 700, to: 1000 } }, // load began before commit
+      { type: 'click', selector: '#save', at: 10_000 },
+      { type: 'click', selector: '#q', at: 30_000 },
+      { type: 'fill', selector: '#q', value: 'ret', at: 40_000, span: { from: 33_000, to: 36_000 } }, // flushed later
+      { type: 'click', selector: '#never', at: 0 } // unreached replay step
+    ]
+    const req = (url: string, startedAt: number, durationMs = 100) =>
+      ({ requestId: url, method: 'GET', url, resourceType: 'Fetch', requestHeaders: {}, startedAt, durationMs })
+    const network = [
+      req('/page', 750),
+      req('/save', 10_100, 3000),
+      req('/after-save', 13_500), // starts after /save finished, outside the window
+      req('/poll', 6_000), // between actions, caused by neither
+      req('/poll', 12_500), // past the window, while /save is still running
+      req('/poll', 20_000),
+      req('/suggest?q=r', 33_100),
+      req('/suggest?q=ret', 36_050),
+      req('/poll', 39_000), // after typing stopped
+      req('/before', 500) // before any action
+    ]
+    const { groups, unrelated } = requestsByStep({ steps, network } as never)
+    expect(groups.map((g) => [g.index, g.requests.map((e) => e.url)])).toEqual([
+      [0, ['/page']],
+      [1, ['/save', '/after-save']],
+      [3, ['/suggest?q=r', '/suggest?q=ret']]
+    ])
+    expect(unrelated).toBe(5)
+  })
+
+  it('shortens idle gaps in the video and skips unreached steps', () => {
+    const steps: Step[] = [
+      { type: 'navigate', url: 'http://x/', at: 1000 },
+      { type: 'click', selector: '#a', at: 30_000 },
+      { type: 'click', selector: '#b', at: 0 }
+    ]
+    const frames = [
+      { at: 1000, data: 'a' },
+      { at: 1500, data: 'b' },
+      { at: 29_000, data: 'c' }
+    ]
+    const v = videoTimeline({ steps, frames, failedStepIndex: 1 } as never)
+    expect(v.frames.map((f) => f.t)).toEqual([0, 500, 2500])
+    expect(v.steps.map((s) => [s.n, s.t, s.failed])).toEqual([
+      [1, 0, false],
+      [2, 3500, true]
+    ])
   })
 
   it('normalizes start URLs', () => {

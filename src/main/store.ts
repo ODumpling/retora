@@ -44,7 +44,9 @@ export class Store {
   async saveReport(report: Report): Promise<string> {
     const dir = join(this.reportsDir, safeId(report.id))
     await mkdir(dir, { recursive: true })
-    await writeFile(join(dir, 'report.json'), JSON.stringify(report, null, 2))
+    // Frames live only in the HTML; listing reports parses every report.json.
+    const { frames: _frames, ...meta } = report
+    await writeFile(join(dir, 'report.json'), JSON.stringify(meta, null, 2))
     const html = join(dir, 'report.html')
     await writeFile(html, renderReportHtml(report))
     return html

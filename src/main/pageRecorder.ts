@@ -53,6 +53,13 @@ export function pageRecorder(): void {
     return parts.join(' > ')
   }
 
+  const rectOf = (el: Element): Record<string, number> | undefined => {
+    const r = el.getBoundingClientRect()
+    if (!r.width || !r.height) return undefined
+    const round = Math.round
+    return { x: round(r.left), y: round(r.top), width: round(r.width), height: round(r.height), vw: innerWidth, vh: innerHeight }
+  }
+
   const isTextField = (el: Element): el is HTMLInputElement | HTMLTextAreaElement => {
     if (el instanceof HTMLTextAreaElement) return true
     if (!(el instanceof HTMLInputElement)) return false
@@ -61,12 +68,15 @@ export function pageRecorder(): void {
 
   // Typing is recorded as one fill per field, flushed before any other step.
   const pending = new Map<Element, string>()
+  const typing = new Map<Element, { from: number; to: number }>()
+  const now = (): number => Math.round(performance.timeOrigin + performance.now())
   const flush = (): void => {
     pending.forEach((value, el) => {
       const secret = el instanceof HTMLInputElement && el.type === 'password'
-      send({ type: 'fill', selector: selectorFor(el), value, ...(secret ? { secret: true } : {}) })
+      send({ type: 'fill', selector: selectorFor(el), value, ...(secret ? { secret: true } : {}), rect: rectOf(el), span: typing.get(el) })
     })
     pending.clear()
+    typing.clear()
   }
   w.__retoraFlush = flush // called by Retora before it reads the steps
 
@@ -74,7 +84,9 @@ export function pageRecorder(): void {
     'input',
     (e) => {
       const el = e.target as Element
-      if (el && isTextField(el)) pending.set(el, el.value)
+      if (!el || !isTextField(el)) return
+      pending.set(el, el.value)
+      typing.set(el, { from: typing.get(el)?.from ?? now(), to: now() })
     },
     true
   )
@@ -84,7 +96,7 @@ export function pageRecorder(): void {
       const el = e.target as Element
       if (el instanceof HTMLSelectElement) {
         flush()
-        send({ type: 'select', selector: selectorFor(el), value: el.value })
+        send({ type: 'select', selector: selectorFor(el), value: el.value, rect: rectOf(el) })
       } else if (el && isTextField(el)) {
         flush()
       }
@@ -100,7 +112,7 @@ export function pageRecorder(): void {
         enterForm = el.form
         setTimeout(() => (enterForm = null), 0)
         flush()
-        send({ type: 'press', selector: selectorFor(el), key: 'Enter' })
+        send({ type: 'press', selector: selectorFor(el), key: 'Enter', rect: rectOf(el) })
       }
     },
     true
@@ -126,7 +138,7 @@ export function pageRecorder(): void {
       }
       flush()
       const text = (el.textContent ?? '').trim().slice(0, 60)
-      send({ type: 'click', selector: selectorFor(el), text: text || undefined })
+      send({ type: 'click', selector: selectorFor(el), text: text || undefined, rect: rectOf(el) })
     },
     true
   )

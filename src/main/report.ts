@@ -1,4 +1,4 @@
-import type { NetworkEntry, Report } from '../shared/types'
+import type { Frame, NetworkEntry, Report, Step, StepRect } from '../shared/types'
 import { describeStep } from '../shared/steps'
 
 /** Header values hidden in reports, since reports are meant to be shared. */
@@ -41,50 +41,288 @@ function rowsTable(rows: Record<string, unknown>[]): string {
   <tbody>${rows.map((r) => `<tr>${cols.map((c) => `<td>${cell(r[c])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
 }
 
-/** Renders a self-contained HTML failure report. */
+/** A request starting this long after an action is still caused by it. */
+const ACTION_WINDOW_MS = 2000
+/** A request starting this soon after another one from the same action finished is part of it (e.g. a fetch after a redirect). */
+const CHAIN_GAP_MS = 1000
+
+/** Groups requests under the step that caused them. Requests no action explains (polling, analytics) are counted, not kept. */
+export function requestsByStep(r: Report): { groups: { index: number; requests: NetworkEntry[] }[]; unrelated: number } {
+  const groups = new Map<number, { ends: number[]; requests: NetworkEntry[] }>()
+  // Steps that ran, by when their action began (typing starts before its fill step is recorded).
+  const steps = r.steps
+    .map((s, index) => ({ index, from: s.span?.from ?? s.at, to: s.span?.to ?? s.at }))
+    .filter((s) => r.steps[s.index].at)
+    .sort((a, b) => a.from - b.from || a.index - b.index)
+  let unrelated = 0
+  for (const e of [...(r.network ?? [])].sort((a, b) => a.startedAt - b.startedAt)) {
+    const step = steps.findLast((s) => s.from <= e.startedAt)
+    const g = step && groups.get(step.index)
+    const chained = !!g?.ends.some((end) => end <= e.startedAt && e.startedAt - end <= CHAIN_GAP_MS)
+    if (!step || (e.startedAt > step.to + ACTION_WINDOW_MS && !chained)) {
+      unrelated++
+      continue
+    }
+    const group = g ?? { ends: [], requests: [] }
+    group.requests.push(e)
+    if (e.durationMs !== undefined) group.ends.push(e.startedAt + e.durationMs)
+    groups.set(step.index, group)
+  }
+  return {
+    groups: [...groups].sort(([a], [b]) => a - b).map(([index, g]) => ({ index, requests: g.requests })),
+    unrelated
+  }
+}
+
+function requestsHtml(r: Report): string {
+  const { groups, unrelated } = requestsByStep(r)
+  const shown = groups.reduce((n, g) => n + g.requests.length, 0)
+  const body = groups
+    .map((g) => `<h3 class="rq"><span class="n">${g.index + 1}</span> ${esc(describeStep(r.steps[g.index]))}</h3>${g.requests.map(networkRow).join('')}`)
+    .join('')
+  const left = unrelated ? `<p class="muted">${unrelated} request${unrelated === 1 ? '' : 's'} not caused by an action ${unrelated === 1 ? 'is' : 'are'} not shown.</p>` : ''
+  return `<h2>Requests by step (${shown})</h2>${body || '<p class="muted">No requests caused by an action.</p>'}${left}`
+}
+
+/** Idle stretches longer than this are shortened in the video. */
+const MAX_GAP_MS = 2000
+
+/** Index of the last frame received at or before `t`, or -1. */
+function frameBefore(frames: Frame[], t: number): number {
+  let k = -1
+  for (let lo = 0, hi = frames.length - 1; lo <= hi; ) {
+    const m = (lo + hi) >> 1
+    if (frames[m].at <= t) (k = m), (lo = m + 1)
+    else hi = m - 1
+  }
+  return k
+}
+
+/**
+ * The frame the guide shows for a step: the page just before the action, or for a
+ * navigation, the loaded page just before the next step. Unreached steps have none.
+ */
+function guideFrame(frames: Frame[], steps: Step[], i: number): Frame | undefined {
+  const s = steps[i]
+  if (!s.at) return undefined
+  const next = steps[i + 1]?.at
+  const until = s.type === 'navigate' ? (next && next > s.at ? next : Infinity) : s.at
+  // Before the first frame arrived, the first frame is the closest view of the page.
+  return frames[Math.max(frameBefore(frames, until), 0)]
+}
+
+/** The step's target as percentages of the frame, or undefined if the rect is unusable. */
+function rectPercent(rect: StepRect | undefined): { l: number; t: number; w: number; h: number } | undefined {
+  if (!rect) return undefined
+  const [x, y, w, h, vw, vh] = [rect.x, rect.y, rect.width, rect.height, rect.vw, rect.vh].map(Number)
+  if (![x, y, w, h, vw, vh].every(Number.isFinite) || vw <= 0 || vh <= 0) return undefined
+  const pct = (v: number, of: number): number => Math.round((v / of) * 10000) / 100
+  return { l: pct(x, vw), t: pct(y, vh), w: pct(w, vw), h: pct(h, vh) }
+}
+
+function guideHtml(r: Report): string {
+  const frames = r.frames ?? []
+  const items = r.steps.map((s, i) => {
+    const failed = i === r.failedStepIndex
+    const unreached = r.failedStepIndex !== undefined && i > r.failedStepIndex
+    const frame = unreached ? undefined : guideFrame(frames, r.steps, i)
+    const box = rectPercent(s.rect)
+    const hl = box ? `<span class="hl" style="left:${box.l}%;top:${box.t}%;width:${box.w}%;height:${box.h}%"></span>` : ''
+    return `<li class="g${failed ? ' failed' : ''}${unreached ? ' skipped' : ''}">
+  <div class="gh"><span class="n">${i + 1}</span><span class="gt">${esc(describeStep(s))}</span></div>
+  ${failed && r.error ? `<div class="err">${esc(r.error)}</div>` : ''}
+  ${unreached ? '<p class="muted">Not reached.</p>' : ''}
+  ${frame ? `<figure class="shot"><img loading="lazy" alt="Page at step ${i + 1}" src="data:image/jpeg;base64,${esc(frame.data)}">${hl}</figure>` : ''}
+</li>`
+  })
+  return `${r.steps.length ? `<ol class="guide">${items.join('')}</ol>` : '<p class="muted">No steps recorded.</p>'}
+${r.screenshot ? `<h3>Screenshot at failure</h3><img class="end" alt="Page at the time of failure" src="data:image/png;base64,${esc(r.screenshot)}">` : ''}`
+}
+
+/** Frames and steps on one timeline (ms from the first frame), with idle gaps shortened. */
+export function videoTimeline(r: Report): {
+  frames: { t: number; d: string }[]
+  steps: { t: number; n: number; label: string; failed: boolean; r?: ReturnType<typeof rectPercent> }[]
+  total: number
+} {
+  const frames = r.frames ?? []
+  // One clock for frames and steps, so steps before the first frame keep their spacing.
+  const clock = new Map<number, number>()
+  const reached = r.steps.map((s, i) => ({ s, i })).filter(({ s }) => s.at)
+  let t = 0
+  let prev: number | undefined
+  for (const at of [...frames.map((f) => f.at), ...reached.map(({ s }) => s.at)].sort((a, b) => a - b)) {
+    if (prev !== undefined) t += Math.min(at - prev, MAX_GAP_MS)
+    clock.set(at, t)
+    prev = at
+  }
+  const times = frames.map((f) => clock.get(f.at)!)
+  const steps = reached.map(({ s, i }) => ({
+    t: clock.get(s.at)!,
+    n: i + 1,
+    label: describeStep(s),
+    failed: i === r.failedStepIndex,
+    r: rectPercent(s.rect)
+  }))
+  const end = Math.max(times.at(-1) ?? 0, ...steps.map((s) => s.t))
+  return { frames: frames.map((f, i) => ({ t: times[i], d: f.data })), steps, total: end + 1000 }
+}
+
+/** Plays the frames in the page. Reads the timeline from #vdata. */
+const PLAYER_JS = `(() => {
+  const $ = (id) => document.getElementById(id);
+  const data = JSON.parse($('vdata').textContent);
+  const img = $('vframe'), seek = $('vseek'), play = $('vplay'), time = $('vtime'), speed = $('vspeed'), cap = $('vcap'), hl = $('vhl');
+  const chapters = [...document.querySelectorAll('.chapters button')];
+  let t = 0, playing = false, last = 0, shown = -1;
+  const fmt = (ms) => { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+  const before = (list, t) => { let k = -1; for (let lo = 0, hi = list.length - 1; lo <= hi; ) { const m = (lo + hi) >> 1; if (list[m].t <= t) { k = m; lo = m + 1; } else hi = m - 1; } return k; };
+  seek.max = data.total;
+  function draw() {
+    const k = Math.max(before(data.frames, t), 0);
+    if (k !== shown) { shown = k; img.src = 'data:image/jpeg;base64,' + data.frames[k].d; }
+    const si = before(data.steps, t), s = data.steps[si];
+    cap.textContent = s ? s.n + '. ' + s.label : '';
+    cap.classList.toggle('bad', !!(s && s.failed));
+    const flash = !!(s && s.r && t - s.t < 900);
+    hl.hidden = !flash;
+    if (flash) Object.assign(hl.style, { left: s.r.l + '%', top: s.r.t + '%', width: s.r.w + '%', height: s.r.h + '%' });
+    chapters.forEach((c, i) => c.classList.toggle('on', i === si));
+    seek.value = t;
+    time.textContent = fmt(t) + ' / ' + fmt(data.total);
+  }
+  function tick(now) {
+    if (!playing) return;
+    t = Math.min(t + (now - last) * Number(speed.value), data.total);
+    last = now;
+    if (t >= data.total) setPlaying(false);
+    draw();
+    if (playing) requestAnimationFrame(tick);
+  }
+  function setPlaying(on) {
+    if (on && t >= data.total) t = 0;
+    playing = on;
+    play.textContent = on ? 'Pause' : 'Play';
+    if (on) { last = performance.now(); requestAnimationFrame(tick); }
+  }
+  play.addEventListener('click', () => setPlaying(!playing));
+  seek.addEventListener('input', () => { t = Number(seek.value); draw(); });
+  chapters.forEach((c, i) => c.addEventListener('click', () => { t = data.steps[i].t; draw(); }));
+  window.__retoraPause = () => setPlaying(false);
+  draw();
+})();`
+
+/** Switches between the guide and the video. */
+const TABS_JS = `(() => {
+  const tabs = [...document.querySelectorAll('[role=tab]')];
+  function select(tab) {
+    tabs.forEach((t) => {
+      const on = t === tab;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+    });
+    if (tab.id !== 'tab-video' && window.__retoraPause) window.__retoraPause();
+  }
+  tabs.forEach((t, i) => {
+    t.addEventListener('click', () => select(t));
+    t.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      select(next);
+      next.focus();
+    });
+  });
+  if (location.hash === '#video') select(document.getElementById('tab-video'));
+})();`
+
+function videoHtml(r: Report): string {
+  const v = videoTimeline(r)
+  if (v.frames.length === 0) return '<p class="muted">No video was captured.</p>'
+  // Escape "<" so page text in labels cannot close the script element.
+  const json = JSON.stringify(v).replace(/</g, '\\u003c')
+  return `<div class="screen"><img id="vframe" alt="Recording of the run"><span id="vhl" class="hl" hidden></span><div id="vcap" class="cap" aria-live="polite"></div></div>
+<div class="controls">
+  <button id="vplay" type="button">Play</button>
+  <input id="vseek" type="range" min="0" step="1" value="0" aria-label="Position">
+  <span id="vtime" class="time"></span>
+  <label class="muted">Speed <select id="vspeed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+</div>
+${v.steps.length ? `<ol class="chapters">${v.steps.map((s) => `<li><button type="button"${s.failed ? ' class="bad"' : ''}><span class="n">${s.n}</span>${esc(s.label)}</button></li>`).join('')}</ol>` : ''}
+<script type="application/json" id="vdata">${json}</script>
+<script>${PLAYER_JS}</script>`
+}
+
+/** Renders a self-contained HTML failure report with a step-by-step guide and a video of the run. */
 export function renderReportHtml(r: Report): string {
   const when = new Date(r.createdAt).toLocaleString()
   const browser = { chrome: 'Google Chrome', msedge: 'Microsoft Edge', inapp: 'In-app browser' }[r.browser]
-  const steps = r.steps
-    .map(
-      (s, i) =>
-        `<li class="${i === r.failedStepIndex ? 'failed' : ''}">${esc(describeStep(s))}${
-          i === r.failedStepIndex && r.error ? `<div class="err">${esc(r.error)}</div>` : ''
-        }</li>`
-    )
-    .join('')
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Retora report – ${esc(r.testName)}</title>
 <style>
-:root{--bg:#fff;--fg:#111827;--muted:#6b7280;--line:#e5e7eb;--bad:#b91c1c;--bad-bg:#fef2f2;--code:#f3f4f6}
-@media (prefers-color-scheme:dark){:root{--bg:#0b0f14;--fg:#e5e7eb;--muted:#9ca3af;--line:#1f2937;--bad:#f87171;--bad-bg:#2a1215;--code:#111827}}
+:root{--bg:#fff;--fg:#111827;--muted:#6b7280;--line:#e5e7eb;--bad:#b91c1c;--bad-bg:#fef2f2;--code:#f3f4f6;--accent:#0891b2}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0f14;--fg:#e5e7eb;--muted:#9ca3af;--line:#1f2937;--bad:#f87171;--bad-bg:#2a1215;--code:#111827;--accent:#22b8cf}}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:980px;margin:0 auto;padding:32px 16px}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:6px}
+h3{font-size:14px;margin:24px 0 8px}
+h3.rq{display:flex;gap:8px;align-items:baseline;font:600 13px/1.4 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
 h4{margin:12px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .badge{display:inline-block;background:var(--bad-bg);color:var(--bad);border-radius:999px;padding:2px 10px;font-weight:600;font-size:12px}
 .meta{color:var(--muted)}.muted{color:var(--muted)}
 .note{white-space:pre-wrap;background:var(--bad-bg);border-left:3px solid var(--bad);padding:12px 16px;border-radius:6px}
-ol li{margin:4px 0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;overflow-wrap:anywhere}
-ol li.failed{color:var(--bad);font-weight:600}.err{color:var(--bad);font-weight:400}
+.err{color:var(--bad);font-weight:400;margin-top:4px;overflow-wrap:anywhere}
 img{max-width:100%;border:1px solid var(--line);border-radius:6px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tabs{display:flex;gap:4px;margin-top:32px;border-bottom:1px solid var(--line)}
+.tabs button{appearance:none;background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:8px 12px;color:var(--muted);font:inherit;font-weight:600;cursor:pointer}
+.tabs button[aria-selected=true]{color:var(--fg);border-bottom-color:var(--accent)}
+.n{flex:none;display:inline-grid;place-items:center;min-width:22px;height:22px;border-radius:999px;background:var(--code);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+.guide{list-style:none;padding:0;margin:16px 0 0}
+.g{border:1px solid var(--line);border-radius:8px;padding:12px;margin:0 0 12px}
+.g.failed{border-color:var(--bad)}.g.failed .n{background:var(--bad);color:#fff}.g.skipped{opacity:.6}
+.gh{display:flex;gap:10px;align-items:baseline}
+.gt{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;overflow-wrap:anywhere}
+.g.failed .gt{color:var(--bad);font-weight:600}
+.shot{position:relative;margin:10px 0 0;overflow:hidden;border:1px solid var(--line);border-radius:6px;line-height:0}
+.shot img,.screen img{display:block;width:100%;border:0;border-radius:0}
+.hl{position:absolute;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 30%,transparent);pointer-events:none}
+.g.failed .hl{border-color:var(--bad)}
+.screen{position:relative;margin-top:16px;background:#000;border-radius:8px;overflow:hidden;line-height:0;min-height:120px}
+.cap{position:absolute;left:12px;bottom:12px;max-width:calc(100% - 24px);width:fit-content;line-height:1.4;background:rgba(0,0,0,.75);color:#fff;padding:6px 10px;border-radius:6px;font:12px/1.4 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.cap:empty{display:none}.cap.bad{background:rgba(185,28,28,.92)}
+.controls{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:8px}
+.controls input[type=range]{flex:1;min-width:160px;accent-color:var(--accent)}
+.controls button{min-width:72px;padding:6px 12px;border-radius:6px;border:0;background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+.time{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px}
+.chapters{list-style:none;padding:0;margin:12px 0 0;display:grid;gap:2px}
+.chapters button{display:flex;gap:10px;align-items:baseline;width:100%;text-align:left;background:none;border:0;border-radius:6px;padding:6px 8px;color:inherit;font:13px/1.4 ui-monospace,Menlo,monospace;cursor:pointer;overflow-wrap:anywhere}
+.chapters button:hover{background:var(--code)}.chapters button.on{background:var(--code);font-weight:600}.chapters button.bad{color:var(--bad)}
 details.req{border:1px solid var(--line);border-radius:6px;margin:4px 0}details.req.bad{border-color:var(--bad)}
 summary{cursor:pointer;padding:6px 10px;display:flex;gap:8px;font-family:ui-monospace,Menlo,monospace;font-size:12px}
 summary .u{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.req.bad .s{color:var(--bad)}
 .body{padding:0 12px 12px}pre{background:var(--code);padding:8px;border-radius:6px;overflow:auto;max-height:320px;font-size:12px}
 table{border-collapse:collapse;font-size:12px}.kv th{text-align:left;padding:2px 12px 2px 0;color:var(--muted);vertical-align:top;white-space:nowrap}
 .kv td{overflow-wrap:anywhere}.scroll{overflow:auto}.grid th,.grid td{border:1px solid var(--line);padding:4px 8px;text-align:left;vertical-align:top}
+@media print{.tabs,#video{display:none}#guide{display:block!important}}
 </style></head><body><main>
 <span class="badge">FAILED</span>
 <h1>${esc(r.testName)}</h1>
 <div class="meta">${esc(when)} · ${esc(browser)} · ${r.source === 'replay' ? 'Automated replay' : 'Manual recording'} · ${esc(r.startUrl)}</div>
 <h2>QA note</h2><div class="note">${esc(r.qaNote) || '<span class="muted">No note.</span>'}</div>
-<h2>Steps</h2>${r.steps.length ? `<ol>${steps}</ol>` : '<p class="muted">No steps recorded.</p>'}
-${r.screenshot ? `<h2>Screenshot at failure</h2><img alt="Page at the time of failure" src="data:image/png;base64,${r.screenshot}">` : ''}
+<div class="tabs" role="tablist" aria-label="Report view">
+  <button type="button" role="tab" id="tab-guide" aria-controls="guide" aria-selected="true">Step-by-step guide</button>
+  <button type="button" role="tab" id="tab-video" aria-controls="video" aria-selected="false" tabindex="-1">Video</button>
+</div>
+<section id="guide" role="tabpanel" aria-labelledby="tab-guide">${guideHtml(r)}</section>
+<section id="video" role="tabpanel" aria-labelledby="tab-video" hidden>${videoHtml(r)}</section>
+<script>${TABS_JS}</script>
 ${
   r.network
-    ? `<h2>Requests (${r.network.length})</h2>${r.network.length ? r.network.map(networkRow).join('') : '<p class="muted">No requests captured.</p>'}`
+    ? r.network.length
+      ? requestsHtml(r)
+      : '<h2>Requests</h2><p class="muted">No requests captured.</p>'
     : ''
 }
 ${

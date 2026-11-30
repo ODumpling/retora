@@ -1,11 +1,35 @@
 export type BrowserKind = 'chrome' | 'msedge' | 'inapp'
 
-export type Step =
+/** Where the target element was in the viewport (CSS px) when the step was recorded. */
+export interface StepRect {
+  x: number
+  y: number
+  width: number
+  height: number
+  /** Viewport size, to place the rect on a frame of any size. */
+  vw: number
+  vh: number
+}
+
+/** When an action was under way (Retora's clock), for steps that take time: typing, or a page load before it commits. */
+export interface StepSpan {
+  from: number
+  to: number
+}
+
+export type Step = (
   | { type: 'navigate'; url: string; at: number }
   | { type: 'click'; selector: string; text?: string; at: number }
   | { type: 'fill'; selector: string; value: string; secret?: boolean; at: number }
   | { type: 'select'; selector: string; value: string; at: number }
   | { type: 'press'; selector: string; key: 'Enter'; at: number }
+) & { rect?: StepRect; span?: StepSpan }
+
+/** A screencast frame: base64 JPEG and when it was received. */
+export interface Frame {
+  at: number
+  data: string
+}
 
 export interface DbConfig {
   kind: 'postgres' | 'mysql'
@@ -64,6 +88,8 @@ export interface Report {
   failedStepIndex?: number
   error?: string
   screenshot?: string // base64 PNG
+  /** Screencast of the run; written to report.html only. Unreached replay steps have `at: 0`. */
+  frames?: Frame[]
   network?: NetworkEntry[]
   database?: DbSnapshot[]
   createdAt: number
