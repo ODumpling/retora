@@ -308,3 +308,40 @@ it('groups tests in suites and groups', async () => {
   await eggsRow.getByRole('button', { name: 'Replay', exact: true }).click()
   await eggsRow.locator('.ok:has-text("Passed")').waitFor()
 })
+
+it('runs a suite against one of its environments', async () => {
+  const staging = await startFixture()
+  try {
+    const farm = ui.getByRole('region', { name: 'Farm House' })
+    await farm.getByRole('button', { name: 'New environment in Farm House' }).click()
+    await farm.getByLabel('Environment name').fill('Staging')
+    await farm.getByLabel('Address').fill(staging.url + 'eggs')
+    await farm.getByRole('button', { name: 'Add environment' }).click()
+    await farm.getByText(/Enter just the site’s address/).waitFor()
+    await farm.getByLabel('Address').fill(staging.url)
+    await farm.getByRole('button', { name: 'Add environment' }).click()
+    await farm.getByRole('list', { name: 'Environments of Farm House' }).getByText(staging.url.replace(/\/$/, '')).waitFor()
+
+    // the new environment is picked; the suite's one test places its order on staging
+    await expect(farm.getByLabel('Run against').inputValue()).resolves.not.toBe('')
+    const before = site.orders.length
+    await farm.getByRole('button', { name: 'Run suite' }).click()
+    await farm.getByText('1 of 1 passed on Staging').waitFor({ timeout: 60_000 })
+    expect(staging.orders).toEqual(['customer=Grace&pin=&size=s'])
+    expect(site.orders).toHaveLength(before)
+    await farm.locator('li', { hasText: 'Order as Grace' }).locator('.ok:has-text("Passed on Staging")').waitFor()
+    if (shots) await ui.screenshot({ path: join(shots, '14-environments.png') })
+
+    // back on the recorded site
+    await farm.getByLabel('Run against').selectOption({ label: 'Recorded site' })
+    await farm.getByRole('button', { name: 'Run suite' }).click()
+    await farm.getByText('1 of 1 passed', { exact: true }).waitFor({ timeout: 60_000 })
+    expect(site.orders).toHaveLength(before + 1)
+
+    ui.once('dialog', (d) => void d.accept())
+    await farm.getByRole('button', { name: 'Delete environment Staging' }).click()
+    await farm.getByLabel('Run against').waitFor({ state: 'detached' })
+  } finally {
+    await staging.close()
+  }
+})

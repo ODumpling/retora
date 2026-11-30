@@ -13,6 +13,8 @@ Record, judge and replay browser tests. Electron app for macOS and Windows.
 
 Tests are organised into **suites** and **groups**: a suite such as *Farm House* holds tests such as *Add an egg to the basket*, either directly or in groups such as *Eggs*. Create suites and groups in the Tests tab, pick a suite (or a group in it) when you start a recording, and move a test between suites and groups from its row. A suite or group that still holds tests can't be deleted. Tests in no suite are listed under *No suite*.
 
+A suite can have **environments**, copies of the site to run its tests against, such as *Staging* at `https://staging.farm.example` or *Local* at `http://localhost:3000`. Pick one under **Run against** and replay a test, or **Run suite** to replay every test in the suite one after another. Pages of the site a test was recorded on open at the environment's address instead, keeping their path; other sites (a payment page, say) stay as recorded. The saved test doesn't change. Reports from a replay name the environment it ran against.
+
 Reports are self-contained HTML files with the QA note and two views of the run:
 
 - **Step-by-step guide** – each step with a picture of the page at that moment and the clicked or typed-in element outlined.
@@ -29,7 +31,7 @@ Password fields are masked in the step list and reports; the saved test keeps th
 
 Known limits: database connection strings are stored in plain text in the test file, so use a read-only database user. The in-app browser has no address bar; move between pages by using the site. Only the top frame of a page is recorded.
 
-Chrome and Edge are the user's installed browsers, driven through the DevTools protocol (`playwright-core`). Data lives in the app's user-data folder (`data/tests`, `data/reports`, `data/suites.json`).
+Chrome and Edge are the user's installed browsers, driven through the DevTools protocol (`playwright-core`). Data lives in the app's user-data folder (`data/tests`, `data/reports`, `data/suites.json`, which also holds environments).
 
 ## Develop
 

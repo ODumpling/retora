@@ -360,7 +360,7 @@ table{border-collapse:collapse;font-size:12px}.kv th{text-align:left;padding:2px
 </style></head><body><main>
 <span class="badge">FAILED</span>
 <h1>${esc(r.testName)}</h1>
-<div class="meta">${esc(when)} · ${esc(browser)} · ${r.source === 'replay' ? 'Automated replay' : 'Manual recording'} · ${esc(r.startUrl)}</div>
+<div class="meta">${esc(when)} · ${esc(browser)} · ${r.source === 'replay' ? 'Automated replay' : 'Manual recording'}${r.environment ? ` · ${esc(r.environment.name)} environment` : ''} · ${esc(r.startUrl)}</div>
 <h2>QA note</h2><div class="note">${esc(r.qaNote) || '<span class="muted">No note.</span>'}</div>
 ${criteriaHtml(r)}
 <div class="tabs" role="tablist" aria-label="Report view">

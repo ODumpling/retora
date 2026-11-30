@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -30,7 +30,9 @@ describe('suites and groups', () => {
     const farm = await store.createSuite('  Farm House ')
     const eggs = await store.createGroup(farm.id, 'Eggs')
     await store.createGroup(farm.id, 'Milk')
-    expect(await store.listSuites()).toEqual([{ id: farm.id, name: 'Farm House', groups: [eggs, { id: expect.any(String), name: 'Milk' }] }])
+    expect(await store.listSuites()).toEqual([
+      { id: farm.id, name: 'Farm House', groups: [eggs, { id: expect.any(String), name: 'Milk' }], environments: [] }
+    ])
 
     const t = test()
     await store.saveTest(t)
@@ -99,5 +101,38 @@ describe('suites and groups', () => {
     const farm = await store.createSuite('Farm House')
     await Promise.all(['Eggs', 'Milk', 'Wool', 'Hay'].map((n) => store.createGroup(farm.id, n)))
     expect((await store.listSuites())[0].groups.map((g) => g.name)).toEqual(['Eggs', 'Milk', 'Wool', 'Hay'])
+  })
+
+  it('keeps environments for each suite', async () => {
+    const farm = await store.createSuite('Farm House')
+    const staging = await store.createEnvironment(farm.id, { name: ' Staging ', baseUrl: 'staging.farm.example/' })
+    expect(staging).toEqual({ id: expect.any(String), name: 'Staging', baseUrl: 'https://staging.farm.example' })
+    await store.createEnvironment(farm.id, { name: 'Local', baseUrl: 'localhost:3000' })
+    expect((await store.listSuites())[0].environments!.map((e) => e.baseUrl)).toEqual(['https://staging.farm.example', 'http://localhost:3000'])
+
+    await expect(store.createEnvironment(farm.id, { name: 'staging', baseUrl: 'x.example' })).rejects.toThrow(
+      '“Farm House” already has an environment called “staging”.'
+    )
+    await expect(store.createEnvironment(farm.id, { name: 'Prod', baseUrl: 'https://farm.example/eggs' })).rejects.toThrow(
+      'Enter just the site’s address, such as https://farm.example.'
+    )
+    await expect(store.createEnvironment(farm.id, { name: 'Prod', baseUrl: ' ' })).rejects.toThrow('Enter the environment’s address.')
+    await expect(store.createEnvironment('missing', { name: 'Prod', baseUrl: 'farm.example' })).rejects.toThrow('That suite no longer exists.')
+
+    // renaming to its own name is fine; taking another's isn't
+    expect(await store.updateEnvironment(farm.id, staging.id, { name: 'Staging', baseUrl: 'https://stage.farm.example' })).toEqual({
+      ...staging,
+      baseUrl: 'https://stage.farm.example'
+    })
+    await expect(store.updateEnvironment(farm.id, staging.id, { name: 'local', baseUrl: 'x.example' })).rejects.toThrow('already has an environment')
+
+    await store.deleteEnvironment(farm.id, staging.id)
+    expect((await store.listSuites())[0].environments!.map((e) => e.name)).toEqual(['Local'])
+  })
+
+  it('reads suites saved before environments existed', async () => {
+    await writeFile(join(dir, 'suites.json'), JSON.stringify([{ id: 'old', name: 'Barn', groups: [] }]))
+    const env = await store.createEnvironment('old', { name: 'Staging', baseUrl: 'staging.barn.example' })
+    expect((await store.listSuites())[0].environments).toEqual([env])
   })
 })

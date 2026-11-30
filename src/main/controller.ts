@@ -12,6 +12,7 @@ import type {
   Step,
   TestCase,
   TestEdit,
+  TestEnvironment,
   TestPlace
 } from '../shared/types'
 import type { BrowserHandle, LaunchOptions } from './browsers'
@@ -23,6 +24,7 @@ import { redactHeaders } from './report'
 import { readTextNow, replay, StepError, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
 import { placeFields, Store } from './store'
+import { normalizeUrl, retarget } from './urls'
 
 export type Launcher = (kind: BrowserKind, opts: LaunchOptions) => Promise<BrowserHandle>
 export type Emit = (channel: string, payload?: unknown) => void
@@ -38,19 +40,7 @@ interface ActiveRecording {
   testId?: string
 }
 
-export function normalizeUrl(input: string): string {
-  const v = input.trim()
-  if (!v) throw new Error('Enter a start URL.')
-  const local = /^(localhost|127\.|\[::1\])/i.test(v)
-  let url: URL
-  try {
-    url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(v) ? v : `${local ? 'http' : 'https'}://${v}`)
-  } catch {
-    throw new Error(`Not a valid URL: ${v}`)
-  }
-  if (!['http:', 'https:', 'file:'].includes(url.protocol)) throw new Error('Use an http or https URL.')
-  return url.toString()
-}
+export { normalizeUrl } from './urls'
 
 /** Owns the recording and replay lifecycle. Independent of Electron so it can be tested. */
 export class Controller {
@@ -316,10 +306,12 @@ export class Controller {
     return updated
   }
 
-  /** Runs a saved test, headless unless `visible`. */
-  async replayTest(id: string, { visible = false }: { visible?: boolean } = {}): Promise<ReplayResult> {
+  /** Runs a saved test, headless unless `visible`; against one of its suite's environments when `environmentId` is given. */
+  async replayTest(id: string, { visible = false, environmentId }: { visible?: boolean; environmentId?: string } = {}): Promise<ReplayResult> {
     if (this.replaying) throw new Error('A replay is already running.')
-    const test = await this.store.getTest(id)
+    const saved = await this.store.getTest(id)
+    const environment = environmentId ? await this.findEnvironment(saved, environmentId) : undefined
+    const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl) } : saved
     this.replaying = true
     let handle: BrowserHandle | undefined
     let network: NetworkCapture | undefined
@@ -349,16 +341,18 @@ export class Controller {
     } catch (err) {
       const failedStepIndex = err instanceof StepError ? err.stepIndex : undefined
       const error = (err as Error).message
+      const against = environment ? ` against ${environment.name}` : ''
       const report = await this.buildReport({
         testId: test.id,
         testName: test.name,
         source: 'replay',
         browser: test.browser,
         startUrl: test.startUrl,
+        environment: environment && { name: environment.name, baseUrl: environment.baseUrl },
         qaNote:
           failedStepIndex !== undefined
-            ? `Automated replay failed at step ${failedStepIndex + 1}: ${error}`
-            : `Automated replay could not run: ${error}`,
+            ? `Automated replay${against} failed at step ${failedStepIndex + 1}: ${error}`
+            : `Automated replay${against} could not run: ${error}`,
         steps: test.steps.map((s, i) => withOutcome({ ...s, at: startedAt[i] ?? 0 }, outcomes[i])),
         failedStepIndex,
         error,
@@ -375,12 +369,24 @@ export class Controller {
     }
   }
 
+  /** An environment of the suite the test is in. */
+  private async findEnvironment(test: TestCase, environmentId: string): Promise<TestEnvironment> {
+    // A test saved before suite-only tests existed has a group id only.
+    const suite = (await this.store.listSuites()).find((s) =>
+      test.suiteId !== undefined ? s.id === test.suiteId : s.groups.some((g) => g.id === test.groupId)
+    )
+    const env = suite?.environments?.find((e) => e.id === environmentId)
+    if (!env) throw new Error(`That environment no longer exists, or “${test.name}” isn’t in its suite.`)
+    return env
+  }
+
   private async buildReport(o: {
     testId?: string
     testName: string
     source: Report['source']
     browser: BrowserKind
     startUrl: string
+    environment?: Report['environment']
     qaNote: string
     steps: Step[]
     failedStepIndex?: number
@@ -404,6 +410,7 @@ export class Controller {
       source: o.source,
       browser: o.browser,
       startUrl: o.startUrl,
+      ...(o.environment ? { environment: o.environment } : {}),
       qaNote: o.qaNote,
       steps: o.steps.map((s) => (s.type === 'fill' && s.secret ? { ...s, value: '••••••' } : s)),
       failedStepIndex: o.failedStepIndex,

@@ -70,6 +70,13 @@ app.whenReady().then(() => {
   ipcMain.handle('suites:delete', (_e, id: string) => controller.deleteSuite(id))
   ipcMain.handle('groups:create', (_e, req: { suiteId: string; name: string }) => store.createGroup(req.suiteId, req.name))
   ipcMain.handle('groups:delete', (_e, req: { suiteId: string; groupId: string }) => controller.deleteGroup(req.suiteId, req.groupId))
+  ipcMain.handle('environments:create', (_e, req: { suiteId: string; name: string; baseUrl: string }) =>
+    store.createEnvironment(req.suiteId, { name: req.name, baseUrl: req.baseUrl })
+  )
+  ipcMain.handle('environments:update', (_e, req: { suiteId: string; id: string; name: string; baseUrl: string }) =>
+    store.updateEnvironment(req.suiteId, req.id, { name: req.name, baseUrl: req.baseUrl })
+  )
+  ipcMain.handle('environments:delete', (_e, req: { suiteId: string; id: string }) => store.deleteEnvironment(req.suiteId, req.id))
   ipcMain.handle('reports:list', () => store.listReports())
   ipcMain.handle('reports:delete', (_e, id: string) => store.deleteReport(id))
   ipcMain.handle('reports:open', (_e, id: string) => shell.openPath(store.reportHtmlPath(id)))
@@ -84,7 +91,7 @@ app.whenReady().then(() => {
   ipcMain.handle('record:remove-step', (_e, index: number) => controller.removeStep(index))
   ipcMain.handle('record:pause', () => controller.pauseRecording())
   ipcMain.handle('record:resume', () => controller.resumeRecording())
-  ipcMain.handle('replay:run', (_e, req: ReplayRequest) => controller.replayTest(req.id, { visible: req.visible }))
+  ipcMain.handle('replay:run', (_e, req: ReplayRequest) => controller.replayTest(req.id, { visible: req.visible, environmentId: req.environmentId }))
   ipcMain.handle('db:test', (_e, cfg: DbConfig) => testDatabase(cfg))
 
   createWindow()
