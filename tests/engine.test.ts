@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle } from '../src/main/browsers'
 import { Controller, maskSecrets, normalizeUrl } from '../src/main/controller'
+import { Recorder } from '../src/main/recorder'
 import { requestsByStep, videoTimeline } from '../src/main/report'
 import { Screencast } from '../src/main/screencast'
 import { Store } from '../src/main/store'
@@ -416,6 +417,29 @@ describe('record → judge → replay in Chrome', () => {
     c.cancelPick()
     expect(await picked).toBeNull()
     await c.cancelRecording()
+  })
+
+  it('records where the browser’s own controls go, but not a navigation the user stopped', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const recorder = new Recorder(handle.session)
+      await recorder.start(site.url + 'shop')
+      const page = handle.page!
+      await page.waitForSelector('#price')
+      // a toolbar navigation stopped before it landed doesn't make the next page the user's
+      recorder.userNavigated('go')
+      recorder.userNavigated('stop')
+      await page.click('#buy')
+      await page.waitForSelector('#total')
+      // going back straight after an action, to the page the first step went to, is a step
+      recorder.userNavigated('go')
+      await page.goBack()
+      await page.waitForSelector('#price')
+      await expect.poll(() => recorder.steps.length).toBe(3)
+      expect(recorder.steps.map((s) => (s.type === 'navigate' ? s.url : s.type))).toEqual([site.url + 'shop', 'click', site.url + 'shop'])
+    } finally {
+      await handle.close()
+    }
   })
 
   it('removes the last step, such as a click made by mistake', async () => {

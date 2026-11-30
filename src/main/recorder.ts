@@ -77,9 +77,10 @@ export class Recorder {
   /**
    * The user moved the page with the browser's controls. The page it lands on is a step even if an action
    * just happened or a step already went there: going back to the start page must replay as going there.
+   * Stopping the page cancels a navigation that hasn't landed.
    */
-  userNavigated(): void {
-    this.userNavPending = true
+  userNavigated(kind: 'go' | 'stop'): void {
+    this.userNavPending = kind === 'go'
   }
 
   get paused(): boolean {

@@ -7,8 +7,8 @@ export interface BrowserHandle {
   /** Present for Chrome/Edge; used by tests to drive the page like a user. */
   page?: Page
   onClosed(listener: () => void): void
-  /** The user moved the page with the browser's own controls (back, forward, reload, address bar). In-app browser only. */
-  onUserNavigation?(listener: () => void): void
+  /** The user moved the page with the browser's own controls (back, forward, reload, address bar), or stopped it. In-app browser only. */
+  onUserNavigation?(listener: (kind: 'go' | 'stop') => void): void
   close(): Promise<void>
 }
 

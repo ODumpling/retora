@@ -13,7 +13,7 @@ interface Browser {
   /** Moves the keyboard focus to the address bar. */
   focusAddress(): void
   /** Fires the handle's user-navigation listeners. */
-  userNavigated(): void
+  userNavigated(kind: 'go' | 'stop'): void
 }
 
 /** Open in-app browsers by their toolbar's webContents id, so toolbar calls reach their own page. */
@@ -34,24 +34,25 @@ function navigate(b: Browser, action: InAppNavAction): void {
   switch (action.type) {
     case 'back':
       if (!history.canGoBack()) return
-      b.userNavigated()
+      b.userNavigated('go')
       history.goBack()
       return
     case 'forward':
       if (!history.canGoForward()) return
-      b.userNavigated()
+      b.userNavigated('go')
       history.goForward()
       return
     case 'reload':
-      b.userNavigated()
+      b.userNavigated('go')
       page.reload()
       return
     case 'stop':
+      b.userNavigated('stop') // a navigation stopped before it lands never comes
       page.stop()
       return
     case 'go': {
       const url = normalizeUrl(action.url)
-      b.userNavigated()
+      b.userNavigated('go')
       void page.loadURL(url).catch(() => undefined) // a failed load shows the browser's error page
       return
     }
@@ -110,14 +111,14 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
   layout()
   win.on('resize', layout)
 
-  const navListeners: (() => void)[] = []
+  const navListeners: ((kind: 'go' | 'stop') => void)[] = []
   const browser: Browser = {
     page,
     focusAddress: () => {
       toolbar.focus()
       toolbar.send('inapp:focus-address')
     },
-    userNavigated: () => navListeners.forEach((l) => l())
+    userNavigated: (kind) => navListeners.forEach((l) => l(kind))
   }
   browsers.set(toolbar.id, browser)
 
@@ -150,10 +151,9 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
     if (action === 'address') browser.focusAddress()
     else navigate(browser, { type: action })
   }
+  // Escape stops a load; otherwise it goes to the page, or to the address bar to undo the typing.
   page.on('before-input-event', onKey)
-  toolbar.on('before-input-event', (e, input) => {
-    if (shortcut(input) !== 'stop') onKey(e, input) // in the address bar, Escape undoes the typing
-  })
+  toolbar.on('before-input-event', onKey)
   win.on('app-command', (_e, cmd) => {
     if (cmd === 'browser-backward') navigate(browser, { type: 'back' })
     if (cmd === 'browser-forward') navigate(browser, { type: 'forward' })

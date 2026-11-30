@@ -360,7 +360,8 @@ it('moves around with the in-app browser’s back, forward, reload and address b
   await address.press('Enter')
   await page.waitForSelector('#login')
   await expect.poll(() => address.inputValue()).toBe(site.url + 'login')
-  await button('Reload').click() // reloading the page a step just went to adds nothing
+  // reloading the page a step just went to adds nothing
+  await Promise.all([page.waitForEvent('framenavigated'), button('Reload').click()])
   await page.waitForSelector('#login')
   await button('Back').click()
   await page.waitForSelector('#total')
