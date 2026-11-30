@@ -215,7 +215,7 @@ export class Store {
     for (const d of dirs) {
       try {
         const r: Report = JSON.parse(await readFile(join(this.reportsDir, d, 'report.json'), 'utf8'))
-        out.push({ id: r.id, testName: r.testName, source: r.source, qaNote: r.qaNote, createdAt: r.createdAt })
+        out.push(reportSummary(r))
       } catch {
         // skip incomplete report folders
       }
@@ -226,6 +226,11 @@ export class Store {
   async deleteReport(id: string): Promise<void> {
     await rm(join(this.reportsDir, safeId(id)), { recursive: true, force: true })
   }
+}
+
+/** The fields of a report the reports list shows. */
+export function reportSummary(r: Report): ReportSummary {
+  return { id: r.id, testName: r.testName, source: r.source, qaNote: r.qaNote, ...(r.environment ? { environment: r.environment.name } : {}), createdAt: r.createdAt }
 }
 
 /** A test's suite and group fields for a place; none for null. */

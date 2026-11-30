@@ -166,6 +166,8 @@ export interface ReportSummary {
   testName: string
   source: Report['source']
   qaNote: string
+  /** Name of the environment a replay ran against; missing for the recorded site and older reports. */
+  environment?: string
   createdAt: number
 }
 

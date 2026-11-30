@@ -23,7 +23,7 @@ import { Recorder } from './recorder'
 import { redactHeaders } from './report'
 import { readTextNow, replay, StepError, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
-import { placeFields, Store } from './store'
+import { placeFields, reportSummary, Store } from './store'
 import { normalizeUrl, retarget } from './urls'
 
 export type Launcher = (kind: BrowserKind, opts: LaunchOptions) => Promise<BrowserHandle>
@@ -292,7 +292,7 @@ export class Controller {
       capture: a.req.capture
     })
     await this.store.saveReport(report)
-    return { kind: 'report', report: summary(report), ...(test ? { test } : {}) }
+    return { kind: 'report', report: reportSummary(report), ...(test ? { test } : {}) }
   }
 
   async cancelRecording(): Promise<void> {
@@ -542,8 +542,4 @@ function withOutcome(step: Step, outcome: StepOutcome | undefined): Step {
   if (step.type === 'capture' && 'value' in outcome) return { ...step, value: outcome.value }
   if (step.type === 'check' && 'result' in outcome) return { ...step, result: outcome.result }
   return step
-}
-
-function summary(r: Report) {
-  return { id: r.id, testName: r.testName, source: r.source, qaNote: r.qaNote, createdAt: r.createdAt }
 }
