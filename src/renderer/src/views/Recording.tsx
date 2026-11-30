@@ -20,11 +20,12 @@ export function RecordingView(props: {
   steps: Step[]
   setSteps: Dispatch<SetStateAction<Step[]>>
   browserClosed: boolean
+  paused: boolean
+  setPaused: (paused: boolean) => void
   onDiscarded: () => void
   onFinished: (r: RecordFinishResult) => void
 }) {
-  const { session, steps, browserClosed } = props
-  const [paused, setPaused] = useState(false)
+  const { session, steps, browserClosed, paused, setPaused } = props
   const [judging, setJudging] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')

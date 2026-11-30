@@ -80,7 +80,7 @@ export function TestEditor(props: { test: TestCase; onClose: () => void; onSaved
           </div>
         </header>
         <ErrorText>{error}</ErrorText>
-        <div className="grid gap-4 rounded-xl border bg-card p-4 shadow-xs @3xl:grid-cols-[1fr_1fr_auto]">
+        <div className="grid gap-4 rounded-xl border bg-card p-4 shadow-xs @3xl:grid-cols-[1fr_1.4fr_auto]">
           <Field label="Test name">
             <Input required value={name} onChange={(e) => setName(e.target.value)} />
           </Field>

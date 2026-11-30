@@ -63,6 +63,7 @@ export function NewRecordingDialog(props: {
     try {
       await props.onStart({ name, ...(place ? { place } : {}), startUrl, browser, capture: { network, database: useDb ? db : null } })
       setName('')
+      setPlaceValue(null)
     } catch (err) {
       setError(errorText(err))
     } finally {
@@ -70,8 +71,17 @@ export function NewRecordingDialog(props: {
     }
   }
 
+  /** Closing forgets the picked suite, so the next recording follows the Tests tab again. */
+  const close = (): void => {
+    if (busy) return
+    setPlaceValue(null)
+    setError('')
+    setDbStatus('')
+    props.onOpenChange(false)
+  }
+
   return (
-    <Dialog open={props.open} onOpenChange={(o) => !busy && props.onOpenChange(o)}>
+    <Dialog open={props.open} onOpenChange={(o) => !o && close()}>
       <DialogContent className="max-h-[calc(100%-2rem)] overflow-auto bg-card sm:max-w-lg">
         <form
           className="flex flex-col gap-4"
@@ -159,7 +169,7 @@ export function NewRecordingDialog(props: {
           </fieldset>
           <ErrorText>{error}</ErrorText>
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={busy} onClick={() => props.onOpenChange(false)}>
+            <Button type="button" variant="outline" disabled={busy} onClick={close}>
               Cancel
             </Button>
             <Button type="submit" disabled={busy}>

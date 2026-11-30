@@ -530,7 +530,7 @@ function SuiteRunBar(props: {
             </Select>
           </div>
         )}
-        <Button variant="ghost" size="sm" aria-expanded={props.showEnvs} onClick={envs.length ? props.onToggleEnvs : props.onAddEnv}>
+        <Button variant="ghost" size="sm" aria-expanded={envs.length ? props.showEnvs : undefined} onClick={envs.length ? props.onToggleEnvs : props.onAddEnv}>
           <Globe />
           {envs.length ? `Environments (${envs.length})` : 'Add environment'}
         </Button>

@@ -29,6 +29,7 @@ export function App() {
   const [session, setSession] = useState<RecordStartRequest | null>(null)
   const [steps, setSteps] = useState<Step[]>([])
   const [browserClosed, setBrowserClosed] = useState(false)
+  const [paused, setPaused] = useState(false)
 
   const refresh = useCallback(async () => {
     setSuites(await api.invoke<TestSuite[]>('suites:list'))
@@ -49,6 +50,7 @@ export function App() {
   const startRecording = async (req: RecordStartRequest): Promise<void> => {
     setSteps([])
     setBrowserClosed(false)
+    setPaused(false)
     await api.invoke('record:start', req)
     setSession(req)
     setNewRecording(false)
@@ -87,10 +89,16 @@ export function App() {
               active={view === 'recording'}
               onClick={() => setView('recording')}
               aside={
-                <span className="flex items-center gap-1 rounded-full border border-danger-border bg-danger-soft px-1.5 text-[11px] font-semibold text-destructive">
-                  <span className="rec-dot size-1.5 rounded-full bg-destructive" aria-hidden />
-                  Live
-                </span>
+                browserClosed ? (
+                  <span className="rounded-full border bg-secondary px-1.5 text-[11px] font-semibold text-muted-foreground">Closed</span>
+                ) : paused ? (
+                  <span className="rounded-full border border-warning-border bg-warning-soft px-1.5 text-[11px] font-semibold text-warning">Paused</span>
+                ) : (
+                  <span className="flex items-center gap-1 rounded-full border border-danger-border bg-danger-soft px-1.5 text-[11px] font-semibold text-destructive">
+                    <span className="rec-dot size-1.5 rounded-full bg-destructive" aria-hidden />
+                    Live
+                  </span>
+                )
               }
             >
               Recording
@@ -151,6 +159,8 @@ export function App() {
               steps={steps}
               setSteps={setSteps}
               browserClosed={browserClosed}
+              paused={paused}
+              setPaused={setPaused}
               onDiscarded={() => {
                 setSession(null)
                 setView('tests')
