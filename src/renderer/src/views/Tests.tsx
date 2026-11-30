@@ -32,6 +32,8 @@ interface SuiteResult {
   total: number
   env?: string
   stopped: boolean
+  /** Orders results, so a page showing a suite and a group shows the later one. */
+  seq: number
 }
 /** The Run against value for the site each test was recorded on. */
 const RECORDED = 'recorded'
@@ -54,9 +56,12 @@ export function TestsView(props: {
   const [envChoice, setEnvChoice] = useState<Record<string, string>>({})
   /** Suites whose environment list is open. */
   const [showEnvs, setShowEnvs] = useState<Record<string, boolean>>({})
-  const [suiteRun, setSuiteRun] = useState<{ suiteId: string; done: number; total: number } | null>(null)
+  /** The suite or group being run, by its id. */
+  const [suiteRun, setSuiteRun] = useState<{ runId: string; done: number; total: number } | null>(null)
+  /** The last run of each suite or group, by its id. */
   const [suiteResults, setSuiteResults] = useState<Record<string, SuiteResult>>({})
   const stopSuite = useRef(false)
+  const resultSeq = useRef(0)
   const [editing, setEditing] = useState<TestCase | null>(null)
   /** Whether the editor has unsaved changes, and is saving them. */
   const editorState = useRef({ dirty: false, saving: false })
@@ -114,24 +119,29 @@ export function TestsView(props: {
     }
   }
 
-  /** Replays every test in the suite, one after another, headless. */
-  const runSuite = async (suite: TestSuite): Promise<void> => {
-    const suiteTests = inSuite(suite)
+  /**
+   * Replays every test in the suite, or only those in `group`, one after another, headless.
+   * Uses the environment picked for the suite.
+   */
+  const runSuite = async (suite: TestSuite, group?: TestSuite['groups'][number]): Promise<void> => {
+    const runId = group?.id ?? suite.id
+    const items = group ? inGroup(group.id) : inSuite(suite)
     const env = suite.environments?.find((e) => e.id === envChoice[suite.id])
     stopSuite.current = false
-    setSuiteResults(({ [suite.id]: _old, ...rest }) => rest)
+    setSuiteResults(({ [runId]: _old, ...rest }) => rest)
     let passed = 0
     let done = 0
     try {
-      for (const t of suiteTests) {
+      for (const t of items) {
         if (stopSuite.current) break
-        setSuiteRun({ suiteId: suite.id, done, total: suiteTests.length })
+        setSuiteRun({ runId, done, total: items.length })
         if (await runTest(t, false)) passed++
         done++
       }
     } finally {
       setSuiteRun(null)
-      setSuiteResults((prev) => ({ ...prev, [suite.id]: { passed, total: done, env: env?.name, stopped: done < suiteTests.length } }))
+      const seq = ++resultSeq.current
+      setSuiteResults((prev) => ({ ...prev, [runId]: { passed, total: done, env: env?.name, stopped: done < items.length, seq } }))
     }
   }
   const busy = running !== null || suiteRun !== null
@@ -312,13 +322,18 @@ export function TestsView(props: {
   if (found && (scope.kind === 'suite' || scope.kind === 'group')) {
     const { suite, group } = found
     const all = inSuite(suite)
+    const groupTests = group ? inGroup(group.id) : []
+    // On a group page, show the group's run or the suite's, whichever is running or ran last.
+    const suiteResult = suiteResults[suite.id]
+    const groupResult = group ? suiteResults[group.id] : undefined
+    const shownResult = groupResult && (!suiteResult || groupResult.seq > suiteResult.seq) ? groupResult : suiteResult
     page = (
       <section aria-labelledby="suite-title" className="flex flex-col">
         <PageHead
           title={<span id="suite-title">{group ? group.name : suite.name}</span>}
           sub={
             group
-              ? `A group in ${suite.name} · ${plural(inGroup(group.id).length, 'test')}`
+              ? `A group in ${suite.name} · ${plural(groupTests.length, 'test')}`
               : `${plural(all.length, 'test')}${suite.groups.length ? ` across ${plural(suite.groups.length, 'group')}` : ''} · Replays run headless; watch one to see the browser.`
           }
         >
@@ -346,17 +361,18 @@ export function TestsView(props: {
         <ErrorText>{error}</ErrorText>
         <SuiteRunBar
           suite={suite}
-          testCount={all.length}
+          testCount={group ? groupTests.length : all.length}
           envId={suite.environments?.some((e) => e.id === envChoice[suite.id]) ? envChoice[suite.id] : RECORDED}
           onPickEnv={(id) => setEnvChoice((prev) => ({ ...prev, [suite.id]: id }))}
           busy={busy}
-          run={suiteRun?.suiteId === suite.id ? suiteRun : null}
-          result={suiteResults[suite.id]}
-          onRun={() => runSuite(suite)}
+          run={suiteRun && (suiteRun.runId === suite.id || suiteRun.runId === group?.id) ? suiteRun : null}
+          result={shownResult && group && shownResult === suiteResult ? { ...shownResult, of: suite.name } : shownResult}
+          onRun={() => runSuite(suite, group)}
           onStop={() => (stopSuite.current = true)}
           showEnvs={!!showEnvs[suite.id]}
           onToggleEnvs={() => setShowEnvs((prev) => ({ ...prev, [suite.id]: !prev[suite.id] }))}
-          runLabel={group ? `Run all ${all.length} in ${suite.name}` : 'Run suite'}
+          runLabel={group ? 'Run group' : 'Run suite'}
+          runAll={group ? { label: `Run all ${all.length} in ${suite.name}`, count: all.length, onRun: () => runSuite(suite) } : undefined}
           onAddEnv={() => setEnvForm({ suiteId: suite.id, name: '', baseUrl: '' })}
           onEditEnv={(env) => setEnvForm({ suiteId: suite.id, env, name: env.name, baseUrl: env.baseUrl })}
           onDeleteEnv={async (env) => {
@@ -367,7 +383,7 @@ export function TestsView(props: {
         />
         <div className="mt-5 flex flex-col gap-6">
           {group ? (
-            block(`group-${group.id}`, group.name, inGroup(group.id), { empty: 'No tests in this group. Pick it when you record, or move a test here.' })
+            block(`group-${group.id}`, group.name, groupTests, { empty: 'No tests in this group. Pick it when you record, or move a test here.' })
           ) : (
             <>
               {inSuiteOnly(suite.id).length > 0 && block(`direct-${suite.id}`, 'Not in a group', inSuiteOnly(suite.id))}
@@ -486,7 +502,7 @@ export function TestsView(props: {
   )
 }
 
-/** Picks where a suite's tests run, runs them all, and manages the suite's environments. */
+/** Picks where a suite's tests run, runs them (all, or a group's), and manages the suite's environments. */
 function SuiteRunBar(props: {
   suite: TestSuite
   testCount: number
@@ -494,12 +510,15 @@ function SuiteRunBar(props: {
   onPickEnv: (id: string) => void
   busy: boolean
   run: { done: number; total: number } | null
-  result?: SuiteResult
+  /** `of` names the suite when a group page shows the whole suite's result. */
+  result?: SuiteResult & { of?: string }
   onRun: () => void
   onStop: () => void
   showEnvs: boolean
   onToggleEnvs: () => void
   runLabel: string
+  /** On a group page, runs the whole suite. */
+  runAll?: { label: string; count: number; onRun: () => void }
   onAddEnv: () => void
   onEditEnv: (env: TestEnvironment) => void
   onDeleteEnv: (env: TestEnvironment) => void
@@ -548,9 +567,14 @@ function SuiteRunBar(props: {
             <>
               {r && (
                 <Badge variant={r.passed === r.total && !r.stopped ? 'success' : 'danger'} role="status">
-                  {r.passed} of {r.total} passed{r.env ? ` on ${r.env}` : ''}
+                  {r.passed} of {r.total} passed{r.of ? ` in ${r.of}` : ''}{r.env ? ` on ${r.env}` : ''}
                   {r.stopped ? ' · stopped' : ''}
                 </Badge>
+              )}
+              {props.runAll && (
+                <Button variant="outline" size="sm" disabled={props.busy || props.runAll.count === 0} onClick={props.runAll.onRun}>
+                  {props.runAll.label}
+                </Button>
               )}
               <Button size="sm" disabled={props.busy || props.testCount === 0} onClick={props.onRun}>
                 <Play />
