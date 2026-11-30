@@ -502,7 +502,7 @@ export function TestsView(props: {
   )
 }
 
-/** Picks where a suite's tests run, runs them all, and manages the suite's environments. */
+/** Picks where a suite's tests run, runs them (all, or a group's), and manages the suite's environments. */
 function SuiteRunBar(props: {
   suite: TestSuite
   testCount: number
