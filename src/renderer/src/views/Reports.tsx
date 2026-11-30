@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CircleAlert, X } from 'lucide-react'
 import type { ReportSummary } from '../../../shared/types'
 import { api, formatDate } from '@/lib/app'
@@ -9,8 +9,11 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 type Filter = 'all' | 'replay' | 'recording'
 
-export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; onChange: () => Promise<void> }) {
+export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; onChange: () => Promise<unknown> }) {
   const [filter, setFilter] = useState<Filter>('all')
+  // A new report shows even if a filter would hide it.
+  const newest = reports[0]?.id
+  useEffect(() => setFilter('all'), [newest])
   const [confirmDialog, confirm] = useConfirm()
   const count = (f: Filter): number => (f === 'all' ? reports.length : reports.filter((r) => r.source === f).length)
   const shown = filter === 'all' ? reports : reports.filter((r) => r.source === filter)

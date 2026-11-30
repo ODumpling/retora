@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { CircleDot, FileText, Folder, List, Plus } from 'lucide-react'
 import icon from '../icon.svg'
 import type { RecordStartRequest, ReportSummary, Step, TestCase, TestSuite } from '../../shared/types'
@@ -17,8 +17,8 @@ type View = 'tests' | 'recording' | 'reports'
 export function App() {
   const [view, setView] = useState<View>('tests')
   const [pickedScope, setScope] = useState<Scope>({ kind: 'all' })
-  /** Bumped when the user goes to the Tests tab or picks in the tree, which closes the test editor. */
-  const [navKey, setNavKey] = useState(0)
+  /** Set by the Tests tab: leaves the test editor if it's open, after asking about unsaved changes. False to stay. */
+  const leaveEditor = useRef<() => Promise<boolean>>(async () => true)
   const [tests, setTests] = useState<TestCase[]>([])
   const [reports, setReports] = useState<ReportSummary[]>([])
   const [suites, setSuites] = useState<TestSuite[]>([])
@@ -31,10 +31,13 @@ export function App() {
   const [browserClosed, setBrowserClosed] = useState(false)
   const [paused, setPaused] = useState(false)
 
-  const refresh = useCallback(async () => {
-    setSuites(await api.invoke<TestSuite[]>('suites:list'))
+  /** Reloads everything; returns the suites for callers that need them before the next render. */
+  const refresh = useCallback(async (): Promise<TestSuite[]> => {
+    const s = await api.invoke<TestSuite[]>('suites:list')
+    setSuites(s)
     setTests(await api.invoke<TestCase[]>('tests:list'))
     setReports(await api.invoke<ReportSummary[]>('reports:list'))
+    return s
   }, [])
   useEffect(() => void refresh(), [refresh])
 
@@ -57,10 +60,10 @@ export function App() {
     setView('recording')
   }
 
-  const showTests = (s: Scope): void => {
+  const showTests = async (s: Scope): Promise<void> => {
+    if (!(await leaveEditor.current())) return
     setScope(s)
     setView('tests')
-    setNavKey((k) => k + 1)
   }
   const inSuite = (suiteId: string): number => tests.filter((t) => findPlace(suites, t)?.suite.id === suiteId).length
   const inGroup = (groupId: string): number => tests.filter((t) => findPlace(suites, t)?.group?.id === groupId).length
@@ -167,16 +170,16 @@ export function App() {
               }}
               onFinished={async (r) => {
                 setSession(null)
-                await refresh()
-                // Show where a saved test went, unless every test is in view anyway.
-                if (r.test && scope.kind !== 'all') setScope(scopeOf(findPlace(suites, r.test)))
+                const fresh = await refresh()
+                // Show the list and where a saved test went, unless every test is in view anyway.
+                if (r.test && (await leaveEditor.current()) && scope.kind !== 'all') setScope(scopeOf(findPlace(fresh, r.test)))
                 setView(r.kind === 'test' ? 'tests' : 'reports')
               }}
             />
           )}
         </div>
         <div hidden={view !== 'tests'}>
-          <TestsView suites={suites} tests={tests} scope={scope} setScope={setScope} navKey={navKey} onChange={refresh} />
+          <TestsView suites={suites} tests={tests} scope={scope} setScope={setScope} leaveEditor={leaveEditor} onChange={refresh} />
         </div>
         <div hidden={view !== 'reports'}>
           <ReportsView reports={reports} onChange={refresh} />
@@ -207,7 +210,8 @@ export function App() {
 
 /** The picked scope, or the nearest one that still exists: a deleted group's suite, or all tests. */
 function resolveScope(scope: Scope, suites: TestSuite[], noSuite: number): Scope {
-  if (scope.kind === 'none') return noSuite ? scope : { kind: 'all' }
+  // The sidebar lists No suite only when there are suites and tests outside them.
+  if (scope.kind === 'none') return suites.length && noSuite ? scope : { kind: 'all' }
   if (scope.kind === 'all') return scope
   const found = findPlace(suites, scope)
   if (!found) return { kind: 'all' }

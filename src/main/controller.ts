@@ -50,6 +50,8 @@ export class Controller {
   /** Where a starting recording will save, kept from deletion until the recording is active. */
   private startingPlace?: TestPlace
   private replaying = false
+  /** Counts pick requests and cancels, so a cancel during a pick's setup stops it. */
+  private picks = 0
 
   constructor(
     private store: Store,
@@ -133,12 +135,15 @@ export class Controller {
   /** Waits for the user to click an element in the recorded page. Null if they cancel. */
   async pickElement(mode: 'capture' | 'check'): Promise<PickedElement | null> {
     const a = this.requireLiveRecording()
+    const pick = ++this.picks
     await a.handle.session.send('Page.bringToFront').catch(() => undefined)
+    if (pick !== this.picks || this.active !== a) return null // cancelled while the page came to the front
     const picked = await a.recorder.pick(mode === 'capture' ? 'Click the value to remember' : 'Click what the page must show')
     return picked && { ...picked, text: normalizeText(picked.text) }
   }
 
   cancelPick(): void {
+    this.picks++
     this.active?.recorder.cancelPick()
   }
 

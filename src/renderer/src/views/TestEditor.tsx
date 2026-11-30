@@ -12,8 +12,14 @@ import { BrowserPicker } from './NewRecording'
 import { Panel } from './Recording'
 
 /** Edits a saved test: its name, start URL, browser and steps. */
-export function TestEditor(props: { test: TestCase; onClose: () => void; onSaved: (t: TestCase) => Promise<void>; onDirty: (dirty: boolean) => void }) {
-  const { test, onClose, onSaved, onDirty } = props
+export function TestEditor(props: {
+  test: TestCase
+  onClose: () => void
+  onSaved: (t: TestCase) => Promise<void>
+  /** Reports unsaved changes, and a save under way, so navigation can ask or wait. */
+  onState: (s: { dirty: boolean; saving: boolean }) => void
+}) {
+  const { test, onClose, onSaved, onState } = props
   const [name, setName] = useState(test.name)
   const [startUrl, setStartUrl] = useState(test.startUrl)
   const [browser, setBrowser] = useState<BrowserKind>(test.browser)
@@ -25,8 +31,8 @@ export function TestEditor(props: { test: TestCase; onClose: () => void; onSaved
   const edit: TestEdit = { name, startUrl, browser, steps }
   const dirty = JSON.stringify(edit) !== JSON.stringify({ name: test.name, startUrl: test.startUrl, browser: test.browser, steps: test.steps })
   useEffect(() => {
-    onDirty(dirty)
-  }, [dirty, onDirty])
+    onState({ dirty, saving })
+  }, [dirty, saving, onState])
 
   /** For each check, the names it uses that no earlier step captures. */
   const captured = new Set<string>()
@@ -61,7 +67,7 @@ export function TestEditor(props: { test: TestCase; onClose: () => void; onSaved
       <form className="flex flex-col gap-5" onSubmit={(e) => (e.preventDefault(), void save())}>
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <Button type="button" variant="ghost" size="xs" className="-ml-2 mb-1 text-muted-foreground" onClick={onClose}>
+            <Button type="button" variant="ghost" size="xs" className="-ml-2 mb-1 text-muted-foreground" disabled={saving} onClick={onClose}>
               <ArrowLeft />
               Back to tests
             </Button>

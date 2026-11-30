@@ -27,6 +27,8 @@ export function RecordingView(props: {
 }) {
   const { session, steps, browserClosed, paused, setPaused } = props
   const [judging, setJudging] = useState(false)
+  /** The QA note as typed, kept when going back to the recording. Null until edited. */
+  const [qaDraft, setQaDraft] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -130,6 +132,8 @@ export function RecordingView(props: {
         <ErrorText>{error}</ErrorText>
         {judging ? (
           <Judge
+            qaDraft={qaDraft}
+            setQaDraft={setQaDraft}
             session={session}
             steps={steps}
             onBack={() => setJudging(false)}
@@ -496,12 +500,16 @@ function Judge(props: {
   busy: boolean
   onBack: () => void
   onFinish: (req: { verdict: 'pass' | 'fail'; qaNote: string; saveTest: boolean }) => void
+  qaDraft: string | null
+  setQaDraft: (note: string) => void
 }) {
   const { steps } = props
   const checks = steps.filter((s): s is CheckStep => s.type === 'check')
   const unmet = checks.filter((s) => s.result && !s.result.ok)
   const [failing, setFailing] = useState(unmet.length > 0)
-  const [qaNote, setQaNote] = useState(() => unmet.map((s) => `Check not met: ${resultText(s.match, s.result!)}.`).join('\n'))
+  // Starts from the unmet checks until the user edits it.
+  const qaNote = props.qaDraft ?? unmet.map((s) => `Check not met: ${resultText(s.match, s.result!)}.`).join('\n')
+  const setQaNote = props.setQaDraft
 
   return (
     <div>

@@ -154,8 +154,12 @@ export function NewRecordingDialog(props: {
                     size="sm"
                     onClick={async () => {
                       setDbStatus('Testing…')
-                      const r = await api.invoke<{ ok: boolean; error?: string }>('db:test', db)
-                      setDbStatus(r.ok ? 'Connected.' : `Failed: ${r.error}`)
+                      try {
+                        const r = await api.invoke<{ ok: boolean; error?: string }>('db:test', db)
+                        setDbStatus(r.ok ? 'Connected.' : `Failed: ${r.error}`)
+                      } catch (err) {
+                        setDbStatus(`Failed: ${errorText(err)}`)
+                      }
                     }}
                   >
                     Test connection

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import type { ReplayResult, TestCase, TestEnvironment, TestSuite } from '../../../shared/types'
 import { allPlaces, api, browserLabel, checkCount, errorText, findPlace, formatDate, NO_SUITE, placeFromValue, placePath, placeValueOf, plural } from '@/lib/app'
@@ -42,9 +42,9 @@ export function TestsView(props: {
   /** Resolved by App, so it always names a suite or group that exists. */
   scope: Scope
   setScope: (s: Scope) => void
-  /** Changes when the user navigates to the Tests tab, which closes the editor. */
-  navKey: number
-  onChange: () => Promise<void>
+  /** Set here so App can leave the editor before showing other tests. */
+  leaveEditor: MutableRefObject<() => Promise<boolean>>
+  onChange: () => Promise<unknown>
 }) {
   const { suites, tests, onChange } = props
   const [running, setRunning] = useState<string | null>(null)
@@ -58,22 +58,23 @@ export function TestsView(props: {
   const [suiteResults, setSuiteResults] = useState<Record<string, SuiteResult>>({})
   const stopSuite = useRef(false)
   const [editing, setEditing] = useState<TestCase | null>(null)
-  /** The editor has unsaved changes. */
-  const editorDirty = useRef(false)
+  /** Whether the editor has unsaved changes, and is saving them. */
+  const editorState = useRef({ dirty: false, saving: false })
   const [error, setError] = useState('')
   const [confirmDialog, confirm] = useConfirm()
   /** The ⋯ button of the last menu opened, to return focus to after a dialog it opened. */
   const menuTrigger = useRef<HTMLButtonElement | null>(null)
 
-  // Navigating to the Tests tab leaves the editor, after asking if there are unsaved changes.
-  const closeEditor = useRef(async () => {})
-  closeEditor.current = async () => {
-    if (!editing) return
-    if (editorDirty.current && !(await confirm({ title: 'Discard your changes to this test?', action: 'Discard changes' }))) return
-    editorDirty.current = false
+  /** Leaves the editor, asking first if it has unsaved changes. Stays while it's saving. */
+  const leaveEditor = async (): Promise<boolean> => {
+    if (!editing) return true
+    if (editorState.current.saving) return false
+    if (editorState.current.dirty && !(await confirm({ title: 'Discard your changes to this test?', action: 'Discard changes' }))) return false
+    editorState.current = { dirty: false, saving: false }
     setEditing(null)
+    return true
   }
-  useEffect(() => void closeEditor.current(), [props.navKey])
+  props.leaveEditor.current = leaveEditor
 
   // Dialogs
   const [newGroup, setNewGroup] = useState<{ suiteId: string; name: string } | null>(null)
@@ -151,14 +152,11 @@ export function TestsView(props: {
         <TestEditor
           key={editing.id}
           test={editing}
-          onDirty={(d) => void (editorDirty.current = d)}
-          onClose={() => {
-            editorDirty.current = false
-            setEditing(null)
-          }}
+          onState={(s) => void (editorState.current = s)}
+          onClose={() => void leaveEditor()}
           onSaved={async (t) => {
             setResults(({ [t.id]: _old, ...rest }) => rest) // the last result was for the old steps
-            editorDirty.current = false
+            editorState.current = { dirty: false, saving: false }
             setEditing(null)
             await onChange()
           }}
@@ -221,7 +219,8 @@ export function TestsView(props: {
           </Button>
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="icon-sm" aria-label={`More actions for ${t.name}`} onClick={(e) => (menuTrigger.current = e.currentTarget)}>
+              <Button variant="outline" size="icon-sm" aria-label={`More actions for ${t.name}`} onPointerDown={(e) => (menuTrigger.current = e.currentTarget)}
+                onKeyDown={(e) => (menuTrigger.current = e.currentTarget)}>
                 <Ellipsis />
               </Button>
             </DropdownMenuTrigger>
@@ -361,7 +360,8 @@ export function TestsView(props: {
           onAddEnv={() => setEnvForm({ suiteId: suite.id, name: '', baseUrl: '' })}
           onEditEnv={(env) => setEnvForm({ suiteId: suite.id, env, name: env.name, baseUrl: env.baseUrl })}
           onDeleteEnv={async (env) => {
-            if (await confirm({ title: `Delete the “${env.name}” environment?`, action: 'Delete environment' }))
+            const toggle = document.getElementById(`envs-${suite.id}`)
+            if (await confirm({ title: `Delete the “${env.name}” environment?`, action: 'Delete environment', returnFocus: toggle }))
               await act(() => api.invoke('environments:delete', { suiteId: suite.id, id: env.id }))
           }}
         />
@@ -530,7 +530,7 @@ function SuiteRunBar(props: {
             </Select>
           </div>
         )}
-        <Button variant="ghost" size="sm" aria-expanded={envs.length ? props.showEnvs : undefined} onClick={envs.length ? props.onToggleEnvs : props.onAddEnv}>
+        <Button id={`envs-${props.suite.id}`} variant="ghost" size="sm" aria-expanded={envs.length ? props.showEnvs : undefined} onClick={envs.length ? props.onToggleEnvs : props.onAddEnv}>
           <Globe />
           {envs.length ? `Environments (${envs.length})` : 'Add environment'}
         </Button>
