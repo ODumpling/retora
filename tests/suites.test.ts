@@ -36,9 +36,36 @@ describe('suites and groups', () => {
 
     const t = test()
     await store.saveTest(t)
-    expect((await store.moveTest(t.id, eggs.id)).groupId).toBe(eggs.id)
-    expect((await store.getTest(t.id)).groupId).toBe(eggs.id)
-    expect('groupId' in (await store.moveTest(t.id, null))).toBe(false)
+    expect(await store.moveTest(t.id, { suiteId: farm.id, groupId: eggs.id })).toMatchObject({ suiteId: farm.id, groupId: eggs.id })
+    expect(await store.getTest(t.id)).toMatchObject({ suiteId: farm.id, groupId: eggs.id })
+    // in the suite itself, without a group
+    const inSuite = await store.moveTest(t.id, { suiteId: farm.id })
+    expect(inSuite.suiteId).toBe(farm.id)
+    expect('groupId' in inSuite).toBe(false)
+    const out = await store.moveTest(t.id, null)
+    expect('suiteId' in out || 'groupId' in out).toBe(false)
+  })
+
+  it('refuses a place that no longer exists', async () => {
+    const farm = await store.createSuite('Farm House')
+    const barn = await store.createSuite('Barn')
+    const eggs = await store.createGroup(farm.id, 'Eggs')
+    const t = test()
+    await store.saveTest(t)
+    await expect(store.moveTest(t.id, { suiteId: 'gone' })).rejects.toThrow('That suite no longer exists.')
+    // a group must be in the suite named with it
+    await expect(store.moveTest(t.id, { suiteId: barn.id, groupId: eggs.id })).rejects.toThrow('That group no longer exists.')
+  })
+
+  it('keeps a suite that holds tests outside its groups', async () => {
+    const farm = await store.createSuite('Farm House')
+    const t = test()
+    await store.saveTest(t)
+    await store.moveTest(t.id, { suiteId: farm.id })
+    await expect(store.deleteSuite(farm.id)).rejects.toThrow('“Farm House” has tests. Move or delete them first.')
+    await store.moveTest(t.id, null)
+    await store.deleteSuite(farm.id)
+    expect(await store.listSuites()).toEqual([])
   })
 
   it('rejects blank and duplicate names', async () => {
@@ -67,7 +94,7 @@ describe('suites and groups', () => {
     await store.deleteTest(t.id)
     await store.deleteSuite(farm.id)
     expect(await store.listSuites()).toEqual([])
-    await expect(store.moveTest(t.id, eggs.id)).rejects.toThrow('That group no longer exists.')
+    await expect(store.moveTest(t.id, { suiteId: farm.id, groupId: eggs.id })).rejects.toThrow('That suite no longer exists.')
   })
 
   it('applies concurrent changes one after another', async () => {

@@ -280,26 +280,30 @@ it('groups tests in suites and groups', async () => {
   await ui.getByLabel('Test name').fill('Add an egg to the basket')
   await ui.getByLabel('Start URL').fill(site.url + 'shop')
   await ui.getByText('In-app browser', { exact: true }).click()
-  await ui.getByLabel('Group', { exact: true }).selectOption({ label: 'Eggs' })
+  await ui.getByLabel('Suite', { exact: true }).selectOption({ label: 'Farm House › Eggs' })
   const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
   await browserWin.waitForSelector('#price')
-  await ui.getByText('Farm House › Eggs').waitFor()
+  await ui.locator('.sub', { hasText: 'Farm House › Eggs' }).waitFor()
   await browserWin.click('#buy')
   await ui.waitForSelector('.steps li:nth-child(2)')
   await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
 
-  // saved under Farm House › Eggs; earlier tests are ungrouped
+  // saved under Farm House › Eggs; earlier tests are in no suite
   await eggs.locator('.list li', { hasText: 'Add an egg to the basket' }).waitFor()
-  await ui.getByRole('region', { name: 'Ungrouped' }).locator('li', { hasText: 'Order as Grace' }).waitFor()
+  await ui.getByRole('region', { name: 'No suite' }).locator('li', { hasText: 'Order as Grace' }).waitFor()
   if (shots) await ui.screenshot({ path: join(shots, '13-suites.png') })
   await eggs.getByRole('button', { name: 'Delete group Eggs' }).click()
   await ui.getByText('“Eggs” has tests. Move or delete them first.').waitFor()
 
-  // move an older test into the group, and the new one out of it
-  await ui.getByLabel('Group for Order as Grace').selectOption({ label: 'Eggs' })
+  // move an older test into the group, and the new one into the suite without a group, then out of it
+  await ui.getByLabel('Suite for Order as Grace').selectOption({ label: 'Farm House › Eggs' })
   await eggs.locator('li', { hasText: 'Order as Grace' }).waitFor()
-  await ui.getByLabel('Group for Add an egg to the basket').selectOption({ label: 'No group' })
-  await ui.getByRole('region', { name: 'Ungrouped' }).locator('li', { hasText: 'Add an egg to the basket' }).waitFor()
+  await ui.getByLabel('Suite for Add an egg to the basket').selectOption({ label: 'Farm House' })
+  await farm.locator(':scope > .list li', { hasText: 'Add an egg to the basket' }).waitFor()
+  await farm.getByRole('button', { name: 'Delete suite Farm House' }).click()
+  await ui.getByText('“Farm House” has tests. Move or delete them first.').waitFor()
+  await ui.getByLabel('Suite for Add an egg to the basket').selectOption({ label: 'No suite' })
+  await ui.getByRole('region', { name: 'No suite' }).locator('li', { hasText: 'Add an egg to the basket' }).waitFor()
   const eggsRow = eggs.locator('li', { hasText: 'Order as Grace' })
   await eggsRow.getByRole('button', { name: 'Replay', exact: true }).click()
   await eggsRow.locator('.ok:has-text("Passed")').waitFor()

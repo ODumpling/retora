@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { Report, ReportSummary, TestCase, TestEnvironment, TestGroup, TestSuite } from '../shared/types'
+import type { Report, ReportSummary, TestCase, TestEnvironment, TestGroup, TestPlace, TestSuite } from '../shared/types'
 import { renderReportHtml } from './report'
 import { normalizeBaseUrl } from './urls'
 
@@ -68,13 +68,15 @@ export class Store {
     return JSON.parse(text)
   }
 
-  /** Queued, so it answers after suite changes already under way. */
-  hasGroup(groupId: string): Promise<boolean> {
-    return this.serial(() => this.groupExists(groupId))
+  /** Throws unless the suite, and the group in it, exist. Queued, so it answers after suite changes already under way. */
+  checkPlace(place: TestPlace): Promise<void> {
+    return this.serial(() => this.requirePlace(place))
   }
 
-  private async groupExists(groupId: string): Promise<boolean> {
-    return (await this.listSuites()).some((s) => s.groups.some((g) => g.id === groupId))
+  private async requirePlace({ suiteId, groupId }: TestPlace): Promise<void> {
+    const suite = (await this.listSuites()).find((s) => s.id === suiteId)
+    if (!suite) throw new Error('That suite no longer exists.')
+    if (groupId !== undefined && !suite.groups.some((g) => g.id === groupId)) throw new Error('That group no longer exists.')
   }
 
   createSuite(name: string): Promise<TestSuite> {
@@ -95,7 +97,8 @@ export class Store {
     return this.changeSuites(async (suites) => {
       const i = suites.findIndex((s) => s.id === id)
       if (i === -1) return
-      await this.requireEmpty(suites[i].groups, `“${suites[i].name}” has tests. Move or delete them first.`)
+      const groupIds = new Set(suites[i].groups.map((g) => g.id))
+      await this.requireNoTests((t) => t.suiteId === id || (!!t.groupId && groupIds.has(t.groupId)), `“${suites[i].name}” has tests. Move or delete them first.`)
       suites.splice(i, 1)
     })
   }
@@ -115,7 +118,7 @@ export class Store {
       const suite = suites.find((s) => s.id === suiteId)
       const i = suite?.groups.findIndex((g) => g.id === groupId) ?? -1
       if (!suite || i === -1) return
-      await this.requireEmpty([suite.groups[i]], `“${suite.groups[i].name}” has tests. Move or delete them first.`)
+      await this.requireNoTests((t) => t.groupId === groupId, `“${suite.groups[i].name}” has tests. Move or delete them first.`)
       suite.groups.splice(i, 1)
     })
   }
@@ -158,15 +161,13 @@ export class Store {
     })
   }
 
-  /** Puts a test in a group, or takes it out of its group with null. */
-  moveTest(testId: string, groupId: string | null): Promise<TestCase> {
-    // Queued with suite changes, so a group can't be deleted as a test moves into it.
+  /** Puts a test in a suite, or a group in it, or takes it out of any suite with null. */
+  moveTest(testId: string, place: TestPlace | null): Promise<TestCase> {
+    // Queued with suite changes, so a suite or group can't be deleted as a test moves into it.
     return this.serial(async () => {
-      if (groupId !== null && !(await this.groupExists(groupId))) {
-        throw new Error('That group no longer exists.')
-      }
-      const { groupId: _old, ...test } = await this.getTest(testId)
-      const moved: TestCase = groupId === null ? test : { ...test, groupId }
+      if (place) await this.requirePlace(place)
+      const { suiteId: _suite, groupId: _group, ...test } = await this.getTest(testId)
+      const moved: TestCase = { ...test, ...placeFields(place) }
       await this.saveTest(moved)
       return moved
     })
@@ -188,9 +189,8 @@ export class Store {
     return run
   }
 
-  private async requireEmpty(groups: TestGroup[], message: string): Promise<void> {
-    const ids = new Set(groups.map((g) => g.id))
-    if ((await this.listTests()).some((t) => t.groupId && ids.has(t.groupId))) throw new Error(message)
+  private async requireNoTests(holds: (t: TestCase) => boolean, message: string): Promise<void> {
+    if ((await this.listTests()).some(holds)) throw new Error(message)
   }
 
   /** Writes report.json and a self-contained report.html. Returns the HTML path. */
@@ -226,6 +226,12 @@ export class Store {
   async deleteReport(id: string): Promise<void> {
     await rm(join(this.reportsDir, safeId(id)), { recursive: true, force: true })
   }
+}
+
+/** A test's suite and group fields for a place; none for null. */
+export function placeFields(place: TestPlace | null | undefined): Pick<TestCase, 'suiteId' | 'groupId'> {
+  if (!place) return {}
+  return { suiteId: place.suiteId, ...(place.groupId !== undefined ? { groupId: place.groupId } : {}) }
 }
 
 /** Writes a file then renames it into place, so a read never sees half of it. */

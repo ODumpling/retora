@@ -12,7 +12,8 @@ import type {
   Step,
   TestCase,
   TestEdit,
-  TestEnvironment
+  TestEnvironment,
+  TestPlace
 } from '../shared/types'
 import type { BrowserHandle, LaunchOptions } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
@@ -22,7 +23,7 @@ import { Recorder } from './recorder'
 import { redactHeaders } from './report'
 import { readTextNow, replay, StepError, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
-import { Store } from './store'
+import { placeFields, Store } from './store'
 import { normalizeUrl, retarget } from './urls'
 
 export type Launcher = (kind: BrowserKind, opts: LaunchOptions) => Promise<BrowserHandle>
@@ -46,8 +47,8 @@ export class Controller {
   private active?: ActiveRecording
   /** Bumped by cancelRecording so a start still launching its browser gives up. */
   private startGeneration = 0
-  /** The group a starting recording will save into, kept from deletion until the recording is active. */
-  private startingGroupId?: string
+  /** Where a starting recording will save, kept from deletion until the recording is active. */
+  private startingPlace?: TestPlace
   private replaying = false
 
   constructor(
@@ -65,16 +66,18 @@ export class Controller {
     if (!input.name.trim()) throw new Error('Give the test a name.')
     const req = { ...input, name: input.name.trim(), startUrl: normalizeUrl(input.startUrl) }
     const generation = ++this.startGeneration
-    this.startingGroupId = req.groupId
+    this.startingPlace = req.place
     let handle: BrowserHandle
     try {
-      if (req.groupId && !(await this.store.hasGroup(req.groupId))) {
-        throw new Error('That group no longer exists. Pick another.')
+      if (req.place) {
+        await this.store.checkPlace(req.place).catch((err: Error) => {
+          throw new Error(`${err.message} Pick another.`)
+        })
       }
       handle = await this.launch(req.browser, { headless: false })
     } finally {
-      // From here the active recording holds its group (it's set without waiting). A cancelled start's was cleared on cancel.
-      if (generation === this.startGeneration) this.startingGroupId = undefined
+      // From here the active recording holds its place (it's set without waiting). A cancelled start's was cleared on cancel.
+      if (generation === this.startGeneration) this.startingPlace = undefined
     }
     if (generation !== this.startGeneration || this.active) {
       await handle.close()
@@ -107,25 +110,24 @@ export class Controller {
     }
   }
 
-  /** Deletes an empty suite, unless a recording will save into one of its groups. */
+  /** Deletes an empty suite, unless a recording will save into it or one of its groups. */
   async deleteSuite(id: string): Promise<void> {
-    const suite = (await this.store.listSuites()).find((s) => s.id === id)
-    if (suite?.groups.some((g) => this.recordingGroup(g.id))) this.refuseRecordingGroup()
+    if (this.recordingPlaces().some((p) => p.suiteId === id)) {
+      throw new Error('The recording in progress saves into this suite. Finish or discard it first.')
+    }
     await this.store.deleteSuite(id)
   }
 
   /** Deletes an empty group, unless a recording will save into it. */
   async deleteGroup(suiteId: string, groupId: string): Promise<void> {
-    if (this.recordingGroup(groupId)) this.refuseRecordingGroup()
+    if (this.recordingPlaces().some((p) => p.groupId === groupId)) {
+      throw new Error('The recording in progress saves into this group. Finish or discard it first.')
+    }
     await this.store.deleteGroup(suiteId, groupId)
   }
 
-  private recordingGroup(groupId: string): boolean {
-    return groupId === this.startingGroupId || groupId === this.active?.req.groupId
-  }
-
-  private refuseRecordingGroup(): never {
-    throw new Error('The recording in progress saves into this group. Finish or discard it first.')
+  private recordingPlaces(): TestPlace[] {
+    return [this.startingPlace, this.active?.req.place].filter((p): p is TestPlace => !!p)
   }
 
   /** Waits for the user to click an element in the recorded page. Null if they cancel. */
@@ -255,7 +257,7 @@ export class Controller {
       test = {
         id: (a.testId ??= Store.newId()),
         name: a.req.name,
-        ...(a.req.groupId ? { groupId: a.req.groupId } : {}),
+        ...placeFields(a.req.place),
         startUrl: a.req.startUrl,
         browser: a.req.browser,
         // Rects, spans and check results describe this run only; a replay has its own layout, timing and data.
@@ -289,7 +291,7 @@ export class Controller {
 
   async cancelRecording(): Promise<void> {
     this.startGeneration++
-    this.startingGroupId = undefined
+    this.startingPlace = undefined
     const a = this.active
     this.active = undefined
     a?.recorder.cancelPick()
@@ -369,7 +371,10 @@ export class Controller {
 
   /** An environment of the suite the test is in. */
   private async findEnvironment(test: TestCase, environmentId: string): Promise<TestEnvironment> {
-    const suite = (await this.store.listSuites()).find((s) => s.groups.some((g) => g.id === test.groupId))
+    // A test saved before suite-only tests existed has a group id only.
+    const suite = (await this.store.listSuites()).find((s) =>
+      test.suiteId !== undefined ? s.id === test.suiteId : s.groups.some((g) => g.id === test.groupId)
+    )
     const env = suite?.environments?.find((e) => e.id === environmentId)
     if (!env) throw new Error(`That environment no longer exists, or “${test.name}” isn’t in its suite.`)
     return env

@@ -16,6 +16,7 @@ import type {
   TestCase,
   TestEdit,
   TestEnvironment,
+  TestPlace,
   TestSuite
 } from '../../shared/types'
 
@@ -94,7 +95,8 @@ function NavButton(props: { active: boolean; onClick: () => void; count?: number
 
 function RecordView({ suites, onFinished }: { suites: TestSuite[]; onFinished: (r: RecordFinishResult) => void }) {
   const [name, setName] = useState('')
-  const [groupId, setGroupId] = useState('')
+  /** Encoded as in PlaceSelect. */
+  const [placeValue, setPlaceValue] = useState('')
   const [startUrl, setStartUrl] = useState('')
   const [browser, setBrowser] = useState<BrowserKind>('chrome')
   const [network, setNetwork] = useState(true)
@@ -137,7 +139,7 @@ function RecordView({ suites, onFinished }: { suites: TestSuite[]; onFinished: (
     run(async () => {
       const req: RecordStartRequest = {
         name,
-        ...(groupId && findGroup(suites, groupId) ? { groupId } : {}),
+        ...(placeFromValue(suites, placeValue) ? { place: placeFromValue(suites, placeValue)! } : {}),
         startUrl,
         browser,
         capture: { network, database: useDb ? db : null }
@@ -175,7 +177,7 @@ function RecordView({ suites, onFinished }: { suites: TestSuite[]; onFinished: (
         <header className="head">
           <div>
             <h1>{name}</h1>
-            {groupId && findGroup(suites, groupId) && <p className="sub">{groupPath(suites, groupId)}</p>}
+            {placeFromValue(suites, placeValue) && <p className="sub">{placePath(findPlace(suites, placeFromValue(suites, placeValue)!)!)}</p>}
             <p className="sub">
               {browserClosed ? (
                 <>The browser was closed. You can still mark the result.</>
@@ -312,11 +314,9 @@ function RecordView({ suites, onFinished }: { suites: TestSuite[]; onFinished: (
           <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Add an egg to the basket" />
         </label>
         <div className="field">
-          <label htmlFor="record-group">Group</label>
-          <GroupSelect id="record-group" suites={suites} value={findGroup(suites, groupId) ? groupId : ''} disabled={busy} onChange={setGroupId} />
-          {!suites.some((s) => s.groups.length) && (
-            <span className="muted hint">To group tests, create a suite and a group in the Tests tab.</span>
-          )}
+          <label htmlFor="record-place">Suite</label>
+          <PlaceSelect id="record-place" suites={suites} value={placeFromValue(suites, placeValue) ? placeValue : ''} disabled={busy} onChange={setPlaceValue} />
+          {suites.length === 0 && <span className="muted hint">To organise tests, create a suite in the Tests tab.</span>}
         </div>
         <label>
           Start URL
@@ -607,34 +607,50 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
 
 const checkCount = (t: TestCase): number => t.steps.filter((s) => s.type === 'check').length
 
-function findGroup(suites: TestSuite[], groupId: string | undefined): { suite: TestSuite; group: TestSuite['groups'][number] } | undefined {
+interface FoundPlace {
+  suite: TestSuite
+  group?: TestSuite['groups'][number]
+}
+
+/** The suite, and group if any, of a place that still exists. */
+function findPlace(suites: TestSuite[], place: Partial<TestPlace>): FoundPlace | undefined {
+  // A test saved before suite-only tests existed has a group id only.
   for (const suite of suites) {
-    const group = suite.groups.find((g) => g.id === groupId)
+    if (place.suiteId !== undefined && suite.id !== place.suiteId) continue
+    const group = suite.groups.find((g) => g.id === place.groupId)
     if (group) return { suite, group }
   }
+  const suite = suites.find((s) => s.id === place.suiteId)
+  return suite && { suite }
 }
 
-const groupPath = (suites: TestSuite[], groupId: string): string => {
-  const found = findGroup(suites, groupId)
-  return found ? `${found.suite.name} › ${found.group.name}` : ''
+const placePath = ({ suite, group }: FoundPlace): string => (group ? `${suite.name} › ${group.name}` : suite.name)
+
+/** A place as a select value: `suiteId` or `suiteId/groupId`. The empty value is no suite. */
+const placeValueOf = (found: FoundPlace | undefined): string => (found ? (found.group ? `${found.suite.id}/${found.group.id}` : found.suite.id) : '')
+
+function placeFromValue(suites: TestSuite[], value: string): TestPlace | null {
+  const [suiteId, groupId] = value.split('/')
+  const found = suiteId ? findPlace(suites, { suiteId, groupId }) : undefined
+  if (!found || (groupId && !found.group)) return null
+  return found.group ? { suiteId: found.suite.id, groupId: found.group.id } : { suiteId: found.suite.id }
 }
 
-/** Picks a group, by suite. The empty value is no group. */
-function GroupSelect(props: { id?: string; label?: string; suites: TestSuite[]; value: string; disabled?: boolean; onChange: (groupId: string) => void }) {
+/** Picks a suite, or a group in one. */
+function PlaceSelect(props: { id?: string; label?: string; suites: TestSuite[]; value: string; disabled?: boolean; onChange: (value: string) => void }) {
   return (
     <select id={props.id} aria-label={props.label} value={props.value} disabled={props.disabled} onChange={(e) => props.onChange(e.target.value)}>
-      <option value="">No group</option>
-      {props.suites
-        .filter((s) => s.groups.length)
-        .map((s) => (
-          <optgroup key={s.id} label={s.name}>
-            {s.groups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-          </optgroup>
-        ))}
+      <option value="">No suite</option>
+      {props.suites.flatMap((suite) => [
+        <option key={suite.id} value={placeValueOf({ suite })}>
+          {placePath({ suite })}
+        </option>,
+        ...suite.groups.map((group) => (
+          <option key={group.id} value={placeValueOf({ suite, group })}>
+            {placePath({ suite, group })}
+          </option>
+        ))
+      ])}
     </select>
   )
 }
@@ -758,7 +774,7 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
 
   /** The environment picked for the test's suite, if any. */
   const envFor = (t: TestCase): TestEnvironment | undefined => {
-    const suite = findGroup(suites, t.groupId)?.suite
+    const suite = findPlace(suites, t)?.suite
     return suite?.environments?.find((e) => e.id === envChoice[suite.id])
   }
 
@@ -782,7 +798,7 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
 
   /** Replays every test in the suite, one after another, headless. */
   const runSuite = async (suite: TestSuite): Promise<void> => {
-    const suiteTests = suite.groups.flatMap((g) => inGroup(g.id))
+    const suiteTests = inSuite(suite.id)
     const env = suite.environments?.find((e) => e.id === envChoice[suite.id])
     stopSuite.current = false
     setSuiteResults(({ [suite.id]: _old, ...rest }) => rest)
@@ -827,8 +843,16 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
     await onChange()
   }
 
-  const inGroup = (groupId: string): TestCase[] => tests.filter((t) => t.groupId === groupId)
-  const ungrouped = tests.filter((t) => !findGroup(suites, t.groupId))
+  const placed = tests.map((t) => ({ test: t, place: findPlace(suites, t) }))
+  const inGroup = (groupId: string): TestCase[] => placed.filter(({ place }) => place?.group?.id === groupId).map(({ test }) => test)
+  const inSuiteOnly = (suiteId: string): TestCase[] =>
+    placed.filter(({ place }) => place?.suite.id === suiteId && !place.group).map(({ test }) => test)
+  const noSuite = placed.filter(({ place }) => !place).map(({ test }) => test)
+  /** The suite's tests in the order they're listed: its own, then each group's. */
+  const inSuite = (suiteId: string): TestCase[] => {
+    const suite = suites.find((s) => s.id === suiteId)
+    return suite ? [...inSuiteOnly(suiteId), ...suite.groups.flatMap((g) => inGroup(g.id))] : []
+  }
 
   const row = (t: TestCase) => {
     const r = results[t.id]
@@ -889,13 +913,13 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
             </div>
           )}
         </div>
-        {suites.some((s) => s.groups.length) && (
-          <GroupSelect
-            label={`Group for ${t.name}`}
+        {suites.length > 0 && (
+          <PlaceSelect
+            label={`Suite for ${t.name}`}
             suites={suites}
-            value={findGroup(suites, t.groupId) ? t.groupId! : ''}
+            value={placeValueOf(findPlace(suites, t))}
             disabled={running === t.id || suiteRun !== null}
-            onChange={(groupId) => act(() => api.invoke('tests:move', { testId: t.id, groupId: groupId || null }))}
+            onChange={(value) => act(() => api.invoke('tests:move', { testId: t.id, place: placeFromValue(suites, value) }))}
           />
         )}
         <button className="primary" disabled={busy} onClick={() => runTest(t, false)} title={envFor(t) ? `Replay on ${envFor(t)!.name}` : undefined}>
@@ -955,102 +979,108 @@ function TestsView({ suites, tests, onChange }: { suites: TestSuite[]; tests: Te
       {suites.length === 0 && tests.length === 0 && (
         <p className="empty">No tests yet. Record a run and mark it passed to save it here. Create a suite to group your tests.</p>
       )}
-      {suites.map((suite) => (
-        <section key={suite.id} className="suite" aria-labelledby={`suite-${suite.id}`}>
-          <header className="row">
-            <h2 id={`suite-${suite.id}`} className="grow">
-              {suite.name}
-            </h2>
-            <button className="ghost" aria-label={`New group in ${suite.name}`} onClick={() => setAdding(suite.id)}>
-              New group
-            </button>
-            <button className="ghost" aria-label={`New environment in ${suite.name}`} onClick={() => setEnvForm({ suiteId: suite.id })}>
-              New environment
-            </button>
-            <button
-              className="ghost"
-              aria-label={`Delete suite ${suite.name}`}
-              // Only an empty suite is deleted, so there's nothing to confirm.
-              onClick={() => act(() => api.invoke('suites:delete', suite.id))}
-            >
-              Delete suite
-            </button>
-          </header>
-          {adding === suite.id && (
-            <NameForm
-              label="Group name"
-              placeholder="Eggs"
-              submit="Create group"
-              onCancel={() => setAdding(null)}
-              onSubmit={async (name) => {
-                await api.invoke('groups:create', { suiteId: suite.id, name })
-                setAdding(null)
-                await onChange()
+      {suites.map((suite) => {
+        const suiteTests = inSuiteOnly(suite.id)
+        return (
+          <section key={suite.id} className="suite" aria-labelledby={`suite-${suite.id}`}>
+            <header className="row">
+              <h2 id={`suite-${suite.id}`} className="grow">
+                {suite.name}
+              </h2>
+              <button className="ghost" aria-label={`New group in ${suite.name}`} onClick={() => setAdding(suite.id)}>
+                New group
+              </button>
+              <button className="ghost" aria-label={`New environment in ${suite.name}`} onClick={() => setEnvForm({ suiteId: suite.id })}>
+                New environment
+              </button>
+              <button
+                className="ghost"
+                aria-label={`Delete suite ${suite.name}`}
+                // Only an empty suite is deleted, so there's nothing to confirm.
+                onClick={() => act(() => api.invoke('suites:delete', suite.id))}
+              >
+                Delete suite
+              </button>
+            </header>
+            {adding === suite.id && (
+              <NameForm
+                label="Group name"
+                placeholder="Eggs"
+                submit="Create group"
+                onCancel={() => setAdding(null)}
+                onSubmit={async (name) => {
+                  await api.invoke('groups:create', { suiteId: suite.id, name })
+                  setAdding(null)
+                  await onChange()
+                }}
+              />
+            )}
+            {envForm?.suiteId === suite.id && (
+              <EnvironmentForm
+                key={envForm.env?.id ?? 'new'}
+                initial={envForm.env}
+                onCancel={() => setEnvForm(null)}
+                onSubmit={async (env) => {
+                  if (envForm.env) await api.invoke('environments:update', { suiteId: suite.id, id: envForm.env.id, ...env })
+                  else {
+                    const created = await api.invoke<TestEnvironment>('environments:create', { suiteId: suite.id, ...env })
+                    setEnvChoice((prev) => ({ ...prev, [suite.id]: created.id }))
+                  }
+                  setEnvForm(null)
+                  await onChange()
+                }}
+              />
+            )}
+            <SuiteRunBar
+              suite={suite}
+              testCount={inSuite(suite.id).length}
+              envId={suite.environments?.some((e) => e.id === envChoice[suite.id]) ? envChoice[suite.id] : ''}
+              onPickEnv={(id) => setEnvChoice((prev) => ({ ...prev, [suite.id]: id }))}
+              busy={busy}
+              run={suiteRun?.suiteId === suite.id ? suiteRun : null}
+              result={suiteResults[suite.id]}
+              onRun={() => runSuite(suite)}
+              onStop={() => (stopSuite.current = true)}
+              onEdit={(env) => setEnvForm({ suiteId: suite.id, env })}
+              onDelete={async (env) => {
+                if (confirm(`Delete the “${env.name}” environment?`)) await act(() => api.invoke('environments:delete', { suiteId: suite.id, id: env.id }))
               }}
             />
-          )}
-          {envForm?.suiteId === suite.id && (
-            <EnvironmentForm
-              key={envForm.env?.id ?? 'new'}
-              initial={envForm.env}
-              onCancel={() => setEnvForm(null)}
-              onSubmit={async (env) => {
-                if (envForm.env) await api.invoke('environments:update', { suiteId: suite.id, id: envForm.env.id, ...env })
-                else {
-                  const created = await api.invoke<TestEnvironment>('environments:create', { suiteId: suite.id, ...env })
-                  setEnvChoice((prev) => ({ ...prev, [suite.id]: created.id }))
-                }
-                setEnvForm(null)
-                await onChange()
-              }}
-            />
-          )}
-          <SuiteRunBar
-            suite={suite}
-            testCount={suite.groups.reduce((n, g) => n + inGroup(g.id).length, 0)}
-            envId={suite.environments?.some((e) => e.id === envChoice[suite.id]) ? envChoice[suite.id] : ''}
-            onPickEnv={(id) => setEnvChoice((prev) => ({ ...prev, [suite.id]: id }))}
-            busy={busy}
-            run={suiteRun?.suiteId === suite.id ? suiteRun : null}
-            result={suiteResults[suite.id]}
-            onRun={() => runSuite(suite)}
-            onStop={() => (stopSuite.current = true)}
-            onEdit={(env) => setEnvForm({ suiteId: suite.id, env })}
-            onDelete={async (env) => {
-              if (confirm(`Delete the “${env.name}” environment?`)) await act(() => api.invoke('environments:delete', { suiteId: suite.id, id: env.id }))
-            }}
-          />
-          {suite.groups.length === 0 && adding !== suite.id && <p className="muted">No groups yet. Add one, such as “Eggs”, to put tests in.</p>}
-          {suite.groups.map((group) => {
-            const groupTests = inGroup(group.id)
-            return (
-              <section key={group.id} className="group" aria-labelledby={`group-${group.id}`}>
-                <header className="row">
-                  <h3 id={`group-${group.id}`} className="grow">
-                    {group.name} <span className="count">{groupTests.length}</span>
-                  </h3>
-                  <button
-                    className="link"
-                    aria-label={`Delete group ${group.name}`}
-                    onClick={() => act(() => api.invoke('groups:delete', { suiteId: suite.id, groupId: group.id }))}
-                  >
-                    Delete group
-                  </button>
-                </header>
-                {groupTests.length ? (
-                  <ul className="list">{groupTests.map(row)}</ul>
-                ) : (
-                  <p className="muted">No tests in this group. Pick it when you record, or move a test here.</p>
-                )}
-              </section>
-            )
-          })}
-        </section>
-      ))}
-      {ungrouped.length > 0 && (
-        <section className="suite" aria-labelledby={suites.length > 0 ? 'ungrouped' : undefined}>
-          {suites.length > 0 && <h2 id="ungrouped">Ungrouped</h2>}
-          <ul className="list">{ungrouped.map(row)}</ul>
+            {suiteTests.length > 0 && <ul className="list">{suiteTests.map(row)}</ul>}
+            {suiteTests.length === 0 && suite.groups.length === 0 && adding !== suite.id && (
+              <p className="muted">No tests yet. Pick this suite when you record, or move a test here. Add groups, such as “Eggs”, to sort its tests.</p>
+            )}
+            {suite.groups.map((group) => {
+              const groupTests = inGroup(group.id)
+              return (
+                <section key={group.id} className="group" aria-labelledby={`group-${group.id}`}>
+                  <header className="row">
+                    <h3 id={`group-${group.id}`} className="grow">
+                      {group.name} <span className="count">{groupTests.length}</span>
+                    </h3>
+                    <button
+                      className="link"
+                      aria-label={`Delete group ${group.name}`}
+                      onClick={() => act(() => api.invoke('groups:delete', { suiteId: suite.id, groupId: group.id }))}
+                    >
+                      Delete group
+                    </button>
+                  </header>
+                  {groupTests.length ? (
+                    <ul className="list">{groupTests.map(row)}</ul>
+                  ) : (
+                    <p className="muted">No tests in this group. Pick it when you record, or move a test here.</p>
+                  )}
+                </section>
+              )
+            })}
+          </section>
+        )
+      })}
+      {noSuite.length > 0 && (
+        <section className="suite" aria-labelledby={suites.length > 0 ? 'no-suite' : undefined}>
+          {suites.length > 0 && <h2 id="no-suite">No suite</h2>}
+          <ul className="list">{noSuite.map(row)}</ul>
         </section>
       )}
     </section>
