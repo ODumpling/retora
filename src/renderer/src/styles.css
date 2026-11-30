@@ -107,3 +107,19 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 .grow { flex: 1; min-width: 0; }
 .title { font-weight: 600; }
 .note { margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.steps li.unmet .tag { color: var(--danger); }
+.steps li.met .tag { color: var(--ok); }
+.steps li .desc { flex: 1; min-width: 0; }
+.verdictline { display: block; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 12.5px; }
+.pickbox { display: flex; flex-direction: column; gap: 10px; margin: 0 0 20px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.pickbox label { display: flex; flex-direction: column; gap: 6px; font-weight: 550; }
+.pickbox .row { align-items: flex-end; }
+.pickbox .row.end { justify-content: flex-end; }
+.pickbox .hint { margin: 0; font-size: 12.5px; }
+.pickbox code, .pickbox .value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
+.pickbox .value { color: var(--fg); }
+.chips { align-items: center !important; }
+button.chip { border: 1px solid var(--line); background: var(--accent-soft); border-radius: 999px; padding: 2px 10px; cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.pickbox.row { flex-direction: row; align-items: center; }
+.failbox .hint { margin: 0; font-size: 12.5px; }

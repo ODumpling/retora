@@ -6,12 +6,15 @@ Record, judge and replay browser tests. Electron app for macOS and Windows.
 
 1. **Record** – pick Google Chrome, Microsoft Edge or the in-app browser, enter a start URL and use the site. Clicks, typing, selects and Enter presses are recorded as steps.
 2. **Judge** – mark the run **passed** to save it as a replayable test, or **failed** to write a QA note and generate a report.
+   While recording, **Capture a value** and **Add a check** let you click an element in the page. A capture remembers what it shows as `{{name}}` (say `{{price}}` on a product page); a check says what an element must show (say `Total: {{price}}` at checkout). Checks are the test's acceptance criteria. When a check's text contains a captured value it is linked automatically, and on replay the value is read again, so the test follows the data instead of a fixed £100. **Check the whole page** checks all of the page's text without picking an element. A check can also say text must *not* appear: for example, after logging in, the page doesn't show "Wrong email or password". On replay, that text must stay off the page for 1.5 seconds, so an error that arrives a moment late still fails the check. A run with an unmet check can't be marked passed. Mark it failed for a report, or **Mark failed and save test** to also keep it as a test that fails on replay until the page meets its checks.
 3. **Replay** – rerun saved tests from the Tests tab. A failed replay creates a report pointing at the failing step.
 
 Reports are self-contained HTML files with the QA note and two views of the run:
 
 - **Step-by-step guide** – each step with a picture of the page at that moment and the clicked or typed-in element outlined.
 - **Video** – a playback of the screen with the current step captioned; jump to any step from the list below it. Idle stretches are shortened to 2 seconds.
+
+Reports list the acceptance criteria as met, not met or not checked, with what each check expected, what the page showed and which captured values it used.
 
 They also include a screenshot at failure and, if enabled when recording:
 

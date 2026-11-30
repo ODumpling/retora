@@ -1,12 +1,16 @@
+import { excerpt, fillTemplate, isValidName, normalizeText, PAGE, referencedNames, textMatches } from '../shared/checks'
 import type {
   BrowserKind,
   CaptureOptions,
+  NewCheckStep,
+  PickedElement,
   RecordFinishRequest,
   RecordFinishResult,
   RecordStartRequest,
   ReplayResult,
   Report,
-  Step
+  Step,
+  TestCase
 } from '../shared/types'
 import type { BrowserHandle } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
@@ -14,7 +18,7 @@ import { snapshotDatabase } from './db'
 import { NetworkCapture } from './network'
 import { Recorder } from './recorder'
 import { redactHeaders } from './report'
-import { replay, StepError } from './replayer'
+import { readTextNow, replay, StepError, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
 import { Store } from './store'
 
@@ -28,6 +32,8 @@ interface ActiveRecording {
   network?: NetworkCapture
   screencast: Screencast
   closed: boolean
+  /** Id of the test this recording saves as, kept so a retried save overwrites rather than duplicates it. */
+  testId?: string
 }
 
 export function normalizeUrl(input: string): string {
@@ -77,6 +83,7 @@ export class Controller {
     this.active = active
     handle.onClosed(() => {
       active.closed = true
+      recorder.cancelPick()
       if (this.active === active) this.emit('record:closed')
     })
     recorder.onStep((step) => {
@@ -97,14 +104,100 @@ export class Controller {
     }
   }
 
-  async finishRecording({ verdict, qaNote }: RecordFinishRequest): Promise<RecordFinishResult> {
+  /** Waits for the user to click an element in the recorded page. Null if they cancel. */
+  async pickElement(mode: 'capture' | 'check'): Promise<PickedElement | null> {
+    const a = this.requireOpenRecording()
+    await a.handle.session.send('Page.bringToFront').catch(() => undefined)
+    const picked = await a.recorder.pick(mode === 'capture' ? 'Click the value to remember' : 'Click what the page must show')
+    return picked && { ...picked, text: normalizeText(picked.text) }
+  }
+
+  cancelPick(): void {
+    this.active?.recorder.cancelPick()
+  }
+
+  /** The whole page as a checkable element, for checks on text that may be anywhere or nowhere. */
+  async pageText(): Promise<PickedElement> {
+    const a = this.requireOpenRecording()
+    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
+    return { selector: PAGE, text: await readTextNow(a.handle.session, PAGE) }
+  }
+
+  /** Adds a capture or check to the recording. A check is judged against what the page showed when picked. */
+  addStep(input: NewCheckStep): Step {
+    const a = this.requireOpenRecording()
+    const vars = capturedValues(a.recorder.steps)
+    let step: Step
+    if (input.type === 'capture') {
+      const name = input.name.trim()
+      if (!isValidName(name)) throw new Error('Name the value with letters, digits, _ or -, starting with a letter.')
+      if (name in vars) throw new Error(`A value is already captured as {{${name}}}.`)
+      if (!normalizeText(input.value)) throw new Error('That element shows no text to capture.')
+      step = { type: 'capture', selector: input.selector, name, value: normalizeText(input.value), at: Date.now(), rect: input.rect }
+    } else {
+      const expected = normalizeText(input.expected)
+      if (!expected) throw new Error('Enter what the page must show.')
+      const { text, missing } = fillTemplate(expected, vars)
+      if (missing.length) throw new Error(`No value is captured as ${missing.map((n) => `{{${n}}}`).join(', ')}.`)
+      const actual = normalizeText(input.actual)
+      step = {
+        type: 'check',
+        selector: input.selector,
+        expected,
+        match: input.match,
+        at: Date.now(),
+        rect: input.rect,
+        result: { ok: textMatches(actual, text, input.match), expected: text, actual: excerpt(actual, text, input.match) }
+      }
+    }
+    a.recorder.add(step)
+    return step
+  }
+
+  /**
+   * Removes a capture or check, or the last step (say, a click made by mistake). The first step opens
+   * the start URL and stays. Removing an action doesn't undo it in the browser.
+   */
+  removeStep(index: number): void {
+    const a = this.requireRecording()
+    const steps = a.recorder.steps
+    const step = steps[index]
+    if (!step || index === 0) throw new Error('This step can’t be removed.')
+    if (step.type !== 'capture' && step.type !== 'check' && index !== steps.length - 1) {
+      throw new Error('Only the last step, captures and checks can be removed.')
+    }
+    if (step.type === 'capture') {
+      const user = steps.findIndex((s, i) => i > index && s.type === 'check' && referencedNames(s.expected).includes(step.name))
+      if (user !== -1) throw new Error(`Step ${user + 1} checks {{${step.name}}}; remove that check first.`)
+    }
+    a.recorder.remove(index)
+  }
+
+  private requireRecording(): ActiveRecording {
+    if (!this.active) throw new Error('No recording in progress.')
+    return this.active
+  }
+
+  private requireOpenRecording(): ActiveRecording {
+    const a = this.requireRecording()
+    if (a.closed) throw new Error('The browser was closed.')
+    return a
+  }
+
+  async finishRecording({ verdict, qaNote, saveTest = false }: RecordFinishRequest): Promise<RecordFinishResult> {
     const a = this.active
     if (!a) throw new Error('No recording in progress.')
     if (verdict === 'fail' && !qaNote.trim()) throw new Error('Describe what failed.')
+    const failed = a.recorder.steps.findIndex((s) => s.type === 'check' && s.result && !s.result.ok)
+    if (verdict === 'pass' && failed !== -1) {
+      throw new Error(`The check at step ${failed + 1} doesn’t match the page. Mark the run failed, or remove the check.`)
+    }
+    if (saveTest && a.recorder.steps.length === 0) throw new Error('Nothing was recorded to save as a test.')
+    a.recorder.cancelPick()
     // Text typed just before finishing is still buffered in the page.
     if (!a.closed) await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined)
     // The recording stays active until saved, so a failed save can be retried.
-    const result = await this.saveRecording(a, verdict, qaNote)
+    const result = await this.saveRecording(a, verdict, qaNote, saveTest)
     this.active = undefined
     await a.handle.close()
     return result
@@ -113,23 +206,30 @@ export class Controller {
   private async saveRecording(
     a: ActiveRecording,
     verdict: RecordFinishRequest['verdict'],
-    qaNote: string
+    qaNote: string,
+    saveTest: boolean
   ): Promise<RecordFinishResult> {
-    if (verdict === 'pass') {
-      const test = {
-        id: Store.newId(),
+    let test: TestCase | undefined
+    if (verdict === 'pass' || saveTest) {
+      test = {
+        id: (a.testId ??= Store.newId()),
         name: a.req.name,
         startUrl: a.req.startUrl,
         browser: a.req.browser,
-        // Rects and spans describe this run only; a replay has its own layout and timing.
-        steps: a.recorder.steps.map(({ rect: _rect, span: _span, ...s }) => s as Step),
+        // Rects, spans and check results describe this run only; a replay has its own layout, timing and data.
+        steps: a.recorder.steps.map((step) => {
+          const { rect: _rect, span: _span, ...s } = step
+          if (s.type === 'check') delete s.result
+          return s as Step
+        }),
         capture: a.req.capture,
         createdAt: Date.now()
       }
       await this.store.saveTest(test)
-      return { kind: 'test', test }
+      if (verdict === 'pass') return { kind: 'test', test }
     }
     const report = await this.buildReport({
+      testId: test?.id,
       testName: a.req.name,
       source: 'recording',
       browser: a.req.browser,
@@ -142,13 +242,14 @@ export class Controller {
       capture: a.req.capture
     })
     await this.store.saveReport(report)
-    return { kind: 'report', report: summary(report) }
+    return { kind: 'report', report: summary(report), ...(test ? { test } : {}) }
   }
 
   async cancelRecording(): Promise<void> {
     this.startGeneration++
     const a = this.active
     this.active = undefined
+    a?.recorder.cancelPick()
     await a?.handle.close()
   }
 
@@ -160,6 +261,10 @@ export class Controller {
     let network: NetworkCapture | undefined
     let screencast: Screencast | undefined
     const startedAt: number[] = []
+    const outcomes: StepOutcome[] = []
+    const totalChecks = test.steps.filter((s) => s.type === 'check').length
+    const checks = (): ReplayResult['checks'] =>
+      totalChecks ? { passed: outcomes.filter((o) => 'result' in o && o.result.ok).length, total: totalChecks } : undefined
     try {
       handle = await this.launch(test.browser)
       screencast = new Screencast(handle.session)
@@ -173,9 +278,10 @@ export class Controller {
           startedAt[index] = Date.now()
           screencast?.pin()
           this.emit('replay:progress', { testId: id, index, total: test.steps.length })
-        }
+        },
+        onOutcome: (index, outcome) => (outcomes[index] = outcome)
       })
-      return { ok: true }
+      return { ok: true, ...(totalChecks ? { checks: checks() } : {}) }
     } catch (err) {
       const failedStepIndex = err instanceof StepError ? err.stepIndex : undefined
       const error = (err as Error).message
@@ -189,7 +295,7 @@ export class Controller {
           failedStepIndex !== undefined
             ? `Automated replay failed at step ${failedStepIndex + 1}: ${error}`
             : `Automated replay could not run: ${error}`,
-        steps: test.steps.map((s, i) => ({ ...s, at: startedAt[i] ?? 0 })),
+        steps: test.steps.map((s, i) => withOutcome({ ...s, at: startedAt[i] ?? 0 }, outcomes[i])),
         failedStepIndex,
         error,
         session: handle?.session,
@@ -198,7 +304,7 @@ export class Controller {
         capture: test.capture
       })
       await this.store.saveReport(report)
-      return { ok: false, error, failedStepIndex, reportId: report.id }
+      return { ok: false, error, failedStepIndex, reportId: report.id, ...(totalChecks ? { checks: checks() } : {}) }
     } finally {
       this.replaying = false
       await handle?.close()
@@ -278,6 +384,21 @@ export function maskSecrets(body: string, steps: Step[]): string {
     pos = end
   }
   return out + body.slice(pos)
+}
+
+/** Values captured so far, by name. */
+function capturedValues(steps: Step[]): Record<string, string> {
+  const vars: Record<string, string> = {}
+  for (const s of steps) if (s.type === 'capture') vars[s.name] = s.value
+  return vars
+}
+
+/** A replayed step with what this run captured or checked. */
+function withOutcome(step: Step, outcome: StepOutcome | undefined): Step {
+  if (!outcome) return step.type === 'check' ? { ...step, result: undefined } : step
+  if (step.type === 'capture' && 'value' in outcome) return { ...step, value: outcome.value }
+  if (step.type === 'check' && 'result' in outcome) return { ...step, result: outcome.result }
+  return step
 }
 
 function summary(r: Report) {

@@ -106,3 +106,68 @@ it('creates a failure report with the QA note', async () => {
   expect(html.match(/<img loading="lazy"/g)).toHaveLength(report.steps.length)
   expect(report.network.some((n: { url: string; status: number }) => n.url.endsWith('/api/stock') && n.status === 200)).toBe(true)
 })
+
+it('captures a value and checks it at checkout', async () => {
+  await ui.getByRole('button', { name: 'Record', exact: true }).click()
+  await ui.getByLabel('Test name').fill('Buy mug')
+  await ui.getByLabel('Start URL').fill(site.url + 'shop')
+  await ui.getByText('In-app browser', { exact: true }).click()
+  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  await browserWin.waitForSelector('#price')
+
+  await ui.getByRole('button', { name: 'Capture a value' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  await browserWin.click('#price')
+  await ui.getByLabel('Name').fill('price')
+  await ui.getByRole('button', { name: 'Capture as {{price}}' }).click()
+
+  await browserWin.click('#buy')
+  await browserWin.waitForSelector('#total:has-text("Total")')
+  await ui.getByRole('button', { name: 'Add a check' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  await browserWin.click('#total')
+  // the price on the checkout page is linked to the captured value
+  expect(await ui.getByLabel('Must show', { exact: true }).inputValue()).toBe('Total: {{price}}')
+  await ui.waitForSelector('text=Matches the page now')
+  if (shots) await ui.screenshot({ path: join(shots, '6-add-check.png') })
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met')
+  // text that must not appear anywhere on the page
+  await ui.getByRole('button', { name: 'Check the whole page' }).click()
+  await ui.getByLabel('Page must not show').fill('Out of stock')
+  await ui.waitForSelector('text=Matches the page now')
+  if (shots) await ui.screenshot({ path: join(shots, '7-page-check.png') })
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met:nth-child(5)')
+  if (shots) await ui.screenshot({ path: join(shots, '8-checks.png') })
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  await ui.waitForSelector('text=Buy mug')
+
+  site.price = '£120.00'
+  const row = ui.locator('.list li', { hasText: 'Buy mug' })
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · 2 of 2 checks met")').waitFor()
+  site.price = '£100.00'
+})
+
+it('offers only failing verdicts when a check is not met, and can save the test anyway', async () => {
+  await ui.getByRole('button', { name: 'Record', exact: true }).click()
+  await ui.getByLabel('Test name').fill('Mug page has no errors')
+  await ui.getByLabel('Start URL').fill(site.url + 'shop')
+  await ui.getByText('In-app browser', { exact: true }).click()
+  const [browserWin] = await Promise.all([app.waitForEvent('window'), ui.getByRole('button', { name: 'Start recording' }).click()])
+  await browserWin.waitForSelector('#price')
+  await ui.getByRole('button', { name: 'Check the whole page' }).click()
+  await ui.getByLabel('Page must not show').fill('Blue mug') // it does show it
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.unmet')
+
+  expect(await ui.getByRole('button', { name: 'Mark passed and save test' }).count()).toBe(0)
+  if (shots) await ui.screenshot({ path: join(shots, '9-unmet.png') })
+  await ui.getByRole('button', { name: 'Mark failed and save test' }).click()
+  expect(await ui.getByLabel('What failed?').inputValue()).toBe('Check not met: Must not show “Blue mug”, but the page showed “Blue mug Price: £100.00 Buy now”.')
+  await ui.getByRole('button', { name: 'Create report and save test' }).click()
+  await ui.waitForSelector('h1:has-text("Reports")')
+  await ui.locator('nav .nav', { hasText: 'Tests' }).click() // its name includes the count
+  await ui.locator('.list li:visible', { hasText: 'Mug page has no errors' }).waitFor()
+})

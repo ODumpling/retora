@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
-import type { DbConfig, RecordFinishRequest, RecordStartRequest } from '../shared/types'
+import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest } from '../shared/types'
 import { launchBrowser, type BrowserHandle } from './browsers'
 import { fromElectronDebugger } from './cdp'
 import { Controller } from './controller'
@@ -67,6 +67,11 @@ app.whenReady().then(() => {
   ipcMain.handle('record:start', (_e, req: RecordStartRequest) => controller.startRecording(req))
   ipcMain.handle('record:finish', (_e, req: RecordFinishRequest) => controller.finishRecording(req))
   ipcMain.handle('record:cancel', () => controller.cancelRecording())
+  ipcMain.handle('record:pick', (_e, mode: 'capture' | 'check') => controller.pickElement(mode))
+  ipcMain.handle('record:pick-cancel', () => controller.cancelPick())
+  ipcMain.handle('record:page-text', () => controller.pageText())
+  ipcMain.handle('record:add-step', (_e, step: NewCheckStep) => controller.addStep(step))
+  ipcMain.handle('record:remove-step', (_e, index: number) => controller.removeStep(index))
   ipcMain.handle('replay:run', (_e, id: string) => controller.replayTest(id))
   ipcMain.handle('db:test', (_e, cfg: DbConfig) => testDatabase(cfg))
 
