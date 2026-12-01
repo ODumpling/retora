@@ -3,7 +3,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
 import { PAGE, referencedNames } from '../../../shared/checks'
 import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit } from '../../../shared/types'
 import { api, errorText } from '@/lib/app'
-import { historyKey, record, redo, startHistory, undo } from '@/lib/history'
+import { endGroup, historyKey, record, redo, startHistory, undo } from '@/lib/history'
 import { ErrorText, Field, StepTag } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -74,10 +74,10 @@ export function TestEditor(props: {
       const action = historyKey(e, mac)
       const el = section.current
       // Only while the editor is on screen, and not from a dialog or menu over it.
-      if (!action || e.defaultPrevented || e.isComposing || saving || !el?.checkVisibility()) return
+      if (!action || e.defaultPrevented || e.isComposing || !el?.checkVisibility()) return
       if (e.target !== document.body && !el.contains(e.target as Node)) return
       e.preventDefault() // the history covers text fields too, so skip their own undo
-      setHistory(action === 'undo' ? undo : redo)
+      if (!saving) setHistory(action === 'undo' ? undo : redo)
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
@@ -97,7 +97,7 @@ export function TestEditor(props: {
 
   return (
     <section ref={section} aria-labelledby="edit-title" className="mx-auto max-w-[1040px] px-7 pt-7 pb-12">
-      <form className="flex flex-col gap-5" onSubmit={(e) => (e.preventDefault(), void save())}>
+      <form className="flex flex-col gap-5" onBlur={() => setHistory(endGroup)} onSubmit={(e) => (e.preventDefault(), void save())}>
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <Button type="button" variant="ghost" size="xs" className="-ml-2 mb-1 text-muted-foreground" disabled={saving} onClick={onClose}>

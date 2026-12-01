@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { historyKey, record, redo, startHistory, undo } from '../src/renderer/src/lib/history'
+import { endGroup, historyKey, record, redo, startHistory, undo } from '../src/renderer/src/lib/history'
 
 describe('undo history', () => {
   it('undoes and redoes edits in order', () => {
@@ -39,6 +39,12 @@ describe('undo history', () => {
     expect(h.past).toEqual([''])
     h = record(h, 'Bo', 'name')
     expect(undo(h).present).toBe('')
+  })
+
+  it('starts a new edit when typing into a field again after leaving it', () => {
+    let h = record(startHistory(''), 'A', 'name')
+    h = record(endGroup(h), 'AB', 'name')
+    expect(undo(h).present).toBe('A')
   })
 
   it('ignores a change to the same value', () => {

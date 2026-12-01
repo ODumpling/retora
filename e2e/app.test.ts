@@ -615,6 +615,18 @@ it('undoes and redoes edits to a test until it is saved', async () => {
   await ui.keyboard.press(undoKey)
   expect(await steps()).toBe(4)
   expect(await editor.getByLabel('Test name').inputValue()).toBe('Order as Ada Lovelace')
+
+  // typing into a field again after leaving it is a separate edit
+  const nameField = editor.getByLabel('Test name')
+  await nameField.press('End')
+  await nameField.pressSequentially(' 1')
+  await editor.getByLabel('Start URL').focus()
+  await nameField.press('End')
+  await nameField.pressSequentially(' 2')
+  await nameField.press(undoKey)
+  expect(await nameField.inputValue()).toBe('Order as Ada Lovelace 1')
+  await nameField.press(undoKey)
+  expect(await nameField.inputValue()).toBe('Order as Ada Lovelace')
   await editor.getByRole('button', { name: 'Cancel' }).click()
   await editor.waitFor({ state: 'detached' }) // nothing changed, so nothing to ask
 })

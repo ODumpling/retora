@@ -16,6 +16,9 @@ export function record<T>(h: History<T>, next: T, group: string | null = null): 
   return { past: [...h.past, h.present], present: next, future: [], group }
 }
 
+/** Ends the current group, so the next change undoes on its own (as when leaving a field). */
+export const endGroup = <T>(h: History<T>): History<T> => (h.group === null ? h : { ...h, group: null })
+
 export function undo<T>(h: History<T>): History<T> {
   if (h.past.length === 0) return h
   return { past: h.past.slice(0, -1), present: h.past[h.past.length - 1], future: [h.present, ...h.future], group: null }
