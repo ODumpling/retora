@@ -14,6 +14,10 @@ export interface ReplayOptions {
   onStep?: (index: number, step: Step) => void
   /** Called for each capture and check, including a check that fails. */
   onOutcome?: (index: number, outcome: StepOutcome) => void
+  /** Tries a failing step once more before the replay fails, for flaky pages. */
+  retryFailedSteps?: boolean
+  /** Called when a step failed, just before it's tried again, with why it failed. */
+  onRetry?: (index: number, error: string) => void
 }
 
 export class StepError extends Error {
@@ -25,39 +29,61 @@ export class StepError extends Error {
   }
 }
 
+/** A failure a retry can't change, such as an `excludes` check that saw the text it must not show. */
+class Definite extends Error {}
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
-/** Replays recorded steps through CDP. Throws StepError on the first failing step. */
+/** How long a retried step waits before its second try, giving a flaky page a moment. */
+export const RETRY_DELAY_MS = 500
+
+/**
+ * Replays recorded steps through CDP. Throws StepError on the first failing step;
+ * with `retryFailedSteps`, a step fails only if its second try fails too, unless a retry can't change it.
+ */
 export async function replay(session: CdpSession, steps: Step[], opts: ReplayOptions = {}): Promise<void> {
   const defaultTimeoutMs = opts.timeoutMs ?? DEFAULT_WAIT_MS
   const defaultCheckTimeoutMs = opts.checkTimeoutMs ?? DEFAULT_CHECK_WAIT_MS
   const vars: Vars = {}
   await session.send('Page.enable')
   await session.send('Runtime.enable')
+  const attempt = async (i: number, step: Step): Promise<void> => {
+    const timeoutMs = step.waitMs ?? defaultTimeoutMs
+    if (step.type === 'capture') {
+      const value = await readText(session, step.selector, timeoutMs, (t) => t !== '').catch((err) => {
+        if (!(err instanceof ReadTimeout)) throw err
+        throw new Error(`Nothing to capture as {{${step.name}}}: ${step.selector} was ${err.last === undefined ? 'not found' : 'empty'}.`)
+      })
+      vars[step.name] = value
+      opts.onOutcome?.(i, { value })
+      return
+    }
+    if (step.type === 'check') {
+      const result = await runCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs)
+      opts.onOutcome?.(i, { result })
+      // Unwanted text that showed was really there, even if a retry would no longer see it.
+      // (An excludes check also fails when the page stayed unreadable; a retry can help then.)
+      const sawUnwanted = step.match === 'excludes' && !textMatches(result.actual, result.expected, 'excludes')
+      if (!result.ok) throw sawUnwanted ? new Definite(checkFailure(step, result)) : new Error(checkFailure(step, result))
+      return
+    }
+    await runStep(session, step, timeoutMs)
+    await settle(session, timeoutMs)
+  }
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]
     opts.onStep?.(i, step)
-    const timeoutMs = step.waitMs ?? defaultTimeoutMs
     try {
-      if (step.type === 'capture') {
-        const value = await readText(session, step.selector, timeoutMs, (t) => t !== '').catch((err) => {
-          if (!(err instanceof ReadTimeout)) throw err
-          throw new Error(`Nothing to capture as {{${step.name}}}: ${step.selector} was ${err.last === undefined ? 'not found' : 'empty'}.`)
-        })
-        vars[step.name] = value
-        opts.onOutcome?.(i, { value })
-        continue
-      }
-      if (step.type === 'check') {
-        const result = await runCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs)
-        opts.onOutcome?.(i, { result })
-        if (!result.ok) throw new Error(checkFailure(step, result))
-        continue
-      }
-      await runStep(session, step, timeoutMs)
-      await settle(session, timeoutMs)
+      await attempt(i, step)
     } catch (err) {
-      throw new StepError(i, (err as Error).message)
+      if (!opts.retryFailedSteps || err instanceof Definite) throw new StepError(i, (err as Error).message)
+      await sleep(RETRY_DELAY_MS)
+      opts.onRetry?.(i, (err as Error).message)
+      try {
+        await attempt(i, step)
+      } catch (again) {
+        throw new StepError(i, (again as Error).message)
+      }
     }
   }
 }
@@ -73,7 +99,7 @@ export const EXCLUDES_QUIET_MS = 1500
  */
 export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeoutMs: number): Promise<CheckResult> {
   const { text: expected, missing } = fillTemplate(step.expected, vars)
-  if (missing.length) throw new Error(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
+  if (missing.length) throw new Definite(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
   const result = (ok: boolean, actual: string | undefined): CheckResult => ({
     ok,
     expected,

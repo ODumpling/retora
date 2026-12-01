@@ -38,3 +38,10 @@ export function announceStep(n: number, step: Step): string {
   if (step.type !== 'check' || !step.result) return text
   return `${text}. Check ${step.result.ok ? 'met' : 'not met'}`
 }
+
+/** "step 2", "steps 2 and 5", "steps 2, 3 and 5", from step indexes. */
+export function stepList(indexes: number[]): string {
+  const n = [...indexes].sort((a, b) => a - b).map((i) => String(i + 1))
+  if (n.length === 0) return 'no steps'
+  return n.length === 1 ? `step ${n[0]}` : `steps ${n.slice(0, -1).join(', ')} and ${n.at(-1)}`
+}

@@ -58,6 +58,10 @@ document.getElementById('login').addEventListener('submit', async (e) => {
 });
 </script>`
 
+// #late shows "Ready" `ms` after the page loads.
+const LATE = (ms: number): string => `<!doctype html><p id="late"></p>
+<script>setTimeout(() => (document.getElementById('late').textContent = 'Ready'), ${ms})</script>`
+
 /**
  * Small site for recording tests. Records each submitted order and each /slow button click.
  * /shop sells an item at `price`; /checkout shows `checkoutTotal`, or the price when it's unset.
@@ -70,15 +74,31 @@ export async function startFixture(): Promise<{
   checkoutTotal?: string
   /** When set, every login is rejected. */
   loginBroken: boolean
+  /** How many of the next requests for /flaky fail to load, like a flaky server. */
+  dropFlaky: number
   close(): Promise<void>
 }> {
   const orders: string[] = []
-  const state: { clicks: number; price: string; checkoutTotal?: string; loginBroken: boolean } = {
+  const state: { clicks: number; price: string; checkoutTotal?: string; loginBroken: boolean; dropFlaky: number } = {
     clicks: 0,
     price: '£100.00',
-    loginBroken: false
+    loginBroken: false,
+    dropFlaky: 0
   }
   const server: Server = createServer((req, res) => {
+    if (req.url === '/flaky') {
+      if (state.dropFlaky > 0) {
+        // Sent on to a closed port, so the navigation fails; Chrome doesn't retry that itself.
+        state.dropFlaky--
+        return res.writeHead(302, { location: 'http://127.0.0.1:9/' }).end()
+      }
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end('<!doctype html><h1 id="flaky">Up</h1>')
+    }
+    if (req.url?.startsWith('/late?ms=')) {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(LATE(Number(req.url.slice('/late?ms='.length))))
+    }
     if (req.url === '/login' || req.url === '/account') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(req.url === '/login' ? LOGIN : '<!doctype html><h1 id="welcome">Welcome back</h1>')
@@ -141,6 +161,12 @@ export async function startFixture(): Promise<{
     },
     set loginBroken(v) {
       state.loginBroken = v
+    },
+    get dropFlaky() {
+      return state.dropFlaky
+    },
+    set dropFlaky(v) {
+      state.dropFlaky = v
     },
     close: () => new Promise((r) => server.close(() => r()))
   }

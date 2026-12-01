@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle } from '../src/main/browsers'
 import { Controller, maskSecrets, normalizeUrl } from '../src/main/controller'
 import { Recorder } from '../src/main/recorder'
-import { requestsByStep, videoTimeline } from '../src/main/report'
+import { renderReportHtml, requestsByStep, videoTimeline } from '../src/main/report'
+import { replay, StepError } from '../src/main/replayer'
 import { Screencast } from '../src/main/screencast'
 import { Store } from '../src/main/store'
 import type { Step } from '../src/shared/types'
@@ -720,5 +721,124 @@ describe('record → judge → replay in Chrome', () => {
     } finally {
       await staging.close()
     }
+  })
+
+  it('retries a failing step once when asked, and fails when the retry fails too', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      // "Ready" shows 1.2 s after load: after a 0.5 s check gives up, before its retry does.
+      const steps: Step[] = [
+        { type: 'navigate', url: `${site.url}late?ms=1200`, at: 0 },
+        { type: 'check', selector: '#late', expected: 'Ready', match: 'equals', at: 0 }
+      ]
+      const opts = { timeoutMs: 500, checkTimeoutMs: 500 }
+      await expect(replay(handle.session, steps, opts)).rejects.toMatchObject({ stepIndex: 1 })
+
+      const retried: [number, string][] = []
+      await replay(handle.session, steps, { ...opts, retryFailedSteps: true, onRetry: (i, e) => retried.push([i, e]) })
+      expect(retried).toEqual([[1, expect.stringContaining('Ready')]])
+
+      retried.length = 0
+      const never: Step[] = [steps[0], { type: 'click', selector: '#never', at: 0 }]
+      const err = await replay(handle.session, never, { ...opts, retryFailedSteps: true, onRetry: (i, e) => retried.push([i, e]) }).catch((e) => e)
+      expect(err).toBeInstanceOf(StepError)
+      expect(err).toMatchObject({ stepIndex: 1, message: expect.stringContaining('#never') })
+      expect(retried).toEqual([[1, expect.stringContaining('#never')]]) // tried twice, retried once
+
+      // a retry can't change unwanted text that showed, or a value never captured
+      retried.length = 0
+      const ready: Step[] = [
+        { type: 'navigate', url: `${site.url}late?ms=0`, at: 0 },
+        { type: 'check', selector: '#late', expected: 'Ready', match: 'contains', at: 0 },
+        { type: 'check', selector: '#late', expected: 'Ready', match: 'excludes', at: 0 }
+      ]
+      await expect(replay(handle.session, ready, { ...opts, retryFailedSteps: true, onRetry: (i, e) => retried.push([i, e]) })).rejects.toMatchObject({ stepIndex: 2 })
+      const uncaptured: Step[] = [ready[0], { type: 'check', selector: '#late', expected: '{{nope}}', match: 'contains', at: 0 }]
+      await expect(replay(handle.session, uncaptured, { ...opts, retryFailedSteps: true, onRetry: (i, e) => retried.push([i, e]) })).rejects.toMatchObject({
+        stepIndex: 1,
+        message: expect.stringContaining('{{nope}}')
+      })
+      expect(retried).toEqual([])
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('retries failed steps in a suite that says to, and marks them in the result and report', async () => {
+    const c = controller()
+    const suite = await store.createSuite('Flaky')
+    const test = {
+      id: Store.newId(),
+      name: 'Flaky page',
+      suiteId: suite.id,
+      startUrl: `${site.url}flaky`,
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate' as const, url: `${site.url}flaky`, at: 0 },
+        { type: 'check' as const, selector: '#flaky', expected: 'Up', match: 'equals' as const, at: 0 }
+      ]
+    }
+    await store.saveTest(test)
+
+    // off by default: one dropped connection fails the replay
+    site.dropFlaky = 1
+    const off = await c.replayTest(test.id)
+    expect(off).toMatchObject({ ok: false, failedStepIndex: 0 })
+    expect(off.retried).toBeUndefined()
+
+    await store.setRetryFailedSteps(suite.id, true)
+    site.dropFlaky = 1
+    const r = await c.replayTest(test.id)
+    expect(r).toEqual({ ok: true, checks: { passed: 1, total: 1 }, retried: [0], reportId: expect.any(String) })
+    expect((await store.getTest(test.id)).lastReplay).toMatchObject({ ok: true, retried: [0] })
+    const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report).toMatchObject({ passed: true, qaNote: 'Automated replay passed after retrying step 1.' })
+    expect(report.failedStepIndex).toBeUndefined()
+    expect(report.steps[0].retried).toMatch(/ERR_/)
+    expect(report.steps[1].retried).toBeUndefined()
+    const html = renderReportHtml(report)
+    expect(html).toContain('PASSED AFTER A RETRY')
+    expect(html).toContain('Passed on a retry.')
+    expect((await store.listReports()).find((s) => s.id === r.reportId)).toMatchObject({ passed: true, retried: 1 })
+
+    // a step that fails twice fails the replay as before
+    site.dropFlaky = 2
+    const twice = await c.replayTest(test.id)
+    expect(twice).toMatchObject({ ok: false, failedStepIndex: 0, retried: [0] })
+    const failed = JSON.parse(await readFile(join(dir, 'reports', twice.reportId!, 'report.json'), 'utf8'))
+    expect(failed.passed).toBeUndefined()
+    expect(failed.qaNote).toMatch(/^Automated replay failed at step 1 after a retry: /)
+    expect(renderReportHtml(failed)).toContain('Failed again on a retry.')
+
+    // a pass without retries makes no report
+    expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+  })
+
+  it('masks typed passwords in why a retried step failed', async () => {
+    const c = controller()
+    const suite = await store.createSuite('Retry secrets')
+    await store.setRetryFailedSteps(suite.id, true)
+    const test = {
+      id: Store.newId(),
+      name: 'Check the PIN field',
+      suiteId: suite.id,
+      startUrl: site.url,
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate' as const, url: site.url, at: 0 },
+        { type: 'fill' as const, selector: 'input[name="pin"]', value: 's3  cret', secret: true, at: 0 },
+        { type: 'check' as const, selector: 'input[name="pin"]', expected: 'nope', match: 'equals' as const, at: 0 }
+      ]
+    }
+    await store.saveTest(test)
+    const r = await c.replayTest(test.id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 2, retried: [2] })
+    const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.steps[2].retried).toContain('••••••')
+    expect(report.steps[2].retried).not.toMatch(/s3 +cret/) // also as the check read it back, spaces collapsed
   })
 })

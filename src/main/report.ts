@@ -171,15 +171,16 @@ function guideHtml(r: Report): string {
     const frame = unreached ? undefined : guideFrame(frames, r.steps, i)
     const box = rectPercent(s.rect)
     const hl = box ? `<span class="hl" style="left:${box.l}%;top:${box.t}%;width:${box.w}%;height:${box.h}%"></span>` : ''
-    return `<li class="g${failed ? ' failed' : ''}${unreached ? ' skipped' : ''}">
+    return `<li class="g${failed ? ' failed' : ''}${unreached ? ' skipped' : ''}${s.retried !== undefined ? ' retried' : ''}">
   <div class="gh"><span class="n">${i + 1}</span><span class="gt">${esc(describeStep(s))}</span></div>
   ${failed && r.error && i === r.failedStepIndex ? `<div class="err">${esc(r.error)}</div>` : s.type === 'check' && s.result ? `<div class="${s.result.ok ? 'okc' : 'err'}">${esc(resultText(s.match, s.result))}</div>` : ''}
+  ${s.retried !== undefined ? `<div class="retry">${i === r.failedStepIndex ? 'Failed again on a retry.' : 'Passed on a retry.'} First try: ${esc(s.retried)}</div>` : ''}
   ${unreached ? '<p class="muted">Not reached.</p>' : ''}
   ${frame ? `<figure class="shot"><img loading="lazy" alt="Page at step ${i + 1}" src="data:image/jpeg;base64,${esc(frame.data)}">${hl}</figure>` : ''}
 </li>`
   })
   return `${r.steps.length ? `<ol class="guide">${items.join('')}</ol>` : '<p class="muted">No steps recorded.</p>'}
-${r.screenshot ? `<h3>Screenshot at failure</h3><img class="end" alt="Page at the time of failure" src="data:image/png;base64,${esc(r.screenshot)}">` : ''}`
+${r.screenshot ? `<h3>${r.passed ? 'Screenshot at the end' : 'Screenshot at failure'}</h3><img class="end" alt="${r.passed ? 'Page at the end of the run' : 'Page at the time of failure'}" src="data:image/png;base64,${esc(r.screenshot)}">` : ''}`
 }
 
 /** Frames and steps on one timeline (ms from the first frame), with idle gaps shortened. */
@@ -296,7 +297,7 @@ ${v.steps.length ? `<ol class="chapters">${v.steps.map((s) => `<li><button type=
 <script>${PLAYER_JS}</script>`
 }
 
-/** Renders a self-contained HTML failure report with a step-by-step guide and a video of the run. */
+/** Renders a self-contained HTML report of a failed run, or of a replay that passed only after a retry, with a step-by-step guide and a video of the run. */
 export function renderReportHtml(r: Report): string {
   const when = new Date(r.createdAt).toLocaleString()
   const browser = { chrome: 'Google Chrome', msedge: 'Microsoft Edge', inapp: 'In-app browser' }[r.browser]
@@ -304,8 +305,8 @@ export function renderReportHtml(r: Report): string {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Retora report – ${esc(r.testName)}</title>
 <style>
-:root{--bg:#fff;--fg:#111827;--muted:#6b7280;--line:#e5e7eb;--bad:#b91c1c;--bad-bg:#fef2f2;--code:#f3f4f6;--accent:#0891b2;--ok:#15803d}
-@media (prefers-color-scheme:dark){:root{--bg:#0b0f14;--fg:#e5e7eb;--muted:#9ca3af;--line:#1f2937;--bad:#f87171;--bad-bg:#2a1215;--code:#111827;--accent:#22b8cf;--ok:#57ab5a}}
+:root{--bg:#fff;--fg:#111827;--muted:#6b7280;--line:#e5e7eb;--bad:#b91c1c;--bad-bg:#fef2f2;--code:#f3f4f6;--accent:#0891b2;--ok:#15803d;--warn:#b45309;--warn-bg:#fffbeb}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0f14;--fg:#e5e7eb;--muted:#9ca3af;--line:#1f2937;--bad:#f87171;--bad-bg:#2a1215;--code:#111827;--accent:#22b8cf;--ok:#57ab5a;--warn:#fbbf24;--warn-bg:#2a2210}}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:980px;margin:0 auto;padding:32px 16px}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:6px}
@@ -315,6 +316,8 @@ h4{margin:12px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;
 .badge{display:inline-block;background:var(--bad-bg);color:var(--bad);border-radius:999px;padding:2px 10px;font-weight:600;font-size:12px}
 .meta{color:var(--muted)}.muted{color:var(--muted)}
 .note{white-space:pre-wrap;background:var(--bad-bg);border-left:3px solid var(--bad);padding:12px 16px;border-radius:6px}
+.badge.warn{background:var(--warn-bg);color:var(--warn)}.note.warn{background:var(--warn-bg);border-left-color:var(--warn)}
+.retry{color:var(--warn);margin-top:4px;overflow-wrap:anywhere}.g.retried:not(.failed){border-color:var(--warn)}
 .err{color:var(--bad);font-weight:400;margin-top:4px;overflow-wrap:anywhere}
 .okc{color:var(--ok);margin-top:4px;overflow-wrap:anywhere}
 .criteria{list-style:none;padding:0;margin:0;display:grid;gap:6px}
@@ -358,10 +361,10 @@ table{border-collapse:collapse;font-size:12px}.kv th{text-align:left;padding:2px
 .kv td{overflow-wrap:anywhere}.scroll{overflow:auto}.grid th,.grid td{border:1px solid var(--line);padding:4px 8px;text-align:left;vertical-align:top}
 @media print{.tabs,#video{display:none}#guide{display:block!important}}
 </style></head><body><main>
-<span class="badge">FAILED</span>
+${r.passed ? '<span class="badge warn">PASSED AFTER A RETRY</span>' : '<span class="badge">FAILED</span>'}
 <h1>${esc(r.testName)}</h1>
 <div class="meta">${esc(when)} · ${esc(browser)} · ${r.source === 'replay' ? 'Automated replay' : 'Manual recording'}${r.environment ? ` · ${esc(r.environment.name)} environment` : ''} · ${esc(r.startUrl)}</div>
-<h2>QA note</h2><div class="note">${esc(r.qaNote) || '<span class="muted">No note.</span>'}</div>
+<h2>QA note</h2><div class="note${r.passed ? ' warn' : ''}">${esc(r.qaNote) || '<span class="muted">No note.</span>'}</div>
 ${criteriaHtml(r)}
 <div class="tabs" role="tablist" aria-label="Report view">
   <button type="button" role="tab" id="tab-guide" aria-controls="guide" aria-selected="true">Step-by-step guide</button>

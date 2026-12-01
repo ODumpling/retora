@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { announceStep } from '../src/shared/steps'
+import { announceStep, stepList } from '../src/shared/steps'
 
 describe('step announcements', () => {
   it('names the step number and what it does', () => {
@@ -12,5 +12,14 @@ describe('step announcements', () => {
     expect(announceStep(2, { ...check, result })).toMatch(/^Step 2: Check .+\. Check met$/)
     expect(announceStep(2, { ...check, result: { ...result, ok: false } })).toMatch(/\. Check not met$/)
     expect(announceStep(2, check)).not.toMatch(/Check (not )?met$/)
+  })
+})
+
+describe('step lists', () => {
+  it('names steps by number, in order', () => {
+    expect(stepList([])).toBe('no steps')
+    expect(stepList([1])).toBe('step 2')
+    expect(stepList([4, 1])).toBe('steps 2 and 5')
+    expect(stepList([4, 1, 2])).toBe('steps 2, 3 and 5')
   })
 })

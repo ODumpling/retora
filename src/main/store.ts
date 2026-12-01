@@ -184,6 +184,15 @@ export class Store {
     })
   }
 
+  /** Turns on or off retrying a failing step once before a replay of the suite's tests fails. */
+  setRetryFailedSteps(suiteId: string, on: boolean): Promise<TestSuite> {
+    return this.changeSuites((suites) => {
+      const suite = findSuite(suites, suiteId)
+      suite.retryFailedSteps = on === true
+      return suite
+    })
+  }
+
   /** Puts a test in a suite, or a group in it, or takes it out of any suite with null. */
   moveTest(testId: string, place: TestPlace | null): Promise<TestCase> {
     // Queued with suite changes, so a suite or group can't be deleted as a test moves into it.
@@ -270,6 +279,8 @@ export function reportSummary(r: Omit<Report, 'frames'>, video: boolean): Report
     createdAt: r.createdAt,
     steps: r.steps.length,
     unmetChecks: r.steps.filter((s) => s.type === 'check' && s.result?.ok === false).length,
+    ...(r.steps.some((s) => s.retried !== undefined) ? { retried: r.steps.filter((s) => s.retried !== undefined).length } : {}),
+    ...(r.passed ? { passed: true } : {}),
     video,
     // The requests report.html lists; it leaves out those no action caused.
     ...(r.network ? { requests: requestsByStep(r).groups.reduce((n, g) => n + g.requests.length, 0) } : {}),
