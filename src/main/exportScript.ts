@@ -1,4 +1,4 @@
-import { describeStep } from '../shared/steps'
+import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep } from '../shared/steps'
 import type { BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment } from '../shared/types'
 
 export type { ScriptLanguage }
@@ -64,7 +64,8 @@ interface Plan {
   /** Origin of the site the test was recorded on; null when it opens a file. */
   site: string | null
   browser: 'chrome' | 'msedge'
-  steps: { n: number; title: string; op: Op }[]
+  /** `wait`: the step's own wait time in ms, if it has one. */
+  steps: { n: number; title: string; op: Op; wait?: number }[]
   /** Environment variables holding typed passwords, with what each is typed into. */
   secrets: { env: string; field: string }[]
   checks: number
@@ -139,7 +140,7 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     file: scriptFileName(test.name, lang),
     site,
     browser: test.browser === 'msedge' ? 'msedge' : 'chrome',
-    steps: test.steps.map((s, i) => ({ n: i + 1, title: describeStep(s), op: op(s, i + 1) })),
+    steps: test.steps.map((s, i) => ({ n: i + 1, title: describeStep(s), op: op(s, i + 1), wait: s.waitMs })),
     secrets,
     checks: test.steps.filter((s) => s.type === 'check').length,
     suite: ctx.suite
@@ -262,7 +263,15 @@ const indent = (code: string, by: string): string =>
 /** The test's steps as calls to the script's helpers. */
 function body(
   p: Plan,
-  l: { await: string; end: string; fn: (name: string) => string; values: (name: string) => string; secret: (env: string) => string }
+  l: {
+    await: string
+    end: string
+    fn: (name: string) => string
+    values: (name: string) => string
+    secret: (env: string) => string
+    /** A step's own wait time, given in ms, as the script's step helper takes it. */
+    wait: (ms: number) => string
+  }
 ): string {
   const expr = (ps: Part[]): string => ps.map((x) => ('text' in x ? lit(x.text) : l.values(x.value))).join(' + ')
   const call = (op: Op): string => {
@@ -283,14 +292,26 @@ function body(
         return `${l.await}${l.fn('check')}(${lit(op.selector)}, ${lit(op.match)}, ${expr(op.expected)})`
     }
   }
-  return p.steps.map((s) => `${l.fn('step')}(${s.n}, ${lit(s.title)})${l.end}\n${call(s.op)}${l.end}`).join('\n\n')
+  return p.steps
+    .map((s) => `${l.fn('step')}(${s.n}, ${lit(s.title)}${s.wait === undefined ? '' : `, ${l.wait(s.wait)}`})${l.end}\n${call(s.op)}${l.end}`)
+    .join('\n\n')
 }
+
+/** Milliseconds as a JavaScript or C# literal, such as 10_000. */
+const ms = (n: number): string => String(n).replace(/\B(?=(\d{3})+$)/g, '_')
 
 const camel = (name: string): string => name.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase())
 const pascal = (name: string): string => camel(name).replace(/^[a-z]/, (c) => c.toUpperCase())
 
 function nodeScript(p: Plan, recordedIn: string): string {
-  const steps = body(p, { await: 'await ', end: '', fn: camel, values: (n) => `values[${lit(n)}]`, secret: (e) => `secrets[${lit(e)}]` })
+  const steps = body(p, {
+    await: 'await ',
+    end: '',
+    fn: camel,
+    values: (n) => `values[${lit(n)}]`,
+    secret: (e) => `secrets[${lit(e)}]`,
+    wait: String
+  })
   return `#!/usr/bin/env node
 ${comment(headerLines(p, 'node', recordedIn), '//')}
 
@@ -309,8 +330,8 @@ const PLAYWRIGHT_VERSION = ${lit(PLAYWRIGHT.node)}
 const FAILURE_SCREENSHOT = ${lit(p.file.replace(/\.\w+$/, '') + '-failure.png')}
 const USAGE = ${lit(usage(p, 'node'))}
 
-const ACTION_TIMEOUT = 10_000 // how long to wait for an element
-const CHECK_TIMEOUT = 5_000 // how long a check waits for the page to show the expected text
+const ACTION_TIMEOUT = ${ms(DEFAULT_WAIT_MS)} // how long to wait for an element, unless the step sets its own
+const CHECK_TIMEOUT = ${ms(DEFAULT_CHECK_WAIT_MS)} // how long a check waits for the page to show the expected text, unless it sets its own
 const EXCLUDES_QUIET = 1_500 // how long unwanted text must stay away
 /** Reads what an element shows: a field's value, a select's chosen option, or its text. */
 const TEXT_OF = ${TEXT_OF}
@@ -324,6 +345,9 @@ page.setDefaultTimeout(ACTION_TIMEOUT)
 /** Values captured so far, by name. */
 const values = {}
 let currentStep = 0
+/** How long the current step waits for its element, and a check for its text. */
+let actionTimeout = ACTION_TIMEOUT
+let checkTimeout = CHECK_TIMEOUT
 let checksMet = 0
 let exitCode = 0
 
@@ -344,8 +368,12 @@ process.exit(exitCode)
 
 // Helpers ------------------------------------------------------------------
 
-function step(n, title) {
+/** Starts step n. \`wait\`: how long it waits, in ms, if not the default. */
+function step(n, title, wait) {
   currentStep = n
+  actionTimeout = wait ?? ACTION_TIMEOUT
+  checkTimeout = wait ?? CHECK_TIMEOUT
+  page.setDefaultTimeout(actionTimeout)
   console.log(\`\${String(n).padStart(3)}. \${title}\`)
 }
 
@@ -400,12 +428,12 @@ function fill(selector, value) {
 /** Gives any navigation started by the last step time to begin, then waits for it to load. */
 async function settle() {
   await page.waitForTimeout(300)
-  await page.waitForLoadState('load', { timeout: ACTION_TIMEOUT }).catch(() => {})
+  await page.waitForLoadState('load', { timeout: actionTimeout }).catch(() => {})
 }
 
 /** Waits for the element to show text, and returns it. */
 async function capture(selector, name) {
-  const deadline = Date.now() + ACTION_TIMEOUT
+  const deadline = Date.now() + actionTimeout
   let last
   for (;;) {
     const text = await readText(selector)
@@ -425,7 +453,7 @@ async function capture(selector, name) {
  * once the text has stayed away for EXCLUDES_QUIET; a missing element counts as not showing it.
  */
 async function check(selector, match, expected) {
-  const deadline = Date.now() + CHECK_TIMEOUT
+  const deadline = Date.now() + checkTimeout
   let last
   let quietSince
   for (;;) {
@@ -579,7 +607,14 @@ async function launch() {
 }
 
 function pythonScript(p: Plan, recordedIn: string): string {
-  const steps = body(p, { await: '', end: '', fn: (n) => n, values: (n) => `values[${lit(n)}]`, secret: (e) => `secrets[${lit(e)}]` })
+  const steps = body(p, {
+    await: '',
+    end: '',
+    fn: (n) => n,
+    values: (n) => `values[${lit(n)}]`,
+    secret: (e) => `secrets[${lit(e)}]`,
+    wait: (w) => String(w / 1000)
+  })
   return `#!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.9"
@@ -611,14 +646,17 @@ SECRETS = {${p.secrets.map((s) => `\n    ${lit(s.env)}: ${lit(s.field)},`).join(
 FAILURE_SCREENSHOT = ${lit(p.file.replace(/\.\w+$/, '') + '-failure.png')}
 CHECKS = ${p.checks}
 
-ACTION_TIMEOUT = 10.0  # seconds to wait for an element
-CHECK_TIMEOUT = 5.0  # seconds a check waits for the page to show the expected text
+ACTION_TIMEOUT = ${DEFAULT_WAIT_MS / 1000}.0  # seconds to wait for an element, unless the step sets its own
+CHECK_TIMEOUT = ${DEFAULT_CHECK_WAIT_MS / 1000}.0  # seconds a check waits for the page to show the expected text, unless it sets its own
 EXCLUDES_QUIET = 1.5  # seconds unwanted text must stay away
 
 page = None
 options = None
 values = {}  # values captured so far, by name
 current_step = 0
+# How long the current step waits for its element, and a check for its text, in seconds.
+action_timeout = ACTION_TIMEOUT
+check_timeout = CHECK_TIMEOUT
 checks_met = 0
 
 
@@ -672,9 +710,13 @@ def main():
 # Helpers ---------------------------------------------------------------------
 
 
-def step(n, title):
-    global current_step
+def step(n, title, wait=None):
+    """Starts step n. wait: how long it waits, in seconds, if not the default."""
+    global current_step, action_timeout, check_timeout
     current_step = n
+    action_timeout = ACTION_TIMEOUT if wait is None else wait
+    check_timeout = CHECK_TIMEOUT if wait is None else wait
+    page.set_default_timeout(action_timeout * 1000)
     print(f"{n:>3}. {title}", flush=True)
 
 
@@ -728,14 +770,14 @@ def settle():
     """Gives any navigation started by the last step time to begin, then waits for it to load."""
     page.wait_for_timeout(300)
     try:
-        page.wait_for_load_state("load", timeout=ACTION_TIMEOUT * 1000)
+        page.wait_for_load_state("load", timeout=action_timeout * 1000)
     except PlaywrightError:
         pass
 
 
 def capture(selector, name):
     """Waits for the element to show text, and returns it."""
-    deadline = time.monotonic() + ACTION_TIMEOUT
+    deadline = time.monotonic() + action_timeout
     last = None
     while True:
         text = read_text(selector)
@@ -755,7 +797,7 @@ def check(selector, match, expected):
     once the text has stayed away for EXCLUDES_QUIET; a missing element counts as not showing it.
     """
     global checks_met
-    deadline = time.monotonic() + CHECK_TIMEOUT
+    deadline = time.monotonic() + check_timeout
     last = None
     quiet_since = None
     while True:
@@ -869,7 +911,14 @@ if __name__ == "__main__":
 }
 
 function dotnetScript(p: Plan, recordedIn: string): string {
-  const steps = body(p, { await: 'await ', end: ';', fn: pascal, values: (n) => `values[${lit(n)}]`, secret: (e) => `secrets[${lit(e)}]` })
+  const steps = body(p, {
+    await: 'await ',
+    end: ';',
+    fn: pascal,
+    values: (n) => `values[${lit(n)}]`,
+    secret: (e) => `secrets[${lit(e)}]`,
+    wait: String
+  })
   return `#:package Microsoft.Playwright@${PLAYWRIGHT.dotnet}
 
 ${comment(headerLines(p, 'dotnet', recordedIn), '//')}
@@ -893,8 +942,8 @@ const string TextOf = """
 var secretFields = new Dictionary<string, string>
 {${p.secrets.map((s) => `\n    [${lit(s.env)}] = ${lit(s.field)},`).join('')}${p.secrets.length ? '\n' : ''}};
 
-const int ActionTimeout = 10_000; // ms to wait for an element
-const int CheckTimeout = 5_000; // ms a check waits for the page to show the expected text
+const int ActionTimeout = ${ms(DEFAULT_WAIT_MS)}; // ms to wait for an element, unless the step sets its own
+const int CheckTimeout = ${ms(DEFAULT_CHECK_WAIT_MS)}; // ms a check waits for the page to show the expected text, unless it sets its own
 const int ExcludesQuiet = 1_500; // ms unwanted text must stay away
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
@@ -977,6 +1026,9 @@ var page = await browser.NewPageAsync(headed
 page.SetDefaultTimeout(ActionTimeout);
 var values = new Dictionary<string, string>(); // values captured so far, by name
 var currentStep = 0;
+// How long the current step waits for its element, and a check for its text.
+var actionTimeout = ActionTimeout;
+var checkTimeout = CheckTimeout;
 var checksMet = 0;
 var exitCode = 0;
 
@@ -1005,9 +1057,13 @@ return exitCode;
 
 // Helpers ----------------------------------------------------------------------
 
-void Step(int n, string title)
+// Starts step n. wait: how long it waits, in ms, if not the default.
+void Step(int n, string title, int? wait = null)
 {
     currentStep = n;
+    actionTimeout = wait ?? ActionTimeout;
+    checkTimeout = wait ?? CheckTimeout;
+    page.SetDefaultTimeout(actionTimeout);
     Console.WriteLine($"{n,3}. {title}");
 }
 
@@ -1058,7 +1114,7 @@ async Task Settle()
     await page.WaitForTimeoutAsync(300);
     try
     {
-        await page.WaitForLoadStateAsync(LoadState.Load, new PageWaitForLoadStateOptions { Timeout = ActionTimeout });
+        await page.WaitForLoadStateAsync(LoadState.Load, new PageWaitForLoadStateOptions { Timeout = actionTimeout });
     }
     catch (PlaywrightException) { }
 }
@@ -1076,7 +1132,7 @@ async Task<string> Capture(string selector, string name)
             last = text;
             if (text != "") return text;
         }
-        if (clock.ElapsedMilliseconds >= ActionTimeout)
+        if (clock.ElapsedMilliseconds >= actionTimeout)
         {
             throw new Exception($"Nothing to capture as {{{{{name}}}}}: {selector} was {(last is null ? "not found" : "empty")}.");
         }
@@ -1123,7 +1179,7 @@ async Task Check(string selector, string match, string expected)
                 }
             }
         }
-        if (clock.ElapsedMilliseconds >= CheckTimeout)
+        if (clock.ElapsedMilliseconds >= checkTimeout)
         {
             throw new Exception(CheckFailure(selector, match, expected, Excerpt(last ?? "", expected, match)));
         }

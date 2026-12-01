@@ -1,4 +1,5 @@
 import { excerpt, fillTemplate, isValidName, normalizeText, PAGE, referencedNames, textMatches } from '../shared/checks'
+import { MAX_WAIT_MS } from '../shared/steps'
 import type {
   BrowserKind,
   CaptureOptions,
@@ -517,46 +518,60 @@ export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl'
       if (!v.trim()) throw new Error(`Step ${n} needs a selector.`)
       return v
     }
-    switch (raw.type) {
-      case 'navigate':
-        if (i === 0) return { type: 'navigate', url: startUrl, at }
-        try {
-          return { type: 'navigate', url: normalizeUrl(String(raw.url ?? '')), at }
-        } catch (err) {
-          throw new Error(`Step ${n}: ${(err as Error).message}`)
+    const wait = stepWait(raw.waitMs, n)
+    const fields = ((): Step => {
+      switch (raw.type) {
+        case 'navigate':
+          if (i === 0) return { type: 'navigate', url: startUrl, at }
+          try {
+            return { type: 'navigate', url: normalizeUrl(String(raw.url ?? '')), at }
+          } catch (err) {
+            throw new Error(`Step ${n}: ${(err as Error).message}`)
+          }
+        case 'click': {
+          const text = typeof raw.text === 'string' && raw.text ? { text: raw.text } : {}
+          return { type: 'click', selector: selector(), ...text, at }
         }
-      case 'click': {
-        const text = typeof raw.text === 'string' && raw.text ? { text: raw.text } : {}
-        return { type: 'click', selector: selector(), ...text, at }
-      }
-      case 'fill':
-        return { type: 'fill', selector: selector(), value: String(raw.value ?? ''), ...(raw.secret ? { secret: true } : {}), at }
-      case 'select':
-        return { type: 'select', selector: selector(), value: String(raw.value ?? ''), at }
-      case 'press':
-        return { type: 'press', selector: selector(), key: 'Enter', at }
-      case 'capture': {
-        const name = String(raw.name ?? '').trim()
-        if (!isValidName(name)) throw new Error(`Step ${n}: name the value with letters, digits, _ or -, starting with a letter.`)
-        if (captured.has(name)) throw new Error(`Step ${n}: a value is already captured as {{${name}}}.`)
-        captured.add(name)
-        return { type: 'capture', selector: selector(), name, value: String(raw.value ?? ''), at }
-      }
-      case 'check': {
-        const expected = normalizeText(String(raw.expected ?? ''))
-        if (!expected) throw new Error(`Step ${n}: enter what the page must show.`)
-        const missing = referencedNames(expected).filter((v) => !captured.has(v))
-        if (missing.length) {
-          throw new Error(`Step ${n} checks ${missing.map((v) => `{{${v}}}`).join(', ')}, which isn’t captured before it.`)
+        case 'fill':
+          return { type: 'fill', selector: selector(), value: String(raw.value ?? ''), ...(raw.secret ? { secret: true } : {}), at }
+        case 'select':
+          return { type: 'select', selector: selector(), value: String(raw.value ?? ''), at }
+        case 'press':
+          return { type: 'press', selector: selector(), key: 'Enter', at }
+        case 'capture': {
+          const name = String(raw.name ?? '').trim()
+          if (!isValidName(name)) throw new Error(`Step ${n}: name the value with letters, digits, _ or -, starting with a letter.`)
+          if (captured.has(name)) throw new Error(`Step ${n}: a value is already captured as {{${name}}}.`)
+          captured.add(name)
+          return { type: 'capture', selector: selector(), name, value: String(raw.value ?? ''), at }
         }
-        if (!MATCHES.includes(raw.match)) throw new Error(`Step ${n}: pick how the text must match.`)
-        return { type: 'check', selector: selector(), expected, match: raw.match, at }
+        case 'check': {
+          const expected = normalizeText(String(raw.expected ?? ''))
+          if (!expected) throw new Error(`Step ${n}: enter what the page must show.`)
+          const missing = referencedNames(expected).filter((v) => !captured.has(v))
+          if (missing.length) {
+            throw new Error(`Step ${n} checks ${missing.map((v) => `{{${v}}}`).join(', ')}, which isn’t captured before it.`)
+          }
+          if (!MATCHES.includes(raw.match)) throw new Error(`Step ${n}: pick how the text must match.`)
+          return { type: 'check', selector: selector(), expected, match: raw.match, at }
+        }
+        default:
+          throw new Error(`Step ${n} has an unknown type.`)
       }
-      default:
-        throw new Error(`Step ${n} has an unknown type.`)
-    }
+    })()
+    return wait === undefined ? fields : { ...fields, waitMs: wait }
   })
   return { name, startUrl, browser: edit.browser, steps }
+}
+
+/** A step's own wait time, in whole ms; undefined to use the default. */
+function stepWait(raw: unknown, n: number): number | undefined {
+  if (raw === undefined || raw === null) return undefined
+  const ms = Math.round(Number(raw))
+  if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_WAIT_MS) {
+    throw new Error(`Step ${n}: wait more than 0 and at most ${MAX_WAIT_MS / 1000} seconds, or leave it empty for the default.`)
+  }
+  return ms
 }
 
 /** Values captured so far, by name. */

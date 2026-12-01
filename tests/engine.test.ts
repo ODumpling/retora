@@ -607,6 +607,45 @@ describe('record → judge → replay in Chrome', () => {
     expect(await c.replayTest(test.id)).toMatchObject({ ok: false, failedStepIndex: 6 })
   })
 
+  it('waits as long as a step says for its element', async () => {
+    const c = controller()
+    const test = {
+      id: Store.newId(),
+      name: 'Slow button',
+      startUrl: site.url + 'slow',
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate', url: site.url + 'slow', at: 0 },
+        { type: 'click', selector: '#go', at: 0 }
+      ] as Step[]
+    }
+    await store.saveTest(test)
+    const edit = { name: test.name, startUrl: test.startUrl, browser: test.browser }
+    const waiting = (waitMs: unknown): Step[] => test.steps.map((s, i) => (i === 1 ? ({ ...s, waitMs } as Step) : s))
+
+    // The button turns clickable 800 ms after the page loads: a tenth of a second gives up first.
+    const short = await c.updateTest(test.id, { ...edit, steps: waiting(100) })
+    expect(short.steps[1]).toEqual({ type: 'click', selector: '#go', at: 0, waitMs: 100 })
+    const r = await c.replayTest(test.id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 1 })
+    expect(r.error).toContain('Element not found or not clickable: #go')
+
+    await c.updateTest(test.id, { ...edit, steps: waiting(30_000) })
+    const started = Date.now()
+    expect(await c.replayTest(test.id)).toEqual({ ok: true })
+    expect(Date.now() - started).toBeLessThan(15_000) // a step stops waiting once its element is ready
+
+    for (const bad of [0, -1, 600_001, 'soon']) {
+      await expect(c.updateTest(test.id, { ...edit, steps: waiting(bad) })).rejects.toThrow(
+        'Step 2: wait more than 0 and at most 600 seconds, or leave it empty for the default.'
+      )
+    }
+    // Emptied in the editor: back to the default.
+    expect((await c.updateTest(test.id, { ...edit, steps: waiting(undefined) })).steps[1]).not.toHaveProperty('waitMs')
+  })
+
   it('reports the failing step when a replay breaks', async () => {
     const c = controller()
     const test = {

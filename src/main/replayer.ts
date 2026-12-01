@@ -1,4 +1,5 @@
 import { excerpt, fillTemplate, normalizeText, targetName, textMatches, type Vars } from '../shared/checks'
+import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS } from '../shared/steps'
 import type { CheckResult, Step } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
 
@@ -6,9 +7,9 @@ import { evaluate, type CdpSession } from './cdp'
 export type StepOutcome = { value: string } | { result: CheckResult }
 
 export interface ReplayOptions {
-  /** How long to wait for an element to appear. */
+  /** How long to wait for an element to appear. A step's own `waitMs` overrides it. */
   timeoutMs?: number
-  /** How long a check waits for the page to show the expected text. */
+  /** How long a check waits for the page to show the expected text. A check's own `waitMs` overrides it. */
   checkTimeoutMs?: number
   onStep?: (index: number, step: Step) => void
   /** Called for each capture and check, including a check that fails. */
@@ -28,14 +29,15 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 /** Replays recorded steps through CDP. Throws StepError on the first failing step. */
 export async function replay(session: CdpSession, steps: Step[], opts: ReplayOptions = {}): Promise<void> {
-  const timeoutMs = opts.timeoutMs ?? 10_000
-  const checkTimeoutMs = opts.checkTimeoutMs ?? 5_000
+  const defaultTimeoutMs = opts.timeoutMs ?? DEFAULT_WAIT_MS
+  const defaultCheckTimeoutMs = opts.checkTimeoutMs ?? DEFAULT_CHECK_WAIT_MS
   const vars: Vars = {}
   await session.send('Page.enable')
   await session.send('Runtime.enable')
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]
     opts.onStep?.(i, step)
+    const timeoutMs = step.waitMs ?? defaultTimeoutMs
     try {
       if (step.type === 'capture') {
         const value = await readText(session, step.selector, timeoutMs, (t) => t !== '').catch((err) => {
@@ -47,7 +49,7 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
         continue
       }
       if (step.type === 'check') {
-        const result = await runCheck(session, step, vars, checkTimeoutMs)
+        const result = await runCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs)
         opts.onOutcome?.(i, { result })
         if (!result.ok) throw new Error(checkFailure(step, result))
         continue

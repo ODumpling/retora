@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
 import { PAGE, referencedNames } from '../../../shared/checks'
+import { stepWaitMs } from '../../../shared/steps'
 import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit } from '../../../shared/types'
 import { api, errorText } from '@/lib/app'
 import { endGroup, historyKey, record, redo, startHistory, undo } from '@/lib/history'
@@ -171,7 +172,7 @@ export function TestEditor(props: {
                   <StepTag step={s} />
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
-                  {i === 0 ? <span className="pt-1 text-muted-foreground">Opens the start URL.</span> : <StepFields step={s} onChange={(p) => update(i, p)} />}
+                  <StepFields first={i === 0} step={s} onChange={(p) => update(i, p)} />
                   {uncaptured[i].length > 0 && (
                     <p className="text-[12.5px] text-destructive" role="status">
                       No earlier step captures {uncaptured[i].map((n) => `{{${n}}}`).join(', ')}. Move this check after the capture.
@@ -214,8 +215,49 @@ export function TestEditor(props: {
   )
 }
 
-/** The editable fields of one step. */
-function StepFields({ step, onChange }: { step: Step; onChange: (patch: Partial<Step>) => void }) {
+/** Seconds, such as 30 or 2.5. */
+const WAIT_PATTERN = '[0-9]*\\.?[0-9]+'
+
+/** A wait typed in seconds, in ms; undefined when empty, null when it isn't a number of seconds. */
+function parseWait(text: string): number | undefined | null {
+  if (text === '') return undefined
+  return new RegExp(`^(?:${WAIT_PATTERN})$`).test(text) ? Math.round(Number(text) * 1000) : null
+}
+
+const waitText = (ms: number | undefined): string => (ms === undefined ? '' : String(ms / 1000))
+
+/** How long the step waits on replay, in seconds; empty for the default, which shows as the placeholder. */
+function WaitField({ step, onChange }: { step: Step; onChange: (waitMs: number | undefined) => void }) {
+  // The text is kept as typed ("2." on the way to "2.5"); the step gets it once it's a number of seconds.
+  const [text, setText] = useState(() => waitText(step.waitMs))
+  const [shown, setShown] = useState(step.waitMs)
+  // Undo or redo changed the wait: show it, unless the text already says it.
+  if (shown !== step.waitMs) {
+    setShown(step.waitMs)
+    if (parseWait(text) !== step.waitMs) setText(waitText(step.waitMs))
+  }
+  const fallback = stepWaitMs({ ...step, waitMs: undefined }) / 1000
+  return (
+    <Field label="Wait (seconds)" className="w-28 min-w-28! flex-none">
+      <Input
+        inputMode="decimal"
+        pattern={WAIT_PATTERN}
+        title={`Seconds, such as 30. Leave empty to wait the default ${fallback} seconds.`}
+        placeholder={String(fallback)}
+        className="tabular-nums"
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value)
+          const ms = parseWait(e.target.value)
+          if (ms !== null) onChange(ms)
+        }}
+      />
+    </Field>
+  )
+}
+
+/** The editable fields of one step. The first step opens the start URL, so only its wait can change. */
+function StepFields({ first, step, onChange }: { first: boolean; step: Step; onChange: (patch: Partial<Step>) => void }) {
   const matchId = useId()
   const field = (label: string, value: string, key: string, opts: { type?: string; mono?: boolean } = {}) => (
     <Field label={label} className="flex-1">
@@ -227,16 +269,25 @@ function StepFields({ step, onChange }: { step: Step; onChange: (patch: Partial<
       />
     </Field>
   )
-  const row = (children: ReactNode) => <div className="flex flex-wrap items-end gap-3 [&>*]:min-w-48">{children}</div>
+  const wait = <WaitField step={step} onChange={(waitMs) => onChange({ waitMs })} />
+  const row = (children: ReactNode) => (
+    <div className="flex flex-wrap items-end gap-3 [&>*]:min-w-48">
+      {children}
+      {wait}
+    </div>
+  )
   const selector =
     'selector' in step
       ? field(step.type === 'check' && step.selector === PAGE ? 'Selector (body is the whole page)' : step.type === 'click' && step.text ? `Selector (“${step.text}”)` : 'Selector', step.selector, 'selector')
       : null
+  if (first) {
+    return row(<span className="flex-1 pb-2 text-muted-foreground">Opens the start URL.</span>)
+  }
   switch (step.type) {
     case 'navigate':
-      return field('URL', step.url, 'url')
+      return row(field('URL', step.url, 'url'))
     case 'click':
-      return selector
+      return row(selector)
     case 'fill':
       return row(
         <>
