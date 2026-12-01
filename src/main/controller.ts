@@ -364,7 +364,8 @@ export class Controller {
         steps: test.steps.map((s, i) => {
           const step = withOutcome({ ...s, at: startedAt[i] ?? 0 }, outcomes[i])
           const retry = retries.get(i)
-          // The retry is the try that acts, so the report places its requests and frame there.
+          // The retry is the try that acts, so the report places its requests and frame there. Requests of a
+          // failed first try may land under the step before; a span over both tries pulled in unrelated traffic.
           // A first try's error can quote a typed password, e.g. a check that read the password field.
           return retry ? { ...step, at: retry.at, retried: maskSecrets(retry.error, secrets) } : step
         }),

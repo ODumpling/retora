@@ -45,3 +45,9 @@ export function stepList(indexes: number[]): string {
   if (n.length === 0) return 'no steps'
   return n.length === 1 ? `step ${n[0]}` : `steps ${n.slice(0, -1).join(', ')} and ${n.at(-1)}`
 }
+
+/** For a failed replay, the other steps that passed on a retry, as " · step 2 passed on a retry". */
+export function passedOnRetry(retried: number[] | undefined, failedStepIndex: number | undefined): string {
+  const passed = (retried ?? []).filter((i) => i !== failedStepIndex)
+  return passed.length ? ` · ${stepList(passed)} passed on a retry` : ''
+}
