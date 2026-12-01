@@ -160,13 +160,16 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
           setFiling(null)
         }}
       >
-        <Field label="Repository" hint={!filing?.loaded ? undefined : filing.suite ? `Remembered for “${filing.suite}”.` : 'The test isn’t in a suite, so this isn’t remembered.'}>
+        <Field label="Repository" hint={!filing?.loaded ? undefined : filing.suite ? `Remembered for the “${filing.suite}” suite when you open the issue.` : 'The test isn’t in a suite, so this isn’t remembered.'}>
           <Input
             autoFocus
             required
             className="font-mono text-[13px]"
             value={filing?.repo ?? ''}
-            onChange={(e) => setFiling({ ...filing!, repo: e.target.value })}
+            onChange={(e) => {
+              const repo = e.target.value
+              setFiling((f) => f && { ...f, repo })
+            }}
             placeholder="acme/shop"
           />
         </Field>

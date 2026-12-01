@@ -33,6 +33,7 @@ describe('parseRepo', () => {
     expect(parseRepo(' acme/shop ')).toBe('acme/shop')
     expect(parseRepo('https://github.com/acme/shop.git')).toBe('acme/shop')
     expect(parseRepo('github.com/acme/shop.js/')).toBe('acme/shop.js')
+    expect(parseRepo('git@github.com:acme/shop.git')).toBe('acme/shop')
   })
 
   it('rejects anything else', () => {
@@ -96,9 +97,23 @@ describe('the issue', () => {
       'x.zip'
     )
     expect(body).toContain('> Total is wrong.\n> Should include the mug.')
-    expect(body).toContain('Step 2 of 2: Check #total shows “Total: {{price}}”\nExpected: Total: £5\nPage showed: Total: £0\n')
+    expect(body).toContain('Step 2 of 2: Check #total shows “Total: {{price}}”\nExpected “Total: £5”, the page showed “Total: £0”\n')
     expect(body).toContain('- Run: Recording,')
     expect(body).toContain('- Environment: the site it was recorded on')
+  })
+
+  it('says what an unmet “doesn’t show” check found', () => {
+    const steps: Report['steps'] = [
+      { type: 'check', selector: 'body', expected: 'Wrong password', match: 'excludes', at: 1, result: { ok: false, expected: 'Wrong password', actual: '… Wrong password …' } }
+    ]
+    expect(issueBody({ ...replayReport, failedStepIndex: undefined, error: undefined, steps }, 'x.zip')).toContain(
+      'Step 1 of 1: Check the page doesn’t show “Wrong password”\nMust not show “Wrong password”, but the page showed “… Wrong password …”\n'
+    )
+  })
+
+  it('keeps an error with backticks in its code block', () => {
+    const body = issueBody({ ...replayReport, error: 'Bad ```js``` here' }, 'x.zip')
+    expect(body).toContain('\n````\nBad ```js``` here\n````\n')
   })
 
   it('opens github.com’s new-issue page filled in, shortening a long note to fit', () => {
@@ -112,6 +127,12 @@ describe('the issue', () => {
     const body = new URL(long).searchParams.get('body')!
     expect(body).toContain('… (the full note is in the report)')
     expect(body).toContain('### Environment')
+
+    // other fields are shortened too when the note alone isn't enough
+    const huge = { ...replayReport, startUrl: `https://shop.example/?q=${'x'.repeat(9000)}`, error: '错'.repeat(1000) }
+    const fitted = newIssueUrl('acme/shop', huge, 'x.zip')
+    expect(fitted.length).toBeLessThanOrEqual(MAX_ISSUE_URL)
+    expect(new URL(fitted).searchParams.get('body')).toContain('- Start URL: https://shop.example/?q=xxx')
   })
 })
 
