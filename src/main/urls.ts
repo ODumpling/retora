@@ -1,5 +1,5 @@
 import { PAGE_URL } from '../shared/checks'
-import type { Step } from '../shared/types'
+import type { MockResponse, Step } from '../shared/types'
 
 export function normalizeUrl(input: string): string {
   const v = input.trim()
@@ -37,8 +37,14 @@ export function startsWithOrigin(text: string, origin: string): boolean {
  * (same origin as `startUrl`) open `baseUrl` instead, keeping their path. Steps that open other sites stay.
  * A URL check that expects a page of that site expects the page at `baseUrl` instead.
  * Network checks written as an address on that site look for requests to `baseUrl` instead.
+ * Mocked responses to that site's requests move with it, so they still answer them.
  */
-export function retarget(startUrl: string, steps: Step[], baseUrl: string): { startUrl: string; steps: Step[] } {
+export function retarget(
+  startUrl: string,
+  steps: Step[],
+  baseUrl: string,
+  mocks?: MockResponse[]
+): { startUrl: string; steps: Step[]; mocks?: MockResponse[] } {
   const from = new URL(startUrl).origin
   if (from === 'null') throw new Error('A test that opens a file can’t run against an environment.')
   const move = (u: string): string => {
@@ -58,6 +64,7 @@ export function retarget(startUrl: string, steps: Step[], baseUrl: string): { st
         return { ...s, url: baseUrl.replace(/\/+$/, '') + s.url.slice(from.length) }
       }
       return s
-    })
+    }),
+    ...(mocks ? { mocks: mocks.map((m) => ({ ...m, url: move(m.url) })) } : {})
   }
 }

@@ -1,4 +1,4 @@
-import type { Frame, NetworkEntry, Report, ShotImages, Step, StepRect } from '../shared/types'
+import type { Frame, MockedRequest, NetworkEntry, Report, ShotImages, Step, StepRect } from '../shared/types'
 import { screenLabel } from '../shared/screens'
 import { describeStep, usesTabs } from '../shared/steps'
 import { describeLocator } from '../shared/locators'
@@ -28,7 +28,7 @@ function networkRow(e: NetworkEntry): string {
   const bad = e.failed || (e.status ?? 0) >= 400
   return `<details class="req${bad ? ' bad' : ''}">
   <summary><span class="m">${esc(e.method)}</span> <span class="s">${esc(e.failed ? 'failed' : (e.status ?? '…'))}</span>
-  <span class="u">${esc(e.url)}</span> <span class="t">${e.durationMs !== undefined ? esc(e.durationMs) + ' ms' : ''}</span></summary>
+  <span class="u">${esc(e.url)}</span>${e.mocked ? ' <span class="mocktag">mocked</span>' : ''} <span class="t">${e.durationMs !== undefined ? esc(e.durationMs) + ' ms' : ''}</span></summary>
   <div class="body">
     ${e.failed ? `<p class="err">${esc(e.failed)}</p>` : ''}
     <h4>Request headers</h4>${headerTable(e.requestHeaders)}
@@ -88,6 +88,21 @@ function requestsHtml(r: Report): string {
     .join('')
   const left = unrelated ? `<p class="muted">${unrelated} request${unrelated === 1 ? '' : 's'} not caused by an action ${unrelated === 1 ? 'is' : 'are'} not shown.</p>` : ''
   return `<h2>Requests by step (${shown})</h2>${body || '<p class="muted">No requests caused by an action.</p>'}${left}`
+}
+
+/** How a mock answered a request: its status or a network error, and any delay. */
+export function mockOutcome(m: MockedRequest): string {
+  const what = m.failed ? 'network error' : String(m.status)
+  return m.delayMs ? `${what} after ${m.delayMs} ms` : what
+}
+
+function mockedHtml(mocked: MockedRequest[]): string {
+  const rows = mocked
+    .map((m) => `<li class="mock"><span class="m">${esc(m.method)}</span> <span class="s">${esc(mockOutcome(m))}</span> <span class="u">${esc(m.url)}</span></li>`)
+    .join('')
+  return `<h2>Mocked responses (${mocked.length})</h2>${
+    rows ? `<p class="muted">These requests got the test’s mocked responses, not the site’s.</p><ul class="mocks">${rows}</ul>` : '<p class="muted">No request matched the test’s mocked responses.</p>'
+  }`
 }
 
 /** Idle stretches longer than this are shortened in the video. */
@@ -465,6 +480,9 @@ img{max-width:100%;border:1px solid var(--line);border-radius:6px}
 details.req{border:1px solid var(--line);border-radius:6px;margin:4px 0}details.req.bad{border-color:var(--bad)}
 summary{cursor:pointer;padding:6px 10px;display:flex;gap:8px;font-family:ui-monospace,Menlo,monospace;font-size:12px}
 summary .u{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.req.bad .s{color:var(--bad)}
+.mocktag{flex:none;border-radius:999px;padding:0 8px;background:var(--code);color:var(--muted);font-weight:600}
+.mocks{list-style:none;padding:0;margin:0}.mock{display:flex;gap:8px;padding:4px 0;border-bottom:1px solid var(--line);font:12px/1.5 ui-monospace,Menlo,monospace}
+.mock .s{flex:none;font-weight:600}.mock .u{overflow-wrap:anywhere}
 .body{padding:0 12px 12px}pre{background:var(--code);padding:8px;border-radius:6px;overflow:auto;max-height:320px;font-size:12px}
 table{border-collapse:collapse;font-size:12px}.kv th{text-align:left;padding:2px 12px 2px 0;color:var(--muted);vertical-align:top;white-space:nowrap}
 .kv td{overflow-wrap:anywhere}.scroll{overflow:auto}.grid th,.grid td{border:1px solid var(--line);padding:4px 8px;text-align:left;vertical-align:top}
@@ -485,6 +503,7 @@ ${consoleHtml(r)}
 <section id="guide" role="tabpanel" aria-labelledby="tab-guide">${guideHtml(r)}</section>
 <section id="video" role="tabpanel" aria-labelledby="tab-video" hidden>${videoHtml(r)}</section>
 <script>${TABS_JS}</script>
+${r.mocked ? mockedHtml(r.mocked) : ''}
 ${
   r.network
     ? r.network.length

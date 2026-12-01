@@ -118,6 +118,8 @@ interface Plan {
   data?: { file: string; rows: number }
   /** The saved state the test starts from in Retora, which the script doesn't load. */
   startState?: string
+  /** How many responses Retora mocks on replay, which the script doesn't. */
+  mocks?: number
   /** Values the script makes up as it starts, such as `{{random.email}}`, in the order the steps first use them. */
   generated: { name: string; kind: GeneratedKind }[]
   /** Files the test uploads, base64-encoded; the script carries them. */
@@ -283,6 +285,7 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     suite: ctx.suite,
     vars,
     ...(test.startState ? { startState: test.startState } : {}),
+    ...(test.mocks?.length ? { mocks: test.mocks.length } : {}),
     generated: [...generated].map(([name, kind]) => ({ name, kind })),
     ...(test.data ? { data: { file: test.data.file, rows: test.data.rows.length } } : {}),
     files
@@ -402,6 +405,10 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
       `In Retora the test starts from the saved state “${oneLine(p.startState)}”. Saved states hold sign-in cookies,`,
       'so they aren’t exported: the script starts in an empty browser, signed out.'
     )
+  }
+  if (p.mocks) {
+    const them = p.mocks === 1 ? 'its mocked response isn’t' : `its ${p.mocks} mocked responses aren’t`
+    lines.push('', `In Retora the test replays with mocked responses; ${them} exported: the script gets the site’s own.`)
   }
   const skipped = (what: 'database' | 'screenshot'): string => stepList(p.skipped.filter((s) => s.what === what).map((s) => s.n - 1))
   if (p.skipped.some((s) => s.what === 'database')) {

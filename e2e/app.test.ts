@@ -2109,3 +2109,109 @@ it('checks how an element and the page look against baseline screenshots, and ac
 
   site.look.color = '#0891b2'
 })
+
+it('mocks responses from a cURL command and a HAR file on replay, and reports them', async () => {
+  await newRecording('Stock check', site.url)
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#order')
+  await browserWin.click('.ping')
+  await browserWin.waitForSelector('#stock:has-text("In stock")')
+  await ui.getByRole('button', { name: 'Add a check' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  await browserWin.click('#stock')
+  await ui.waitForSelector('text=Matches the page now')
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met')
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Stock check' })
+  await row.waitFor()
+  const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
+  const stock = `${site.url}api/stock`
+
+  // a cURL command mocks the stock request; the mocked answer says sold out, so the check fails
+  await row.getByRole('button', { name: 'Edit' }).click()
+  await editor.getByRole('button', { name: 'Paste cURL command…' }).click()
+  const curl = ui.getByRole('dialog')
+  await curl.getByLabel('cURL command').fill(`curl '${stock}' \\\n  -H 'accept: application/json'`)
+  await curl.getByRole('button', { name: 'Add mocked response' }).click()
+  await curl.waitFor({ state: 'detached' })
+  const mock = editor.getByRole('group', { name: 'Mocked response 1' })
+  expect(await mock.getByLabel('Method').inputValue()).toBe('GET')
+  expect(await mock.getByLabel('URL').inputValue()).toBe(stock)
+  await mock.getByLabel('Headers').fill('content-type: application/json')
+  await mock.getByLabel('Body').fill('{"inStock":false}')
+  if (shots) await ui.screenshot({ path: join(shots, '16-mock-curl.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.error:has-text("Failed at step 3")').waitFor()
+  const reportsDir = join(dataDir, 'reports')
+  const reports = await Promise.all((await readdir(reportsDir)).map(async (d) => JSON.parse(await readFile(join(reportsDir, d, 'report.json'), 'utf8'))))
+  const report = reports.find((r) => r.testName === 'Stock check')
+  expect(report.mocked).toEqual([{ method: 'GET', url: stock, at: expect.any(Number), status: 200 }])
+  expect(report.steps[2].result).toMatchObject({ ok: false, actual: 'Sold out' })
+  await nav('Reports').click()
+  await ui.locator('li', { hasText: 'Stock check' }).getByText('Mocked (1)').waitFor()
+  await nav('Tests').click()
+
+  // a HAR file's recorded response replaces it, slowed down; the check passes again
+  const harPath = join(dataDir, 'stock.har')
+  await writeFile(
+    harPath,
+    JSON.stringify({
+      log: {
+        entries: [
+          { _resourceType: 'document', request: { method: 'GET', url: site.url }, response: { status: 200, headers: [], content: { text: '<p>hi' } } },
+          {
+            _resourceType: 'fetch',
+            request: { method: 'GET', url: stock },
+            response: { status: 200, headers: [{ name: 'Content-Type', value: 'application/json' }], content: { text: '{"inStock":true}' } }
+          }
+        ]
+      }
+    })
+  )
+  await row.getByRole('button', { name: 'Edit' }).click()
+  await editor.getByRole('button', { name: 'Remove mocked response 1' }).click()
+  await editor.locator('input[type=file]').setInputFiles(harPath)
+  const picker = ui.getByRole('dialog')
+  await picker.getByRole('heading', { name: 'Mock requests from stock.har' }).waitFor()
+  if (shots) await ui.screenshot({ path: join(shots, '17-mock-har.png') })
+  await picker.getByRole('button', { name: 'Mock 1 request' }).click()
+  await picker.waitFor({ state: 'detached' })
+  expect(await mock.getByLabel('Body').inputValue()).toBe('{"inStock":true}')
+  await mock.getByLabel('Delay (ms)').fill('1000')
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed")').waitFor()
+  const tests = await Promise.all((await readdir(join(dataDir, 'tests'))).map(async (f) => JSON.parse(await readFile(join(dataDir, 'tests', f), 'utf8'))))
+  expect(tests.find((t) => t.name === 'Stock check').mocks).toEqual([
+    { method: 'GET', url: stock, status: 200, headers: [{ name: 'Content-Type', value: 'application/json' }], body: '{"inStock":true}', delayMs: 1000 }
+  ])
+
+  // in the in-app browser, a popup's own page is mocked from its first request
+  const popupTest = {
+    id: 'mocked-popup',
+    name: 'Sign in through a mocked popup',
+    startUrl: `${site.url}popup`,
+    browser: 'inapp',
+    capture: { network: false, database: null },
+    createdAt: Date.now(),
+    steps: [
+      { type: 'navigate', url: `${site.url}popup`, at: 0 },
+      { type: 'click', selector: '#signin', at: 0 },
+      { type: 'check', selector: '#mocked', expected: 'Mocked sign-in', match: 'equals', tab: 1, at: 0 }
+    ],
+    mocks: [{ method: 'GET', url: `${site.url}signin`, status: 200, headers: [{ name: 'Content-Type', value: 'text/html' }], body: '<h1 id="mocked">Mocked sign-in</h1>' }]
+  }
+  await writeFile(join(dataDir, 'tests', `${popupTest.id}.json`), JSON.stringify(popupTest))
+  // a replay reloads the list
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  const popupRow = ui.locator('.list li', { hasText: popupTest.name })
+  await popupRow.waitFor()
+  await row.locator('.ok:has-text("Passed")').waitFor()
+  const signins = site.paths.filter((p) => p === '/signin').length
+  await popupRow.getByRole('button', { name: 'Replay', exact: true }).click()
+  await popupRow.locator('.ok:has-text("Passed")').waitFor()
+  expect(site.paths.filter((p) => p === '/signin')).toHaveLength(signins)
+})

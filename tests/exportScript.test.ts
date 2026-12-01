@@ -378,6 +378,17 @@ describe('exported scripts', () => {
     expect(exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }]), lang)).not.toContain('saved state')
   })
 
+  it.each(LANGS)('says the %s script gets the site’s own responses when the test mocks some', (lang) => {
+    const mock = { method: 'GET', url: 'https://shop.example/api/stock', status: 503, headers: [], body: '' }
+    const c = lang === 'python' ? '#' : '//'
+    const one = exportScript({ ...testCase([{ type: 'navigate', url: 'https://shop.example/' }]), mocks: [mock] }, lang)
+    expect(one).toContain(`${c} In Retora the test replays with mocked responses; its mocked response isn’t exported: the script gets the site’s own.`)
+    const two = exportScript({ ...testCase([{ type: 'navigate', url: 'https://shop.example/' }]), mocks: [mock, { ...mock, method: 'POST' }] }, lang)
+    expect(two).toContain('its 2 mocked responses aren’t exported')
+    expect(two).not.toContain('503')
+    expect(exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }]), lang)).not.toContain('mocked')
+  })
+
   it('refuses a test that uses more than one tab', () => {
     const popup = { ...login, steps: [...login.steps, { type: 'click' as const, selector: '#done', at: 0, tab: 1 }] }
     expect(() => exportScript(popup, 'node')).toThrow('more than one tab')

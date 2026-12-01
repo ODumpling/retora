@@ -18,7 +18,8 @@ function contents(r: ReportSummary): string[] {
     ...(r.retried ? [plural(r.retried, 'retried step')] : []),
     r.video ? 'Step-by-step + Video' : 'Step-by-step',
     ...(r.requests !== undefined ? [`Network (${r.requests})`] : []),
-    ...(r.database ? ['DB snapshot'] : [])
+    ...(r.database ? ['DB snapshot'] : []),
+    ...(r.mocked !== undefined ? [`Mocked (${r.mocked})`] : [])
   ]
 }
 

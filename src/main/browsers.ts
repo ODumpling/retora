@@ -30,6 +30,11 @@ export interface BrowserHandle {
   onClosed(listener: () => void): void
   /** A tab or popup opened by the page, announced in the order they opened. */
   onNewTab(listener: (tab: BrowserTab) => void): void
+  /**
+   * Each popup's session the moment it attaches, before the popup's first request and before `onNewTab` announces it,
+   * for setup its first page load needs. In-app browser only; Playwright sets up Chrome and Edge's popups itself.
+   */
+  onPopupSession?(listener: (session: CdpSession) => void): void
   /** The user moved the page with the browser's own controls (back, forward, reload, address bar), or stopped it. In-app browser only. */
   onUserNavigation?(listener: (kind: 'go' | 'stop') => void): void
   close(): Promise<void>
