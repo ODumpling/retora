@@ -564,3 +564,57 @@ it('shows each test’s last replay after a restart', async () => {
   await row('Order as Ada').locator('[title="Not replayed yet"]').waitFor()
   await expect(row('Order as Ada').locator('.error').count()).resolves.toBe(0)
 })
+
+it('undoes and redoes edits to a test until it is saved', async () => {
+  const undoKey = 'ControlOrMeta+z'
+  const redoKey = process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+y'
+  await tree('All tests').click()
+  const row = ui.locator('.list li', { hasText: 'Order as Ada' })
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
+  const step = (n: number) => editor.getByRole('group', { name: `Step ${n}` })
+  const steps = () => editor.getByRole('group', { name: /^Step \d+$/ }).count()
+  const text = step(3).getByLabel('Text')
+  expect(await steps()).toBe(4)
+
+  // type into a step, then remove another
+  await text.click()
+  await text.press('End')
+  await text.pressSequentially(' Lovelace')
+  await step(2).getByRole('button', { name: 'Remove step 2' }).click()
+  expect(await steps()).toBe(3)
+  if (shots) await ui.screenshot({ path: join(shots, '16-before-undo.png'), fullPage: true })
+
+  // undo brings the step back, then the typing as one edit
+  await ui.keyboard.press(undoKey)
+  expect(await steps()).toBe(4)
+  expect(await text.inputValue()).toBe('Ada Lovelace')
+  await text.press(undoKey)
+  expect(await text.inputValue()).toBe('Ada')
+  expect(await editor.getByRole('button', { name: 'Undo' }).isDisabled()).toBe(true)
+
+  // redo puts both back
+  await ui.keyboard.press(redoKey)
+  expect(await text.inputValue()).toBe('Ada Lovelace')
+  await editor.getByRole('button', { name: 'Redo' }).click()
+  expect(await steps()).toBe(3)
+
+  // reordering undoes too
+  await step(3).getByRole('button', { name: 'Move step 3 up' }).click()
+  expect(await step(2).getByLabel('Selector').inputValue()).toMatch(/button/)
+  await ui.keyboard.press(undoKey)
+  expect(await step(2).getByLabel('Text').inputValue()).toBe('Ada Lovelace')
+
+  // saving clears the history
+  await editor.getByRole('button', { name: 'Undo' }).click()
+  await editor.getByLabel('Test name').fill('Order as Ada Lovelace')
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  const saved = ui.locator('.list li', { hasText: 'Order as Ada Lovelace' })
+  await saved.getByRole('button', { name: 'Edit' }).click()
+  expect(await editor.getByRole('button', { name: 'Undo' }).isDisabled()).toBe(true)
+  await ui.keyboard.press(undoKey)
+  expect(await steps()).toBe(4)
+  expect(await editor.getByLabel('Test name').inputValue()).toBe('Order as Ada Lovelace')
+  await editor.getByRole('button', { name: 'Cancel' }).click()
+  await editor.waitFor({ state: 'detached' }) // nothing changed, so nothing to ask
+})

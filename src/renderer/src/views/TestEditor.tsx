@@ -1,8 +1,9 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowLeft, ArrowUp } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
 import { PAGE, referencedNames } from '../../../shared/checks'
 import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit } from '../../../shared/types'
 import { api, errorText } from '@/lib/app'
+import { historyKey, record, redo, startHistory, undo } from '@/lib/history'
 import { ErrorText, Field, StepTag } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -10,6 +11,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea'
 import { BrowserPicker } from './NewRecording'
 import { Panel } from './Recording'
+
+const mac = navigator.userAgent.includes('Mac')
+
+interface Draft {
+  name: string
+  startUrl: string
+  browser: BrowserKind
+  /** Rows keep their key when moved, so inputs keep focus. */
+  rows: { key: number; step: Step }[]
+}
 
 /** Edits a saved test: its name, start URL, browser and steps. */
 export function TestEditor(props: {
@@ -20,11 +31,14 @@ export function TestEditor(props: {
   onState: (s: { dirty: boolean; saving: boolean }) => void
 }) {
   const { test, onClose, onSaved, onState } = props
-  const [name, setName] = useState(test.name)
-  const [startUrl, setStartUrl] = useState(test.startUrl)
-  const [browser, setBrowser] = useState<BrowserKind>(test.browser)
-  // Rows keep their key when moved, so inputs keep focus.
-  const [rows, setRows] = useState(() => test.steps.map((step, key) => ({ key, step })))
+  // Every edit goes on an undo history, which lasts until the editor closes (on save, too).
+  const [history, setHistory] = useState(() =>
+    startHistory<Draft>({ name: test.name, startUrl: test.startUrl, browser: test.browser, rows: test.steps.map((step, key) => ({ key, step })) })
+  )
+  const { name, startUrl, browser, rows } = history.present
+  /** Applies an edit. Edits in a row with the same `group` (typing into one field) undo together. */
+  const change = (fn: (d: Draft) => Draft, group?: string): void => setHistory((h) => record(h, fn(h.present), group))
+  const section = useRef<HTMLElement>(null)
   const steps = rows.map((r) => r.step)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -42,13 +56,32 @@ export function TestEditor(props: {
   })
 
   const update = (i: number, patch: Partial<Step>): void =>
-    setRows((prev) => prev.map((r, j) => (j === i ? { ...r, step: { ...r.step, ...patch } as Step } : r)))
+    change(
+      (d) => ({ ...d, rows: d.rows.map((r, j) => (j === i ? { ...r, step: { ...r.step, ...patch } as Step } : r)) }),
+      // Picking a match is one edit; typing into a field is one edit until something else changes.
+      'match' in patch ? undefined : `${rows[i].key}:${Object.keys(patch).join()}`
+    )
   const move = (i: number, by: -1 | 1): void =>
-    setRows((prev) => {
-      const next = [...prev]
+    change((d) => {
+      const next = [...d.rows]
       ;[next[i], next[i + by]] = [next[i + by], next[i]]
-      return next
+      return { ...d, rows: next }
     })
+  const remove = (i: number): void => change((d) => ({ ...d, rows: d.rows.filter((_, j) => j !== i) }))
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      const action = historyKey(e, mac)
+      const el = section.current
+      // Only while the editor is on screen, and not from a dialog or menu over it.
+      if (!action || e.defaultPrevented || e.isComposing || saving || !el?.checkVisibility()) return
+      if (e.target !== document.body && !el.contains(e.target as Node)) return
+      e.preventDefault() // the history covers text fields too, so skip their own undo
+      setHistory(action === 'undo' ? undo : redo)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [saving])
 
   const save = async (): Promise<void> => {
     setSaving(true)
@@ -63,7 +96,7 @@ export function TestEditor(props: {
   }
 
   return (
-    <section aria-labelledby="edit-title" className="mx-auto max-w-[1040px] px-7 pt-7 pb-12">
+    <section ref={section} aria-labelledby="edit-title" className="mx-auto max-w-[1040px] px-7 pt-7 pb-12">
       <form className="flex flex-col gap-5" onSubmit={(e) => (e.preventDefault(), void save())}>
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div>
@@ -77,6 +110,30 @@ export function TestEditor(props: {
             <p className="mt-1 text-muted-foreground">Change what the test does on replay. To add actions, record a new run.</p>
           </div>
           <div className="flex gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Undo"
+              aria-keyshortcuts={mac ? 'Meta+Z' : 'Control+Z'}
+              title={`Undo (${mac ? '⌘Z' : 'Ctrl+Z'})`}
+              disabled={saving || history.past.length === 0}
+              onClick={() => setHistory(undo)}
+            >
+              <Undo2 />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Redo"
+              aria-keyshortcuts={mac ? 'Meta+Shift+Z' : 'Control+Y Control+Shift+Z'}
+              title={`Redo (${mac ? '⇧⌘Z' : 'Ctrl+Y'})`}
+              disabled={saving || history.future.length === 0}
+              onClick={() => setHistory(redo)}
+            >
+              <Redo2 />
+            </Button>
             <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
               Cancel
             </Button>
@@ -88,14 +145,14 @@ export function TestEditor(props: {
         <ErrorText>{error}</ErrorText>
         <div className="grid gap-4 rounded-xl border bg-card p-4 shadow-xs @3xl:grid-cols-[1fr_1.4fr_auto]">
           <Field label="Test name">
-            <Input required value={name} onChange={(e) => setName(e.target.value)} />
+            <Input required value={name} onChange={(e) => change((d) => ({ ...d, name: e.target.value }), 'name')} />
           </Field>
           <Field label="Start URL">
-            <Input required className="font-mono text-[13px]" value={startUrl} onChange={(e) => setStartUrl(e.target.value)} />
+            <Input required className="font-mono text-[13px]" value={startUrl} onChange={(e) => change((d) => ({ ...d, startUrl: e.target.value }), 'startUrl')} />
           </Field>
           <div className="flex flex-col gap-1.5">
             <span className="text-[13px] font-semibold">Browser</span>
-            <BrowserPicker value={browser} onChange={setBrowser} />
+            <BrowserPicker value={browser} onChange={(b) => change((d) => ({ ...d, browser: b }))} />
           </div>
         </div>
         <Panel
@@ -142,7 +199,7 @@ export function TestEditor(props: {
                       size="sm"
                       className="text-destructive hover:bg-danger-soft hover:text-destructive"
                       aria-label={`Remove step ${i + 1}`}
-                      onClick={() => setRows((prev) => prev.filter((_, j) => j !== i))}
+                      onClick={() => remove(i)}
                     >
                       Remove
                     </Button>
