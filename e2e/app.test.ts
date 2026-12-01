@@ -519,6 +519,50 @@ it('runs a suite against one of its environments', async () => {
   }
 })
 
+it('retries a failing step once in a suite that says to', async () => {
+  await tree('Farm House').click()
+  const farm = ui.getByRole('region', { name: 'Farm House' })
+  await newRecording('Flaky page', site.url + 'flaky')
+  await expect(ui.getByRole('dialog').getByLabel('Suite').textContent()).resolves.toContain('Farm House')
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#flaky')
+  await ui.waitForSelector('.steps li:nth-child(1)')
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = farm.locator('li', { hasText: 'Flaky page' })
+  await row.waitFor()
+
+  // off by default: a dropped connection fails the replay
+  const retry = farm.getByRole('checkbox', { name: 'Retry failed steps once' })
+  await expect(retry.isChecked()).resolves.toBe(false)
+  site.dropFlaky = 1
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.error:has-text("Failed at step 1:")').waitFor({ timeout: 60_000 })
+
+  // shows the saved setting once it's stored
+  await retry.click()
+  await farm.getByRole('checkbox', { name: 'Retry failed steps once', checked: true }).waitFor()
+  site.dropFlaky = 1
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed after retrying step 1")').getByRole('button', { name: 'Open report' }).waitFor({ timeout: 60_000 })
+  if (shots) await ui.screenshot({ path: join(shots, '16-retry.png') })
+
+  // twice fails as before, and says it was retried
+  site.dropFlaky = 2
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.error:has-text("Failed at step 1 after a retry:")').waitFor({ timeout: 60_000 })
+
+  await nav('Reports').click()
+  const passed = ui.locator('.list li', { hasText: 'Passed after a retry' })
+  await passed.getByText('Flaky page').waitFor()
+  await passed.getByText('1 retried step').waitFor()
+  if (shots) await ui.screenshot({ path: join(shots, '17-retry-report.png') })
+  await nav('Tests').click()
+  await tree('Farm House').click()
+  await retry.click()
+  await farm.getByRole('checkbox', { name: 'Retry failed steps once', checked: false }).waitFor()
+})
+
 it('saving a recording leaves an editor with unsaved changes open, without asking', async () => {
   await tree('All tests').click()
   await ui.locator('.list li', { hasText: 'Order as Ada' }).getByRole('button', { name: 'Edit' }).click()

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CircleAlert, X } from 'lucide-react'
+import { CircleAlert, RotateCw, X } from 'lucide-react'
 import type { ReportSummary } from '../../../shared/types'
 import { api, formatDate, plural } from '@/lib/app'
 import { markSeen } from '@/lib/utils'
@@ -15,6 +15,7 @@ function contents(r: ReportSummary): string[] {
   return [
     plural(r.steps, 'step'),
     ...(r.unmetChecks ? [plural(r.unmetChecks, 'unmet check')] : []),
+    ...(r.retried ? [plural(r.retried, 'retried step')] : []),
     r.video ? 'Step-by-step + Video' : 'Step-by-step',
     ...(r.requests !== undefined ? [`Network (${r.requests})`] : []),
     ...(r.database ? ['DB snapshot'] : [])
@@ -34,7 +35,7 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
 
   return (
     <div className="mx-auto max-w-[1040px] px-7 pt-7 pb-12">
-      <PageHead title="Reports" sub="Failure reports from recordings and replays. Each opens as a self-contained HTML file.">
+      <PageHead title="Reports" sub="Failure reports from recordings and replays, and replays that passed only after a retry. Each opens as a self-contained HTML file.">
         {reports.length > 0 && (
           <ToggleGroup type="single" variant="outline" size="sm" aria-label="Show" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} className="bg-card">
             {(
@@ -52,20 +53,27 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
         )}
       </PageHead>
       {reports.length === 0 ? (
-        <p className="py-8 text-muted-foreground">No reports. Failed runs create one here.</p>
+        <p className="py-8 text-muted-foreground">No reports. Failed runs, and replays that pass only after a retry, create one here.</p>
       ) : shown.length === 0 ? (
         <p className="py-8 text-muted-foreground">No {filter === 'replay' ? 'replay' : 'recording'} reports.</p>
       ) : (
         <ul className="list flex flex-col gap-2.5">
           {shown.map((r) => (
             <li key={r.id} className="flex items-start gap-3.5 rounded-xl border bg-card p-4 shadow-xs">
-              <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-danger-border bg-danger-soft text-destructive" aria-hidden>
-                <CircleAlert className="size-4" />
-              </span>
+              {r.passed ? (
+                <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-warning-border bg-warning-soft text-warning" aria-hidden>
+                  <RotateCw className="size-4" />
+                </span>
+              ) : (
+                <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-danger-border bg-danger-soft text-destructive" aria-hidden>
+                  <CircleAlert className="size-4" />
+                </span>
+              )}
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="title font-semibold">{r.testName}</span>
                   <Badge variant={r.source === 'replay' ? 'brand' : 'muted'}>{r.source === 'replay' ? 'Replay' : 'Recording'}</Badge>
+                  {r.passed && <Badge variant="warning">Passed after a retry</Badge>}
                   {r.environment && (
                     <Badge variant="muted" className="max-w-full" title={r.environment}>
                       <span className="truncate">{r.environment}</span>

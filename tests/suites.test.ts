@@ -135,4 +135,14 @@ describe('suites and groups', () => {
     const env = await store.createEnvironment('old', { name: 'Staging', baseUrl: 'staging.barn.example' })
     expect((await store.listSuites())[0].environments).toEqual([env])
   })
+
+  it('keeps whether a suite retries failed steps, off until turned on', async () => {
+    const farm = await store.createSuite('Farm House')
+    expect(farm.retryFailedSteps).toBeUndefined()
+    expect(await store.setRetryFailedSteps(farm.id, true)).toMatchObject({ retryFailedSteps: true })
+    expect((await new Store(dir).listSuites())[0]).toMatchObject({ retryFailedSteps: true })
+    await store.setRetryFailedSteps(farm.id, false)
+    expect((await store.listSuites())[0]).toMatchObject({ retryFailedSteps: false })
+    await expect(store.setRetryFailedSteps('gone', true)).rejects.toThrow('That suite no longer exists.')
+  })
 })

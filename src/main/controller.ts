@@ -1,5 +1,5 @@
 import { excerpt, fillTemplate, isValidName, normalizeText, PAGE, referencedNames, textMatches } from '../shared/checks'
-import { MAX_WAIT_MS } from '../shared/steps'
+import { MAX_WAIT_MS, stepList } from '../shared/steps'
 import type {
   BrowserKind,
   CaptureOptions,
@@ -45,6 +45,9 @@ interface ActiveRecording {
 }
 
 export { normalizeUrl } from './urls'
+
+/** How long a report waits for its screenshot of the page. */
+const SCREENSHOT_TIMEOUT_MS = 5_000
 
 /** Owns the recording and replay lifecycle. Independent of Electron so it can be tested. */
 export class Controller {
@@ -314,21 +317,25 @@ export class Controller {
     return this.store.editTest(id, validateEdit(edit))
   }
 
-  /** Runs a saved test, headless unless `visible`; against one of its suite's environments when `environmentId` is given. */
+  /**
+   * Runs a saved test, headless unless `visible`; against one of its suite's environments when `environmentId` is given.
+   * Retries a failing step once when its suite says to.
+   */
   async replayTest(id: string, { visible = false, environmentId }: { visible?: boolean; environmentId?: string } = {}): Promise<ReplayResult> {
     if (this.replaying) throw new Error('A replay is already running.')
     const saved = await this.store.getTest(id)
     const environment = environmentId ? await this.findEnvironment(saved, environmentId) : undefined
     const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl) } : saved
-    const result = await this.runReplay(test, environment, visible)
+    const retry = (await this.suiteOf(saved))?.retryFailedSteps === true
+    const result = await this.runReplay(test, environment, visible, retry)
     const lastReplay: LastReplay = { ...result, ...(environment ? { env: environment.name } : {}), at: Date.now() }
     // A result that can't be kept still shows until the app restarts.
     await this.store.saveLastReplay(id, saved, lastReplay).catch(() => undefined)
     return result
   }
 
-  /** Replays the test, already pointed at the environment if any. */
-  private async runReplay(test: TestCase, environment: TestEnvironment | undefined, visible: boolean): Promise<ReplayResult> {
+  /** Replays the test, already pointed at the environment if any. A pass that needed retries also gets a report. */
+  private async runReplay(test: TestCase, environment: TestEnvironment | undefined, visible: boolean, retryFailedSteps: boolean): Promise<ReplayResult> {
     const id = test.id
     this.replaying = true
     let handle: BrowserHandle | undefined
@@ -336,9 +343,37 @@ export class Controller {
     let screencast: Screencast | undefined
     const startedAt: number[] = []
     const outcomes: StepOutcome[] = []
+    /** Why each retried step's first try failed, and when its retry began, by step index. */
+    const retries = new Map<number, { error: string; at: number }>()
     const totalChecks = test.steps.filter((s) => s.type === 'check').length
     const checks = (): ReplayResult['checks'] =>
       totalChecks ? { passed: outcomes.filter((o) => 'result' in o && o.result.ok).length, total: totalChecks } : undefined
+    const retried = (): Pick<ReplayResult, 'retried'> => (retries.size ? { retried: [...retries.keys()].sort((a, b) => a - b) } : {})
+    const against = environment ? ` against ${environment.name}` : ''
+    /** Typed passwords, also as a check reads them back (whitespace collapsed). */
+    const secrets = test.steps.flatMap((s) => (s.type === 'fill' && s.secret ? [s, { ...s, value: normalizeText(s.value) }] : []))
+    const report = (o: Pick<Report, 'qaNote' | 'failedStepIndex' | 'error' | 'passed'>): Promise<Report> =>
+      this.buildReport({
+        testId: test.id,
+        testName: test.name,
+        source: 'replay',
+        browser: test.browser,
+        startUrl: test.startUrl,
+        environment: environment && { name: environment.name, baseUrl: environment.baseUrl },
+        ...o,
+        steps: test.steps.map((s, i) => {
+          const step = withOutcome({ ...s, at: startedAt[i] ?? 0 }, outcomes[i])
+          const retry = retries.get(i)
+          // The retry is the try that acts, so the report places its requests and frame there. Requests of a
+          // failed first try may land under the step before; a span over both tries pulled in unrelated traffic.
+          // A first try's error can quote a typed password, e.g. a check that read the password field.
+          return retry ? { ...step, at: retry.at, retried: maskSecrets(retry.error, secrets) } : step
+        }),
+        session: handle?.session,
+        network,
+        screencast,
+        capture: test.capture
+      })
     try {
       handle = await this.launch(test.browser, { headless: !visible })
       screencast = new Screencast(handle.session)
@@ -348,39 +383,39 @@ export class Controller {
         await network.start()
       }
       await replay(handle.session, test.steps, {
+        retryFailedSteps,
         onStep: (index) => {
           startedAt[index] = Date.now()
           screencast?.pin()
           this.emit('replay:progress', { testId: id, index, total: test.steps.length })
         },
-        onOutcome: (index, outcome) => (outcomes[index] = outcome)
+        onOutcome: (index, outcome) => (outcomes[index] = outcome),
+        onRetry: (index, error) => {
+          retries.set(index, { error, at: Date.now() })
+          screencast?.pin()
+        }
       })
-      return { ok: true, ...(totalChecks ? { checks: checks() } : {}) }
+      const passed: ReplayResult = { ok: true, ...(totalChecks ? { checks: checks() } : {}), ...retried() }
+      if (!retries.size) return passed
+      // The replay passed; a report that can't be saved doesn't fail it.
+      const reportId = await report({ qaNote: `Automated replay${against} passed after retrying ${stepList([...retries.keys()])}.`, passed: true })
+        .then(async (r) => (await this.store.saveReport(r), r.id))
+        .catch(() => undefined)
+      return { ...passed, ...(reportId ? { reportId } : {}) }
     } catch (err) {
       const failedStepIndex = err instanceof StepError ? err.stepIndex : undefined
       const error = (err as Error).message
-      const against = environment ? ` against ${environment.name}` : ''
-      const report = await this.buildReport({
-        testId: test.id,
-        testName: test.name,
-        source: 'replay',
-        browser: test.browser,
-        startUrl: test.startUrl,
-        environment: environment && { name: environment.name, baseUrl: environment.baseUrl },
+      const afterRetry = failedStepIndex !== undefined && retries.has(failedStepIndex) ? ' after a retry' : ''
+      const saved = await report({
         qaNote:
           failedStepIndex !== undefined
-            ? `Automated replay${against} failed at step ${failedStepIndex + 1}: ${error}`
+            ? `Automated replay${against} failed at step ${failedStepIndex + 1}${afterRetry}: ${error}`
             : `Automated replay${against} could not run: ${error}`,
-        steps: test.steps.map((s, i) => withOutcome({ ...s, at: startedAt[i] ?? 0 }, outcomes[i])),
         failedStepIndex,
-        error,
-        session: handle?.session,
-        network,
-        screencast,
-        capture: test.capture
+        error
       })
-      await this.store.saveReport(report)
-      return { ok: false, error, failedStepIndex, reportId: report.id, ...(totalChecks ? { checks: checks() } : {}) }
+      await this.store.saveReport(saved)
+      return { ok: false, error, failedStepIndex, ...retried(), reportId: saved.id, ...(totalChecks ? { checks: checks() } : {}) }
     } finally {
       this.replaying = false
       await handle?.close()
@@ -428,6 +463,7 @@ export class Controller {
     steps: Step[]
     failedStepIndex?: number
     error?: string
+    passed?: boolean
     session?: CdpSession
     network?: NetworkCapture
     screencast?: Screencast
@@ -435,10 +471,14 @@ export class Controller {
   }): Promise<Report> {
     let screenshot: string | undefined
     if (o.session) {
-      screenshot = await o.session
-        .send<{ data: string }>('Page.captureScreenshot', { format: 'png' })
-        .then((r) => r.data)
-        .catch(() => undefined)
+      // A hidden in-app window showing an error page again can take a minute to answer, so the report doesn't wait.
+      screenshot = await Promise.race([
+        o.session
+          .send<{ data: string }>('Page.captureScreenshot', { format: 'png' })
+          .then((r) => r.data)
+          .catch(() => undefined),
+        new Promise<undefined>((r) => setTimeout(r, SCREENSHOT_TIMEOUT_MS))
+      ])
     }
     return {
       id: Store.newId(),
@@ -452,6 +492,7 @@ export class Controller {
       steps: o.steps.map((s) => (s.type === 'fill' && s.secret ? { ...s, value: '••••••' } : s)),
       failedStepIndex: o.failedStepIndex,
       error: o.error,
+      ...(o.passed ? { passed: true } : {}),
       screenshot,
       frames: o.screencast?.snapshot(),
       network: o.capture.network

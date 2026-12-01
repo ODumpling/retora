@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
+import { passedOnRetry, stepList } from '../../../shared/steps'
 import type { ReplayResult, ReportSummary, TestCase, TestEnvironment, TestSuite } from '../../../shared/types'
 import {
   allPlaces,
@@ -19,6 +20,7 @@ import {
 import { cn } from '@/lib/utils'
 import { ErrorText, Field, FormDialog, PageHead, useConfirm } from '@/components/common'
 import { Badge } from '@/components/ui/badge'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -161,7 +163,9 @@ export function TestsView(props: {
       setSuiteResults((prev) => ({ ...prev, [runId]: { passed, total: done, env: env?.name, stopped: done < items.length, seq } }))
     }
   }
-  const busy = running !== null || suiteRun !== null
+  /** Whether a suite's retry setting is being saved; a replay waits for it, so it runs with the new setting. */
+  const [savingRetry, setSavingRetry] = useState(false)
+  const busy = running !== null || suiteRun !== null || savingRetry
 
   const act = async (fn: () => Promise<unknown>): Promise<void> => {
     setError('')
@@ -220,10 +224,8 @@ export function TestsView(props: {
               {r.ok ? 'Passed' : 'Failed'}
               {r.env ? ` on ${r.env}` : ''}
               {r.ok
-                ? 'checks' in r && r.checks
-                  ? ` · ${r.checks.passed} of ${r.checks.total} checks met`
-                  : ''
-                : `${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}` : ''}: ${r.error}`}
+                ? `${'retried' in r && r.retried?.length ? ` after retrying ${stepList(r.retried)}` : ''}${'checks' in r && r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}`
+                : `${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}${r.retried?.includes(r.failedStepIndex) ? ' after a retry' : ''}` : ''}: ${r.error}${'retried' in r ? passedOnRetry(r.retried, r.failedStepIndex) : ''}`}
               {'reportId' in r && r.reportId && props.reports.some((p) => p.id === r.reportId) && (
                 <Button variant="link" size="xs" className="h-auto py-0" onClick={() => api.invoke('reports:open', r.reportId)}>
                   Open report
@@ -402,6 +404,14 @@ export function TestsView(props: {
           runAll={group ? { label: `Run all ${all.length} in ${suite.name}`, count: all.length, onRun: () => runSuite(suite) } : undefined}
           onAddEnv={() => setEnvForm({ suiteId: suite.id, name: '', baseUrl: '' })}
           onEditEnv={(env) => setEnvForm({ suiteId: suite.id, env, name: env.name, baseUrl: env.baseUrl })}
+          onRetryChange={async (on) => {
+            setSavingRetry(true)
+            try {
+              await act(() => api.invoke('suites:retry', { suiteId: suite.id, on }))
+            } finally {
+              setSavingRetry(false)
+            }
+          }}
           onDeleteEnv={async (env) => {
             const toggle = document.getElementById(`envs-${suite.id}`)
             if (await confirm({ title: `Delete the “${env.name}” environment?`, action: 'Delete environment', returnFocus: toggle }))
@@ -549,6 +559,7 @@ function SuiteRunBar(props: {
   onAddEnv: () => void
   onEditEnv: (env: TestEnvironment) => void
   onDeleteEnv: (env: TestEnvironment) => void
+  onRetryChange: (on: boolean) => void
 }) {
   const envs = props.suite.environments ?? []
   const r = props.result
@@ -580,6 +591,13 @@ function SuiteRunBar(props: {
           <Globe />
           {envs.length ? `Environments (${envs.length})` : 'Add environment'}
         </Button>
+        <Label
+          className="text-[13px] font-normal"
+          title="For flaky pages: a step that fails is tried once more before the replay fails; a check waits for its text a second time, but unwanted text that showed fails at once. Applies to every test in the suite."
+        >
+          <Checkbox checked={props.suite.retryFailedSteps === true} disabled={props.busy} onCheckedChange={(c) => props.onRetryChange(c === true)} />
+          Retry failed steps once
+        </Label>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {props.run ? (
             <>

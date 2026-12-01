@@ -59,6 +59,7 @@ app.whenReady().then(() => {
   ipcMain.handle('suites:list', () => store.listSuites())
   ipcMain.handle('suites:create', (_e, name: string) => store.createSuite(name))
   ipcMain.handle('suites:delete', (_e, id: string) => controller.deleteSuite(id))
+  ipcMain.handle('suites:retry', (_e, req: { suiteId: string; on: boolean }) => store.setRetryFailedSteps(req.suiteId, req.on))
   ipcMain.handle('groups:create', (_e, req: { suiteId: string; name: string }) => store.createGroup(req.suiteId, req.name))
   ipcMain.handle('groups:delete', (_e, req: { suiteId: string; groupId: string }) => controller.deleteGroup(req.suiteId, req.groupId))
   ipcMain.handle('environments:create', (_e, req: { suiteId: string; name: string; baseUrl: string }) =>

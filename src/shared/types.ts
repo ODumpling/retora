@@ -38,6 +38,8 @@ export type Step = (
    * Missing: the default, 10 seconds for an element and 5 for a check's text.
    */
   waitMs?: number
+  /** In a replay's report: the step failed once and was tried again; why the first try failed. */
+  retried?: string
 }
 
 /** `excludes`: the text must not appear, e.g. no "Wrong email or password" after logging in. */
@@ -89,6 +91,8 @@ export interface TestSuite {
   groups: TestGroup[]
   /** Sites the suite's tests can run against. Missing in suites saved before environments existed. */
   environments?: TestEnvironment[]
+  /** For flaky pages: a replay tries a failing step once more before it fails. Missing: off. */
+  retryFailedSteps?: boolean
 }
 
 /**
@@ -172,6 +176,8 @@ export interface Report {
   steps: Step[]
   failedStepIndex?: number
   error?: string
+  /** A replay that passed only after retrying steps. Other reports are of failed runs. */
+  passed?: boolean
   /** The environment a replay ran against; missing when it used the recorded site. */
   environment?: { name: string; baseUrl: string }
   screenshot?: string // base64 PNG
@@ -193,6 +199,10 @@ export interface ReportSummary {
   /** What the report holds, for the list. */
   steps: number
   unmetChecks: number
+  /** Steps that failed once and were tried again; missing when none were. */
+  retried?: number
+  /** A replay that passed only after retrying steps. */
+  passed?: boolean
   /** Whether report.html has a video of the run. False for reports saved before this was stored. */
   video: boolean
   /** Requests report.html lists by step; missing when network capture was off. */
@@ -244,6 +254,8 @@ export interface ReplayResult {
   checks?: { passed: number; total: number }
   error?: string
   failedStepIndex?: number
+  /** Steps, by index, that failed once and were tried again. Missing when none were. */
+  retried?: number[]
   reportId?: string
 }
 
