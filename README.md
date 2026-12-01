@@ -35,6 +35,8 @@ They also include a screenshot at failure and, if enabled when recording:
 
 Password fields are masked in the step list and reports; the saved test keeps the value so it can replay the login.
 
+**File issue** on a report opens a new GitHub issue in your browser, in a repository such as `acme/shop`, with the QA note, the failing step and where the test ran filled in. Retora doesn't sign in to GitHub; you file the issue as yourself. GitHub doesn't take HTML attachments, so Retora zips the report and shows the zip for you to drag into the issue. The repository is remembered for the test's suite.
+
 The in-app browser has **Back**, **Forward**, **Reload** and an address bar, with the usual shortcuts (⌘[ / ⌘] or Alt+←/→, ⌘R, ⌘L to type an address; Ctrl on Windows). While recording, the page each of them lands on becomes a *Go to* step, so a replay goes there too; reloading the page a step just went to adds nothing.
 
 Known limits: database connection strings are stored in plain text in the test file, so use a read-only database user. Only the top frame of a page is recorded.
