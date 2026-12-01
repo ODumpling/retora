@@ -68,6 +68,27 @@ describe('exported scripts', () => {
     expect(exportScript(login, lang)).toContain('"Total: " + values["price"] + " \\"now\\""')
   })
 
+  it('gives a step its own wait time in each script', () => {
+    const slow = testCase([
+      { type: 'navigate', url: 'https://shop.example/' },
+      { type: 'click', selector: '#go', waitMs: 30_000 },
+      { type: 'check', selector: '#total', expected: 'Total', match: 'contains', waitMs: 2_500 },
+      { type: 'click', selector: '#next' }
+    ])
+    const node = exportScript(slow, 'node')
+    expect(node).toContain('step(2, "Click (#go)", 30000)')
+    expect(node).toContain('step(3, "Check #total shows “Total”", 2500)')
+    expect(node).toContain('step(4, "Click (#next)")\n')
+    expect(node).toContain('const ACTION_TIMEOUT = 10_000')
+    const python = exportScript(slow, 'python')
+    expect(python).toContain('step(2, "Click (#go)", 30)')
+    expect(python).toContain('step(3, "Check #total shows “Total”", 2.5)')
+    expect(python).toContain('ACTION_TIMEOUT = 10.0')
+    const dotnet = exportScript(slow, 'dotnet')
+    expect(dotnet).toContain('Step(2, "Click (#go)", 30000);')
+    expect(dotnet).toContain('Step(4, "Click (#next)");')
+  })
+
   it('lists the suite’s environments in the header', () => {
     const script = exportScript(login, 'python', {
       suite: { name: 'Farm House', environments: [{ id: 'e1', name: 'Staging', baseUrl: 'https://staging.farm.example' }] }
@@ -169,6 +190,18 @@ describe('exported Node.js script', () => {
     expect(r.err).toBe('')
     expect(r.code).toBe(0)
     expect(r.out).toContain('Passed: Log in (1 of 1 checks met)')
+  })
+
+  it('waits only as long as a step says', async () => {
+    // The button turns clickable 800 ms after the page loads.
+    const slow = (waitMs?: number): TestCase =>
+      testCase([{ type: 'navigate', url: site.url + 'slow' }, { type: 'click', selector: '#go', ...(waitMs ? { waitMs } : {}) }], { name: 'Slow' })
+    const short = await run(await save(slow(100)), [])
+    expect(short.code).toBe(1)
+    expect(short.err).toContain('Failed at step 2: Element not found or not clickable: #go')
+    const r = await run(await save(slow()), [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
   })
 
   it('rejects unknown options', async () => {

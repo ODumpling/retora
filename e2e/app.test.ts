@@ -257,10 +257,20 @@ it('pauses recording, edits the test, and replays it headless or watched', async
   const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
   await editor.getByRole('group', { name: 'Step 3' }).getByLabel('Text').fill('Ada')
   await editor.getByLabel('Test name').fill('Order as Ada')
+  // a step's own wait, in seconds: text that isn't a number of seconds can't be saved
+  const wait = editor.getByRole('group', { name: 'Step 4' }).getByLabel('Wait (seconds)')
+  expect(await wait.getAttribute('placeholder')).toBe('10')
+  await wait.fill('soon')
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  expect(await wait.evaluate((el: HTMLInputElement) => el.validity.patternMismatch)).toBe(true)
+  await wait.fill('2.5')
   if (shots) await ui.screenshot({ path: join(shots, '11-edit.png'), fullPage: true })
   await ui.getByRole('button', { name: 'Save changes' }).click()
   const edited = ui.locator('.list li', { hasText: 'Order as Ada' })
   await edited.waitFor()
+  const testsDir = join(dataDir, 'tests')
+  const saved = await Promise.all((await readdir(testsDir)).map(async (f) => JSON.parse(await readFile(join(testsDir, f), 'utf8'))))
+  expect(saved.find((t) => t.name === 'Order as Ada').steps[3]).toMatchObject({ waitMs: 2500 })
 
   // Record which windows the replays show.
   await app.evaluate(({ app }) => {

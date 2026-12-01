@@ -30,7 +30,15 @@ export type Step = (
   | { type: 'capture'; selector: string; name: string; value: string; at: number }
   /** Acceptance criterion: the element must show `expected`, which may refer to captured `{{name}}`s. */
   | { type: 'check'; selector: string; expected: string; match: CheckMatch; at: number; result?: CheckResult }
-) & { rect?: StepRect; span?: StepSpan }
+) & {
+  rect?: StepRect
+  span?: StepSpan
+  /**
+   * How long (ms) replay waits for this step's element, expected text or page load, for slow pages.
+   * Missing: the default, 10 seconds for an element and 5 for a check's text.
+   */
+  waitMs?: number
+}
 
 /** `excludes`: the text must not appear, e.g. no "Wrong email or password" after logging in. */
 export type CheckMatch = 'contains' | 'equals' | 'excludes'
