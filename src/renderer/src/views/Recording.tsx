@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
-import { ArrowLeft, ArrowRight, Check, CircleAlert, FileText, ScanLine, X } from 'lucide-react'
-import { fillTemplate, linkValues, nextName, PAGE, resultText, textMatches } from '../../../shared/checks'
+import { ArrowLeft, ArrowRight, Check, CircleAlert, FileText, Link, ScanLine, X } from 'lucide-react'
+import { fillTemplate, linkValues, nextName, PAGE, PAGE_URL, resultText, textMatches } from '../../../shared/checks'
 import { announceStep, describeStep } from '../../../shared/steps'
 import type { CheckMatch, NewCheckStep, PickedElement, RecordFinishResult, RecordStartRequest, Step, TestSuite } from '../../../shared/types'
 import { api, browserLabel, errorText, findPlace, placePath, plural } from '@/lib/app'
@@ -277,7 +277,7 @@ function StepsCard(props: { title: string; steps: Step[]; note?: string; childre
               </span>
               {s.type === 'check' && s.result && (
                 <span className={cn('block text-[12.5px]', s.result.ok ? 'ok text-success' : 'error text-destructive')}>
-                  {s.result.ok ? 'Met' : 'Not met'}: {resultText(s.match, s.result)}
+                  {s.result.ok ? 'Met' : 'Not met'}: {resultText(s.match, s.result, s.selector)}
                 </span>
               )}
             </div>
@@ -314,6 +314,16 @@ function CapturedValues({ steps }: { steps: Step[] }) {
       )}
     </div>
   )
+}
+
+/** A URL without its origin, such as /orders/42?tab=items; other addresses as they are. */
+function urlPath(href: string): string {
+  try {
+    const u = new URL(href)
+    return /^https?:$/.test(u.protocol) ? href.slice(u.origin.length) : href
+  } catch {
+    return href
+  }
 }
 
 /** Lets the user pick an element in the recorded page to capture as a value or check. */
@@ -377,6 +387,19 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
     }
   }
 
+  /** A check on the page's URL, such as /orders/{{orderId}}. Starts from the page's path, which any environment shares. */
+  const checkUrl = async (): Promise<void> => {
+    onError('')
+    try {
+      const el = await api.invoke<PickedElement>('record:page-url')
+      setExpected(linkValues(urlPath(el.text), vars))
+      setMatch('contains')
+      setPicked({ mode: 'check', el })
+    } catch (err) {
+      onError(errorText(err))
+    }
+  }
+
   const insert = (token: string): void => {
     const input = expectedRef.current
     const at = input?.selectionStart ?? expected.length
@@ -425,18 +448,38 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
     const matches = !filled.missing.length && expected.trim() !== '' && textMatches(picked.el.text, filled.text, match)
     const names = Object.keys(vars)
     const whole = picked.el.selector === PAGE
+    const url = picked.el.selector === PAGE_URL
     form = (
       <form className="flex flex-col gap-3 rounded-lg border bg-muted p-3" onSubmit={(e) => (e.preventDefault(), void save())}>
         <p className="text-muted-foreground">
           {whole ? (
             <>Checks all text on the page, wherever it appears.</>
+          ) : url ? (
+            <>
+              The page is at <code className="font-mono text-xs [overflow-wrap:anywhere]">{picked.el.text}</code>. Against an environment, its address
+              replaces the site’s.
+            </>
           ) : (
             <>
               <code className="font-mono text-xs">{picked.el.selector}</code> shows “<strong className="text-foreground">{picked.el.text || '(empty)'}</strong>”.
             </>
           )}
         </p>
-        <Field label={whole ? (match === 'excludes' ? 'Page must not show' : 'Page must show') : match === 'excludes' ? 'Must not show' : 'Must show'}>
+        <Field
+          label={
+            url
+              ? match === 'equals'
+                ? 'URL must be'
+                : 'URL must contain'
+              : whole
+                ? match === 'excludes'
+                  ? 'Page must not show'
+                  : 'Page must show'
+                : match === 'excludes'
+                  ? 'Must not show'
+                  : 'Must show'
+          }
+        >
           <Input
             ref={expectedRef}
             autoFocus
@@ -455,7 +498,7 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
             <SelectContent>
               <SelectItem value="contains">Contains</SelectItem>
               {!whole && <SelectItem value="equals">Is exactly</SelectItem>}
-              <SelectItem value="excludes">Doesn’t contain</SelectItem>
+              {!url && <SelectItem value="excludes">Doesn’t contain</SelectItem>}
             </SelectContent>
           </Select>
         </Field>
@@ -522,13 +565,14 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
     <div className="flex flex-col gap-3 rounded-xl border bg-card p-4 shadow-xs">
       <div>
         <h3 className="text-sm font-semibold">Acceptance criteria</h3>
-        <p className="mt-0.5 text-xs text-muted-foreground">Pick an element in the browser, or check all text on the page. Checks run on every replay.</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">Pick an element in the browser, or check all text on the page or its URL. Checks run on every replay.</p>
       </div>
       {!picked && (
         <div className="flex flex-col gap-2">
           {tool(<ScanLine />, 'Capture a value', 'Remember what an element shows, like a price', () => pick('capture'), true)}
           {tool(<Check />, 'Add a check', 'What an element must or must not show', () => pick('check'))}
           {tool(<FileText />, 'Check the whole page', 'Text that must or must not appear anywhere', checkPage)}
+          {tool(<Link />, 'Check the URL', 'Where the page must be, like /orders/{{orderId}}', checkUrl)}
         </div>
       )}
       {form}
@@ -551,7 +595,7 @@ function Judge(props: {
   const unmet = checks.filter((s) => s.result && !s.result.ok)
   const [failing, setFailing] = useState(unmet.length > 0)
   // Starts from the unmet checks until the user edits it.
-  const qaNote = props.qaDraft ?? unmet.map((s) => `Check not met: ${resultText(s.match, s.result!)}.`).join('\n')
+  const qaNote = props.qaDraft ?? unmet.map((s) => `Check not met: ${resultText(s.match, s.result!, s.selector)}.`).join('\n')
   const setQaNote = props.setQaDraft
 
   return (
@@ -585,7 +629,7 @@ function Judge(props: {
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <Badge variant={!s.result ? 'muted' : s.result.ok ? 'success' : 'danger'}>{!s.result ? 'Not checked' : s.result.ok ? 'Met' : 'Not met'}</Badge>
                       <span className="truncate font-mono text-xs text-muted-foreground">
-                        Step {steps.indexOf(s) + 1} · {s.selector === PAGE ? 'whole page' : s.selector}
+                        Step {steps.indexOf(s) + 1} · {s.selector === PAGE ? 'whole page' : s.selector === PAGE_URL ? 'URL' : s.selector}
                       </span>
                     </div>
                     <dl className="grid grid-cols-[80px_1fr] gap-x-3 gap-y-1 font-mono text-[12.5px] [overflow-wrap:anywhere]">

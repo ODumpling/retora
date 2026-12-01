@@ -1,4 +1,4 @@
-import { excerpt, fillTemplate, isValidName, normalizeText, PAGE, referencedNames, textMatches } from '../shared/checks'
+import { excerpt, fillTemplate, isValidName, normalizeText, PAGE, PAGE_URL, referencedNames, textMatches } from '../shared/checks'
 import { MAX_WAIT_MS, stepList } from '../shared/steps'
 import type {
   BrowserKind,
@@ -160,6 +160,12 @@ export class Controller {
     const a = this.requireLiveRecording()
     await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
     return { selector: PAGE, text: await readTextNow(a.handle.session, PAGE) }
+  }
+
+  /** The page's URL as a checkable value, for checks on where the page is, such as /orders/{{orderId}}. */
+  async pageUrl(): Promise<PickedElement> {
+    const a = this.requireLiveRecording()
+    return { selector: PAGE_URL, text: await readTextNow(a.handle.session, PAGE_URL) }
   }
 
   /** Adds a capture or check to the recording. A check is judged against what the page showed when picked. */

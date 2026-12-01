@@ -1,4 +1,4 @@
-import { excerpt, fillTemplate, normalizeText, targetName, textMatches, type Vars } from '../shared/checks'
+import { excerpt, fillTemplate, normalizeText, PAGE_URL, targetName, TEXT_OF_SOURCE, textMatches, type Vars } from '../shared/checks'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS } from '../shared/steps'
 import type { CheckResult, Step } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
@@ -131,6 +131,10 @@ export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeo
 
 export function checkFailure(step: CheckStep, r: CheckResult): string {
   const target = targetName(step.selector)
+  if (step.selector === PAGE_URL) {
+    const how = { contains: 'to contain', equals: 'to be', excludes: 'not to contain' }[step.match]
+    return `Expected the URL ${how} “${r.expected}”, but it was “${r.actual}”.`
+  }
   if (step.match === 'excludes') return `Expected ${target} not to show “${r.expected}”, but it showed “${r.actual}”.`
   const how = step.match === 'equals' ? 'to be exactly' : 'to show'
   return r.actual === ''
@@ -138,13 +142,7 @@ export function checkFailure(step: CheckStep, r: CheckResult): string {
     : `Expected ${target} ${how} “${r.expected}”, but it showed “${r.actual}”.`
 }
 
-const TEXT_OF = (selector: string): string => `(() => {
-    const el = document.querySelector(${JSON.stringify(selector)});
-    if (!el) return null;
-    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
-    if (el instanceof HTMLSelectElement) return el.selectedOptions[0]?.textContent ?? el.value;
-    return (el instanceof HTMLElement ? el.innerText : el.textContent) ?? '';
-  })()`
+const TEXT_OF = (selector: string): string => `(${TEXT_OF_SOURCE})(${JSON.stringify(selector)})`
 
 /** The element's text (or a field's value), null if it's missing, undefined if the page is mid-navigation. */
 async function readOnce(s: CdpSession, selector: string): Promise<string | null | undefined> {

@@ -28,7 +28,7 @@ export function describeStep(step: Step): string {
     case 'capture':
       return `Remember “${step.value}” from ${step.selector} as {{${step.name}}}`
     case 'check':
-      return `Check ${targetName(step.selector)} ${matchVerb(step.match)} “${step.expected}”`
+      return `Check ${targetName(step.selector)} ${matchVerb(step.match, step.selector)} “${step.expected}”`
   }
 }
 

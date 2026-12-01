@@ -79,6 +79,7 @@ app.whenReady().then(() => {
   ipcMain.handle('record:pick', (_e, mode: 'capture' | 'check') => controller.pickElement(mode))
   ipcMain.handle('record:pick-cancel', () => controller.cancelPick())
   ipcMain.handle('record:page-text', () => controller.pageText())
+  ipcMain.handle('record:page-url', () => controller.pageUrl())
   ipcMain.handle('record:add-step', (_e, step: NewCheckStep) => controller.addStep(step))
   ipcMain.handle('record:remove-step', (_e, index: number) => controller.removeStep(index))
   ipcMain.handle('record:pause', () => controller.pauseRecording())

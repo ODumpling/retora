@@ -1,3 +1,4 @@
+import { PAGE_URL } from '../shared/checks'
 import type { Step } from '../shared/types'
 
 export function normalizeUrl(input: string): string {
@@ -25,9 +26,16 @@ export function normalizeBaseUrl(input: string): string {
   return url.origin
 }
 
+/** Whether `text` starts with `origin` as a whole, as in `https://farm.example/orders` but not `https://farm.example.org`. */
+export function startsWithOrigin(text: string, origin: string): boolean {
+  if (!text.toLowerCase().startsWith(origin.toLowerCase())) return false
+  return text.length === origin.length || '/?#'.includes(text[origin.length])
+}
+
 /**
  * Points a test at another copy of its site: steps that open the site the test starts on
  * (same origin as `startUrl`) open `baseUrl` instead, keeping their path. Steps that open other sites stay.
+ * A URL check that expects a page of that site expects the page at `baseUrl` instead.
  */
 export function retarget(startUrl: string, steps: Step[], baseUrl: string): { startUrl: string; steps: Step[] } {
   const from = new URL(startUrl).origin
@@ -40,6 +48,12 @@ export function retarget(startUrl: string, steps: Step[], baseUrl: string): { st
   }
   return {
     startUrl: move(startUrl),
-    steps: steps.map((s) => (s.type === 'navigate' ? { ...s, url: move(s.url) } : s))
+    steps: steps.map((s) => {
+      if (s.type === 'navigate') return { ...s, url: move(s.url) }
+      if (s.type === 'check' && s.selector === PAGE_URL && startsWithOrigin(s.expected, from)) {
+        return { ...s, expected: baseUrl.replace(/\/+$/, '') + s.expected.slice(from.length) }
+      }
+      return s
+    })
   }
 }
