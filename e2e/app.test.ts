@@ -877,6 +877,35 @@ it('groups tests in suites and groups', async () => {
   await eggsRow.locator('.ok:has-text("Passed")').waitFor()
 })
 
+it('searches tests by name, start URL and steps', async () => {
+  await tree('All tests').click()
+  const search = ui.getByRole('searchbox', { name: 'Search tests' })
+  const results = ui.getByRole('region', { name: 'Search results' })
+  const hit = (name: string) => results.locator('.list > li', { hasText: name })
+
+  // a selector inside a step: the matching step is shown, with where the test is
+  await search.fill('SELECT[name')
+  await hit('Order as Grace').getByRole('list', { name: /^Matching steps in Order as Grace/ }).getByText('Step 4: Select “s” in select[name="size"]').waitFor()
+  await hit('Order as Grace').getByText('Farm House › Eggs ·').waitFor()
+  expect(await hit('Buy mug').count()).toBe(0)
+
+  // a name, then a start URL
+  await search.fill('egg to the')
+  await results.getByRole('status').filter({ hasText: '1 test matches “egg to the”' }).waitFor()
+  await hit('Add an egg to the basket').locator('mark', { hasText: 'egg to the' }).waitFor()
+  await search.fill('/shop')
+  await hit('Buy mug').getByText(`Starts at ${site.url}shop`).waitFor()
+  if (shots) await ui.screenshot({ path: join(shots, '14-search.png') })
+
+  // only the tests in view are searched
+  await tree('Farm House').click()
+  await search.fill('egg')
+  await results.getByText('No tests match “egg”.', { exact: false }).waitFor()
+  await search.press('Escape')
+  expect(await search.inputValue()).toBe('')
+  await ui.getByRole('region', { name: /^Eggs/ }).locator('li', { hasText: 'Order as Grace' }).waitFor()
+})
+
 it('runs a suite against one of its environments', async () => {
   const staging = await startFixture()
   try {
@@ -1126,6 +1155,19 @@ it('tags tests, filters the list by tag, and runs every test with a tag', async 
   await pickTag('smoke')
   await expect.poll(() => rows.count()).toBe(2)
   if (shots) await ui.screenshot({ path: join(shots, '25-tags.png') })
+
+  // search keeps to the tests with the picked tag
+  const search = ui.getByRole('searchbox', { name: 'Search tests' })
+  const results = ui.getByRole('region', { name: 'Search results' })
+  await search.fill('egg')
+  await results.getByRole('status').filter({ hasText: '1 test tagged “smoke” matches “egg”' }).waitFor()
+  await pickTag('checkout')
+  await results.getByRole('status').filter({ hasText: 'No tests tagged “checkout” match “egg”.' }).waitFor()
+  await search.fill('grace')
+  await expect.poll(() => results.locator('.list > li').allTextContents()).toEqual([expect.stringContaining('Order as Grace')])
+  await search.press('Escape')
+  await pickTag('smoke')
+  await expect.poll(() => rows.count()).toBe(2)
 
   // Run tagged replays both, from their suite and from no suite
   const before = site.orders.length
