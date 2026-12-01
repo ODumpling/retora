@@ -195,6 +195,20 @@ export class Store {
   }
 
   /**
+   * Replaces the test's tags. Tags are trimmed, lowercased and deduplicated; none removes the field.
+   * Tags don't change what a replay runs, so its replays stay. Queued like a rename, so it can't undo a move or edit.
+   */
+  setTags(id: string, tags: string[]): Promise<TestCase> {
+    return this.serial(async () => {
+      const { tags: _old, ...test } = await this.loadTest(id)
+      const clean = normalizeTags(tags)
+      const tagged: TestCase = clean.length ? { ...test, tags: clean } : test
+      await this.writeTest(tagged)
+      return tagged
+    })
+  }
+
+  /**
    * Saves changes from the editor. If they change what a replay runs, its replays were of the old test, so they go.
    * Copies of files no step uploads any more go too.
    */
@@ -684,6 +698,15 @@ const MIME_TYPES: Record<string, string> = {
 /** A file's MIME type from its extension, as a browser would give it; empty when unknown. */
 export function mimeType(name: string): string {
   return MIME_TYPES[/\.([^.]+)$/.exec(name)?.[1]?.toLowerCase() ?? ''] ?? ''
+}
+
+/** Tags as stored: trimmed, without a leading #, lowercase, inner spaces collapsed, no blanks or repeats, sorted. */
+export function normalizeTags(tags: unknown): string[] {
+  if (!Array.isArray(tags)) throw new Error('Tags must be a list.')
+  const clean = tags.map((t) => String(t).trim().replace(/^#+/, '').replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
+  const long = clean.find((t) => t.length > 40)
+  if (long) throw new Error(`“${long}” is too long for a tag. Keep tags to 40 characters.`)
+  return [...new Set(clean)].sort()
 }
 
 /** Writes a file then renames it into place, so a read never sees half of it. */

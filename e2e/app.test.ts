@@ -1013,6 +1013,53 @@ it('finds a renamed element by a backup and says which one', async () => {
   site.search = 'recorded'
 })
 
+it('tags tests, filters the list by tag, and runs every test with a tag', async () => {
+  await tree('All tests').click()
+  const setTags = async (testName: string, tags: string): Promise<void> => {
+    await testMenu(testName, 'Tags…')
+    await ui.getByRole('textbox', { name: 'Tags' }).fill(tags)
+    await ui.getByRole('button', { name: 'Save tags' }).click()
+    await ui.getByRole('dialog').waitFor({ state: 'detached' })
+  }
+  // tags across a suite's group and no suite, tidied as they're saved
+  await setTags('Order as Grace', ' Smoke, #checkout ')
+  await setTags('Add an egg to the basket', 'smoke')
+  await expect(ui.getByRole('list', { name: 'Tags of Order as Grace' }).getByRole('listitem').allTextContents()).resolves.toEqual(['checkout', 'smoke'])
+
+  const pickTag = async (tag: string): Promise<void> => {
+    await ui.getByLabel('Tag', { exact: true }).click()
+    await ui.getByRole('option', { name: tag, exact: true }).click()
+    await ui.getByRole('listbox').waitFor({ state: 'detached' })
+  }
+  const rows = ui.locator('.list li').filter({ visible: true })
+  await pickTag('checkout')
+  await expect.poll(() => rows.allTextContents()).toEqual([expect.stringContaining('Order as Grace')])
+  await pickTag('smoke')
+  await expect.poll(() => rows.count()).toBe(2)
+  if (shots) await ui.screenshot({ path: join(shots, '25-tags.png') })
+
+  // Run tagged replays both, from their suite and from no suite
+  const before = site.orders.length
+  await ui.getByRole('button', { name: 'Run tagged' }).click()
+  await ui.getByText('2 of 2 tagged “smoke” passed').waitFor({ timeout: 60_000 })
+  expect(site.orders).toHaveLength(before + 1)
+  await rows.filter({ hasText: 'Add an egg to the basket' }).locator('.ok:has-text("Passed")').waitFor()
+
+  // on a suite's page the filter keeps to its tests
+  await tree('Farm House').click()
+  await expect.poll(() => rows.allTextContents()).toEqual([expect.stringContaining('Order as Grace')])
+  await pickTag('checkout')
+  await setTags('Order as Grace', '')
+  await ui.getByRole('list', { name: 'Tags of Order as Grace' }).waitFor({ state: 'detached' })
+  // the tag no test has any more is gone, so every test in the suite shows again
+  await expect.poll(() => ui.getByLabel('Tag', { exact: true }).textContent()).toBe('Any or none')
+  await expect.poll(() => rows.allTextContents()).toEqual(expect.arrayContaining([expect.stringContaining('Order as Grace'), expect.stringContaining('Flaky page')]))
+  await tree('All tests').click()
+  await expect.poll(() => ui.getByLabel('Tag', { exact: true }).textContent()).toBe('Any or none')
+  await setTags('Add an egg to the basket', '')
+  await ui.getByLabel('Tag', { exact: true }).waitFor({ state: 'detached' })
+})
+
 it('saving a recording leaves an editor with unsaved changes open, without asking', async () => {
   await tree('All tests').click()
   await ui.locator('.list li', { hasText: 'Order as Ada' }).getByRole('button', { name: 'Edit' }).click()

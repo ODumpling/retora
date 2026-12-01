@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
-import { Braces, CalendarClock, Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2, X } from 'lucide-react'
+import { Braces, CalendarClock, Ellipsis, Eye, Globe, Pencil, Play, Plus, Tag, Trash2, X } from 'lucide-react'
 import { passedOnRetry, stepList } from '../../../shared/steps'
 import { generatedSummary } from '../../../shared/generated'
 import { dayName, describeSchedule, WEEK } from '../../../shared/schedule'
@@ -63,6 +63,8 @@ const RECORDED = 'recorded'
 interface SuiteRun extends PoolProgress {
   runId: string
 }
+/** The tag filter value showing tests with any tags or none. */
+const ANY_TAG = 'any'
 
 export function TestsView(props: {
   suites: TestSuite[]
@@ -133,6 +135,9 @@ export function TestsView(props: {
   const [varForm, setVarForm] = useState<{ suiteId: string; variable?: SuiteVariable; name: string; value: string; byEnv: Record<string, string> } | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
   const [scheduleForm, setScheduleForm] = useState<{ suite: TestSuite; time: string; days: string[]; envId: string } | null>(null)
+  const [tagging, setTagging] = useState<{ id: string; name: string; text: string } | null>(null)
+  /** The tag the list is filtered by. */
+  const [tagFilter, setTagFilter] = useState<string | null>(null)
 
   useEffect(
     () =>
@@ -149,15 +154,20 @@ export function TestsView(props: {
   /** The suite's tests in the order they're listed: its own, then each group's. */
   const inSuite = (suite: TestSuite): TestCase[] => suiteTests(suites, tests, suite)
 
+  /** Every tag a test has, and the one picked if a test still has it. */
+  const allTags = [...new Set(tests.flatMap((t) => t.tags ?? []))].sort()
+  const tag = tagFilter !== null && allTags.includes(tagFilter) ? tagFilter : null
+  /** The tests shown with the tag filter. */
+  const tagged = (items: TestCase[]): TestCase[] => (tag === null ? items : items.filter((t) => t.tags?.includes(tag)))
+
+  /** The environment picked for the suite, if any. */
+  const envFor = (suite: TestSuite | undefined): TestEnvironment | undefined => suite?.environments?.find((e) => e.id === envChoice[suite.id])
   /** The environment picked for the test's suite, if any. */
-  const envFor = (t: TestCase): TestEnvironment | undefined => {
-    const suite = findPlace(suites, t)?.suite
-    return suite?.environments?.find((e) => e.id === envChoice[suite.id])
-  }
+  const envOf = (t: TestCase): TestEnvironment | undefined => envFor(findPlace(suites, t)?.suite)
 
   /** Runs headless unless `visible`, which shows the browser so you can watch. Uses the environment picked for its suite. */
   const runTest = async (t: TestCase, visible: boolean): Promise<boolean> => {
-    const env = envFor(t)
+    const env = envOf(t)
     setRunning((prev) => new Set(prev).add(t.id))
     setProgress(({ [t.id]: _old, ...rest }) => rest)
     try {
@@ -185,14 +195,18 @@ export function TestsView(props: {
    * each in its own browser. In-app browser tests still run one at a time.
    * Uses the environment picked for the suite.
    */
-  const runSuite = async (suite: TestSuite, group?: TestSuite['groups'][number]): Promise<void> => {
-    const runId = group?.id ?? suite.id
-    const items = group ? inGroup(group.id) : inSuite(suite)
-    const env = suite.environments?.find((e) => e.id === envChoice[suite.id])
+  const runSuite = (suite: TestSuite, group?: TestSuite['groups'][number]): Promise<void> =>
+    runMany(group?.id ?? suite.id, group ? inGroup(group.id) : inSuite(suite), atOnceFor(suite), envFor(suite))
+
+  /**
+   * Replays `items` headless, up to `atOnce` at a time, each on the environment picked for its suite, and keeps the tally under `runId`.
+   * `env` names the environment in the tally.
+   */
+  const runMany = async (runId: string, items: TestCase[], atOnce: number, env?: TestEnvironment): Promise<void> => {
     // Marked running at once, so a second click can't start another run while the hold is asked for.
     if (suiteStarting.current) return
     suiteStarting.current = true
-    setSuiteRun({ runId, started: 0, done: 0, total: items.length, atOnce: Math.min(atOnceFor(suite), items.length) })
+    setSuiteRun({ runId, started: 0, done: 0, total: items.length, atOnce: Math.min(atOnce, items.length) })
     setError('')
     // So a scheduled run waits for the whole suite, not only the test running now. Refused while one runs.
     try {
@@ -209,7 +223,7 @@ export function TestsView(props: {
     let passed = 0
     let done = 0
     try {
-      done = await runPool(items, atOnceFor(suite), async (t) => void ((await runTest(t, false)) && passed++), {
+      done = await runPool(items, atOnce, async (t) => void ((await runTest(t, false)) && passed++), {
         stopped: () => stopSuite.current,
         progress: (p) => setSuiteRun({ runId, ...p })
       })
@@ -282,6 +296,15 @@ export function TestsView(props: {
               {t.name}
             </button>
             <FlakyBadge replays={t.replays} />
+            {t.tags?.length ? (
+              <span role="list" className="flex shrink-0 flex-wrap gap-1" aria-label={`Tags of ${t.name}`}>
+                {t.tags.map((x) => (
+                  <Badge key={x} role="listitem" variant="muted">
+                    {x}
+                  </Badge>
+                ))}
+              </span>
+            ) : null}
           </div>
           <div className="text-xs text-muted-foreground">
             {props.scope.kind === 'all' && where?.group ? `${where.group.name} · ` : ''}
@@ -338,7 +361,7 @@ export function TestsView(props: {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <Button size="sm" disabled={busy} onClick={() => runTest(t, false)} title={envFor(t) ? `Replay on ${envFor(t)!.name}` : 'Replay without showing the browser'}>
+          <Button size="sm" disabled={busy} onClick={() => runTest(t, false)} title={envOf(t) ? `Replay on ${envOf(t)!.name}` : 'Replay without showing the browser'}>
             <Play />
             {running.has(t.id) ? 'Replaying…' : 'Replay'}
           </Button>
@@ -358,6 +381,7 @@ export function TestsView(props: {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
               <DropdownMenuItem onSelect={() => setRenaming({ id: t.id, name: t.name })}>Rename…</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setTagging({ id: t.id, name: t.name, text: (t.tags ?? []).join(', ') })}>Tags…</DropdownMenuItem>
               {suites.length > 0 && (
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger disabled={running.has(t.id) || suiteRun !== null}>Move to</DropdownMenuSubTrigger>
@@ -411,29 +435,35 @@ export function TestsView(props: {
     )
   }
 
-  const list = (items: TestCase[]) => (
-    <ul className="list overflow-hidden rounded-xl border bg-card shadow-xs">{items.map(row)}</ul>
-  )
+  /** The tests with the picked tag, if any; nothing when none has it. */
+  const list = (items: TestCase[]) => {
+    const shown = tagged(items)
+    return shown.length ? <ul className="list overflow-hidden rounded-xl border bg-card shadow-xs">{shown.map(row)}</ul> : null
+  }
 
-  /** A titled block of tests, such as a group. */
-  const block = (id: string, title: string, items: TestCase[], opts: { empty?: string; action?: ReactNode; onTitle?: () => void } = {}) => (
-    <section key={id} className="flex flex-col gap-2.5" aria-labelledby={id}>
-      <header className="flex items-center gap-2 px-1">
-        <h2 id={id} className="text-xs font-bold tracking-wider text-muted-foreground uppercase">
-          {opts.onTitle ? (
-            <button className="uppercase hover:text-foreground" onClick={opts.onTitle}>
-              {title}
-            </button>
-          ) : (
-            title
-          )}
-          <span className="ml-2 font-semibold tabular-nums">{items.length}</span>
-        </h2>
-        <span className="ml-auto">{opts.action}</span>
-      </header>
-      {items.length ? list(items) : opts.empty && <p className="px-1 text-muted-foreground">{opts.empty}</p>}
-    </section>
-  )
+  /** A titled block of tests, such as a group. Left out when a tag is picked and none of its tests has it. */
+  const block = (id: string, title: string, items: TestCase[], opts: { empty?: string; action?: ReactNode; onTitle?: () => void } = {}) => {
+    const shown = tagged(items)
+    if (tag !== null && !shown.length) return null
+    return (
+      <section key={id} className="flex flex-col gap-2.5" aria-labelledby={id}>
+        <header className="flex items-center gap-2 px-1">
+          <h2 id={id} className="text-xs font-bold tracking-wider text-muted-foreground uppercase">
+            {opts.onTitle ? (
+              <button className="uppercase hover:text-foreground" onClick={opts.onTitle}>
+                {title}
+              </button>
+            ) : (
+              title
+            )}
+            <span className="ml-2 font-semibold tabular-nums">{shown.length}</span>
+          </h2>
+          <span className="ml-auto">{opts.action}</span>
+        </header>
+        {shown.length ? list(shown) : opts.empty && <p className="px-1 text-muted-foreground">{opts.empty}</p>}
+      </section>
+    )
+  }
 
   const deleteGroupButton = (suite: TestSuite, group: TestSuite['groups'][number]) => (
     <Button
@@ -451,6 +481,25 @@ export function TestsView(props: {
   const found = scope.kind === 'suite' || scope.kind === 'group' ? findPlace(suites, scope) : undefined
 
   const viewed = viewing ? tests.find((t) => t.id === viewing) : undefined
+  /** The tests on this page, in the order they're listed. */
+  const pageTests = found ? (found.group ? inGroup(found.group.id) : inSuite(found.suite)) : scope.kind === 'none' ? noSuite : [...suites.flatMap(inSuite), ...noSuite]
+  const tagRunId = `tag:${found ? (found.group?.id ?? found.suite.id) : scope.kind}:${tag}`
+  const tagBar = allTags.length > 0 && (
+    <TagBar
+      tags={allTags}
+      tag={tag}
+      onPick={setTagFilter}
+      count={tag === null ? 0 : tagged(pageTests).length}
+      busy={busy}
+      run={suiteRun?.runId === tagRunId ? suiteRun : null}
+      result={tag === null ? undefined : suiteResults[tagRunId]}
+      // On a suite or group page, as many at once as the suite allows, on its picked environment; elsewhere one at a time,
+      // as tests from different suites may share data.
+      onRun={() => runMany(tagRunId, tagged(pageTests), found ? atOnceFor(found.suite) : 1, found ? envFor(found.suite) : undefined)}
+      onStop={() => (stopSuite.current = true)}
+    />
+  )
+
   let page: ReactNode
   if (viewed) {
     page = (
@@ -570,6 +619,7 @@ export function TestsView(props: {
               await act(() => api.invoke('variables:delete', { suiteId: suite.id, id: v.id }))
           }}
         />
+        {tagBar && <div className="mt-3">{tagBar}</div>}
         <div className="mt-5 flex flex-col gap-6">
           {group ? (
             block(`group-${group.id}`, group.name, groupTests, { empty: 'No tests in this group. Pick it when you record, or move a test here.' })
@@ -596,6 +646,7 @@ export function TestsView(props: {
       <>
         <PageHead title="No suite" sub="Tests that aren’t in a suite. Move one into a suite from its ⋯ menu." />
         <ErrorText>{error}</ErrorText>
+        {tagBar && <div className="mb-5">{tagBar}</div>}
         {noSuite.length ? list(noSuite) : <p className="text-muted-foreground">Every test is in a suite.</p>}
       </>
     )
@@ -607,6 +658,7 @@ export function TestsView(props: {
         {tests.length === 0 && (
           <p className="py-8 text-muted-foreground">No tests yet. Record a run and mark it passed to save it here. Create a suite in the sidebar to group your tests.</p>
         )}
+        {tagBar && <div className="mb-5">{tagBar}</div>}
         <div className="flex flex-col gap-6">
           {suites.map((suite) =>
             inSuite(suite).length ? block(`suite-${suite.id}`, suite.name, inSuite(suite), { onTitle: () => props.setScope({ kind: 'suite', suiteId: suite.id }) }) : null
@@ -629,6 +681,9 @@ export function TestsView(props: {
         </p>
       )}
       {page}
+      {!viewed && tag !== null && pageTests.length > 0 && tagged(pageTests).length === 0 && (
+        <p className="mt-5 text-muted-foreground">No tests here are tagged “{tag}”.</p>
+      )}
       {confirmDialog}
       <FormDialog
         open={scheduleForm !== null}
@@ -778,6 +833,25 @@ export function TestsView(props: {
             />
           </Field>
         ))}
+      </FormDialog>
+      <FormDialog
+        open={tagging !== null}
+        onOpenChange={(o) => !o && setTagging(null)}
+        title={`Tags of “${tagging?.name ?? ''}”`}
+        description="Separate tags with commas, such as smoke, checkout. Leave it empty to remove them."
+        returnFocus={menuTrigger.current}
+        submit="Save tags"
+        canSubmit
+        onSubmit={async () => {
+          await api.invoke('tests:tags', { id: tagging!.id, tags: tagging!.text.split(',') })
+          setTagging(null)
+          await onChange()
+        }}
+      >
+        <Field label="Tags">
+          <Input autoFocus value={tagging?.text ?? ''} onChange={(e) => setTagging({ ...tagging!, text: e.target.value })} placeholder="smoke, checkout" />
+        </Field>
+        {allTags.length > 0 && <p className="text-xs text-muted-foreground">In use: {allTags.join(', ')}</p>}
       </FormDialog>
       <FormDialog
         open={renaming !== null}
@@ -1016,6 +1090,74 @@ function SuiteRunBar(props: {
               )
             })}
           </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Filters the list by tag and runs every test on the page with it. */
+function TagBar(props: {
+  tags: string[]
+  tag: string | null
+  onPick: (tag: string | null) => void
+  /** Tests on the page with the tag. */
+  count: number
+  busy: boolean
+  run: SuiteRun | null
+  result?: SuiteResult
+  onRun: () => void
+  onStop: () => void
+}) {
+  const r = props.result
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card px-4 py-3 shadow-xs">
+      <div className="flex items-center gap-2">
+        <Label htmlFor="tag-filter" className="text-[13px] font-semibold">
+          <Tag className="size-4 text-muted-foreground" aria-hidden />
+          Tag
+        </Label>
+        <Select value={props.tag ?? ANY_TAG} disabled={props.run !== null} onValueChange={(v) => props.onPick(v === ANY_TAG ? null : v)}>
+          <SelectTrigger id="tag-filter" size="sm" className="min-w-36">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ANY_TAG}>Any or none</SelectItem>
+            {props.tags.map((t) => (
+              <SelectItem key={t} value={t}>
+                {t}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      {props.tag !== null && (
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {props.run ? (
+            <>
+              <span className="text-muted-foreground" aria-live="polite">
+                {props.run.atOnce === 1
+                  ? `Running test ${props.run.started} of ${props.run.total}…`
+                  : `${props.run.started - props.run.done} running · ${props.run.done} of ${props.run.total} done…`}
+              </span>
+              <Button variant="outline" size="sm" onClick={props.onStop}>
+                {props.run.atOnce === 1 ? 'Stop after this test' : 'Stop after these tests'}
+              </Button>
+            </>
+          ) : (
+            <>
+              {r && (
+                <Badge variant={r.passed === r.total && !r.stopped ? 'success' : 'danger'} role="status">
+                  {r.passed} of {r.total} tagged “{props.tag}” passed{r.env ? ` on ${r.env}` : ''}
+                  {r.stopped ? ' · stopped' : ''}
+                </Badge>
+              )}
+              <Button size="sm" disabled={props.busy || props.count === 0} title={`Replay the ${plural(props.count, 'test')} here tagged “${props.tag}”`} onClick={props.onRun}>
+                <Play />
+                Run tagged
+              </Button>
+            </>
+          )}
         </div>
       )}
     </div>

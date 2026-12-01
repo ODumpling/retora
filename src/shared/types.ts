@@ -339,6 +339,8 @@ export interface TestCase {
    * Replay loads the one saved for the site it runs against.
    */
   startState?: string
+  /** Labels such as "smoke" or "checkout", lowercase, across suites and groups. Missing when it has none. */
+  tags?: string[]
   createdAt: number
   /** Fail a replay if the page logs a console error or throws an uncaught exception. */
   noConsoleErrors?: boolean
