@@ -1,8 +1,8 @@
-import { BrowserWindow, ipcMain, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { app, BrowserWindow, ipcMain, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { InAppNavAction, InAppNavState } from '../shared/types'
-import { closedTab, once, type BrowserHandle, type BrowserTab, type LaunchOptions } from './browsers'
+import { closedTab, emulateScreen, once, type BrowserHandle, type BrowserTab, type LaunchOptions } from './browsers'
 import { STATE_SEED_PATH } from './browserState'
 import { fromElectronDebugger, type CdpSession } from './cdp'
 import { normalizeUrl } from './urls'
@@ -116,11 +116,16 @@ function shortcut(input: Electron.Input): 'back' | 'forward' | 'reload' | 'stop'
  * Opens a separate window as the in-app browser and attaches CDP to its page.
  * A toolbar above the page has back, forward, reload and an address bar. Headless, the window stays hidden.
  */
-export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserHandle> {
+export async function launchInApp({ headless, screen }: LaunchOptions): Promise<BrowserHandle> {
   const partition = await takePartition()
+  // A device's user agent goes on the partition, so every page and popup sends it from its first request.
+  // A reused partition gets the default back.
+  session.fromPartition(partition).setUserAgent(screen?.userAgent ?? app.userAgentFallback)
+  // With a screen size, the window fits it, so the emulated page shows whole (the screen may clamp a big one).
   const win = new BrowserWindow({
-    width: 1280,
-    height: 860 + TOOLBAR_HEIGHT,
+    width: screen?.width ?? 1280,
+    height: (screen?.height ?? 860) + TOOLBAR_HEIGHT,
+    useContentSize: !!screen,
     show: !headless,
     title: 'Retora – in-app browser',
     webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true }
@@ -176,7 +181,15 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
   const allowPopups = (opener: WebContents): void => {
     opener.setWindowOpenHandler(({ url }) =>
       /^(https?:|about:blank$)/i.test(url)
-        ? { action: 'allow', overrideBrowserWindowOptions: { show: !headless, webPreferences: { partition, sandbox: true, contextIsolation: true, backgroundThrottling: false } } }
+        ? {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              show: !headless,
+              // A popup on a phone or tablet takes the whole screen, as the test's other tabs do.
+              ...(screen ? { width: screen.width, height: screen.height, useContentSize: true } : {}),
+              webPreferences: { partition, sandbox: true, contextIsolation: true, backgroundThrottling: false }
+            }
+          }
         : { action: 'deny' }
     )
     opener.on('did-create-window', (popup) => {
@@ -193,7 +206,10 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
       let tab: BrowserTab
       try {
         contents.debugger.attach('1.3')
-        tab = { session: windowSession(popup, contents), onClosed: closed.on, ...known }
+        const cdp = windowSession(popup, contents)
+        // The popup runs at the test's screen size too. It may have started loading, so its layout follows.
+        if (screen) void emulateScreen(cdp, screen).catch(() => undefined)
+        tab = { session: cdp, onClosed: closed.on, ...known }
       } catch {
         tab = { ...closedTab(), ...known } // closed already; it still takes its number, as it will on replay
       }
@@ -236,8 +252,11 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
 
   page.debugger.attach('1.3')
   await page.loadURL('about:blank')
+  const cdp = windowSession(win, page)
+  // Once the page has a renderer; it lasts across the navigations that follow.
+  if (screen) await emulateScreen(cdp, screen)
   return {
-    session: windowSession(win, page),
+    session: cdp,
     onClosed: (l) => void closedListeners.push(l),
     onNewTab: (l) => void tabListeners.push(l),
     onUserNavigation: (l) => void navListeners.push(l),

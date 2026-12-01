@@ -122,6 +122,16 @@ document.getElementById('add').addEventListener('click', () => {
 const NOISY = `<!doctype html><h1 id="title">Prices</h1>
 <script>console.error('Could not load prices', 503)</script>`
 
+// Shows the page's size, whether it has touch and which device its user agent names.
+const SCREEN = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><h1>Screen</h1>
+<p id="size"></p><button id="go">Go</button>
+<script>
+const show = () => (document.getElementById('size').textContent =
+  innerWidth + 'x' + innerHeight + ' touch:' + (navigator.maxTouchPoints > 0) + ' ua:' + (/iPhone/.test(navigator.userAgent) ? 'iPhone' : 'desktop'));
+show();
+addEventListener('resize', show);
+</script>`
+
 /**
  * A search form. `version` 'renamed' changes every id, class and test id, as a redesign might, gives
  * the button an aria-label and adds a hidden copy of it; 'broken' also adds a second visible button
@@ -650,6 +660,15 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
     if (req.url === '/state') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(STATE)
+    }
+    if (req.url === '/screen') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(SCREEN)
+    }
+    if (req.url === '/screen-popup') {
+      // opens /screen in a popup window of its own size, as a sign-in window does
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(`<!doctype html><button id="open" onclick="window.open('/screen', 'sized', 'width=500,height=400')">Open</button>`)
     }
     if (req.url === '/feed-later') {
       // Moves on to /feed a moment after loading, as a sign-in redirect does.

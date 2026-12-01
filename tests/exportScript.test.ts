@@ -5,6 +5,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { exportScript, scriptFileName, type ExportContext, type ScriptLanguage } from '../src/main/exportScript'
+
+import { DEVICES } from '../src/shared/screens'
 import type { Step, TestCase } from '../src/shared/types'
 import { startFixture } from './fixture'
 
@@ -457,6 +459,15 @@ describe('exported scripts', () => {
     expect(script).toContain("el.scrollTo({ left: x, top: y, behavior: 'instant' });")
   })
 
+  it.each(LANGS)('runs the %s script at the test’s device', (lang) => {
+    const script = exportScript({ ...login, screen: DEVICES.find((d) => d.device === 'Pixel 7') }, lang)
+    expect(script).toContain('Runs as Pixel 7: 412 × 839, scale 2.625, touch, its user agent.')
+    expect(script).toMatch(/412.*839/)
+    expect(script).toContain('Android 14; Pixel 7')
+    expect(script).toMatch(lang === 'python' ? /is_mobile=True, has_touch=True/ : lang === 'node' ? /isMobile: true, hasTouch: true/ : /IsMobile = true, HasTouch = true/)
+    expect(script).not.toMatch(/no_viewport|NoViewport|options\.headed \? null/)
+  })
+
   it('declares Playwright for uv and dotnet run', () => {
     expect(exportScript(login, 'python')).toMatch(/^#!.*\n# \/\/\/ script\n# requires-python = ">=3.9"\n# dependencies = \["playwright>=/)
     expect(exportScript(login, 'dotnet')).toMatch(/^#:package Microsoft\.Playwright@\d/)
@@ -846,6 +857,18 @@ describe('exported Node.js script', () => {
     )
     expect(hidden.code).toBe(1)
     expect(hidden.err).toContain('Element not shown, so it can’t scroll: #closed')
+  })
+
+  it('runs at the test’s screen size', async () => {
+    const file = await save(
+      testCase([
+        { type: 'navigate', url: site.url + 'screen' },
+        { type: 'check', selector: '#size', expected: '393x659 touch:true ua:iPhone', match: 'equals' }
+      ], { name: 'On a phone', screen: DEVICES.find((d) => d.device === 'iPhone 15') })
+    )
+    const r = await run(file, [])
+    expect(r.err).toBe('')
+    expect(r.out).toContain('Passed: On a phone (1 of 1 checks met)')
   })
 
   it('rejects unknown options', async () => {

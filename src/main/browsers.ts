@@ -1,5 +1,5 @@
 import { chromium, type BrowserContext, type CDPSession, type Dialog, type Frame, type Page } from 'playwright-core'
-import type { BrowserKind } from '../shared/types'
+import type { BrowserKind, ScreenSize } from '../shared/types'
 import type { CdpSession } from './cdp'
 
 /** A tab or popup the page opened, such as a sign-in window. */
@@ -39,6 +39,8 @@ export interface LaunchOptions {
   headless: boolean
   /** For a replay: a dialog nobody answers is dismissed, as no user is there to answer it. */
   replay?: boolean
+  /** Screen size or device the page runs at; by default the window's own size (headless: HEADLESS_VIEWPORT). */
+  screen?: ScreenSize
 }
 
 /**
@@ -80,7 +82,7 @@ export function closedTab(): Pick<BrowserTab, 'session' | 'onClosed'> {
 /** Launches the user's installed Chrome or Edge. */
 export async function launchExternal(
   channel: 'chrome' | 'msedge',
-  opts: { headless?: boolean; replay?: boolean } = {}
+  opts: { headless?: boolean; replay?: boolean; screen?: ScreenSize } = {}
 ): Promise<BrowserHandle> {
   let browser
   try {
@@ -89,7 +91,18 @@ export async function launchExternal(
     const name = channel === 'chrome' ? 'Google Chrome' : 'Microsoft Edge'
     throw new Error(`Could not start ${name}. Is it installed? (${(err as Error).message.split('\n')[0]})`)
   }
-  const context = await browser.newContext({ viewport: opts.headless ? HEADLESS_VIEWPORT : null })
+  const { screen } = opts
+  const context = await browser.newContext(
+    screen
+      ? {
+          viewport: { width: screen.width, height: screen.height },
+          deviceScaleFactor: screen.scale ?? 1,
+          isMobile: !!screen.mobile,
+          hasTouch: !!screen.mobile,
+          ...(screen.userAgent ? { userAgent: screen.userAgent } : {})
+        }
+      : { viewport: opts.headless ? HEADLESS_VIEWPORT : null }
+  )
   const page = await context.newPage()
   // Playwright dismisses dialogs nobody listens for. Leave them to the user while recording and to the replayer,
   // in every tab; listening on the context catches a popup's dialog before Playwright has announced the popup.
@@ -258,4 +271,23 @@ export class Tabs {
   isClosed(index: number): boolean {
     return this.tabs[index]?.closed ?? false
   }
+}
+
+/**
+ * Makes the page run at the screen size, emulating a phone or tablet if it is one. Lasts across navigations.
+ * For browsers Retora drives through CDP alone (the in-app browser); Playwright does this for Chrome and Edge.
+ */
+export async function emulateScreen(session: CdpSession, screen: ScreenSize): Promise<void> {
+  const mobile = !!screen.mobile
+  // The size last: a page that has loaded already reads the rest again when it resizes.
+  if (screen.userAgent) await session.send('Emulation.setUserAgentOverride', { userAgent: screen.userAgent })
+  if (mobile) await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
+  await session.send('Emulation.setDeviceMetricsOverride', {
+    width: screen.width,
+    height: screen.height,
+    deviceScaleFactor: screen.scale ?? 1,
+    mobile,
+    screenWidth: screen.width,
+    screenHeight: screen.height
+  })
 }

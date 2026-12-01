@@ -1,4 +1,5 @@
 import type { Frame, NetworkEntry, Report, Step, StepRect } from '../shared/types'
+import { screenLabel } from '../shared/screens'
 import { describeStep, usesTabs } from '../shared/steps'
 import { describeLocator } from '../shared/locators'
 import { checkSummary, resultText } from '../shared/checks'
@@ -367,6 +368,11 @@ ${v.steps.length ? `<ol class="chapters">${v.steps.map((s) => `<li><button type=
 <script>${PLAYER_JS}</script>`
 }
 
+/** The screen a run used, for the report's header: "iPhone 15 (393 × 659)" or "1440 × 900 screen". */
+export function reportScreen(s: NonNullable<Report['screen']>): string {
+  return s.device ? screenLabel(s) : `${screenLabel(s)} screen`
+}
+
 /** Renders a self-contained HTML report of a failed run, or of a replay that passed only after a retry, with a step-by-step guide and a video of the run. */
 export function renderReportHtml(r: Report): string {
   const when = new Date(r.createdAt).toLocaleString()
@@ -434,7 +440,7 @@ table{border-collapse:collapse;font-size:12px}.kv th{text-align:left;padding:2px
 </style></head><body><main>
 ${r.passed ? '<span class="badge warn">PASSED AFTER A RETRY</span>' : '<span class="badge">FAILED</span>'}
 <h1>${esc(r.testName)}</h1>
-<div class="meta">${esc(when)} · ${esc(browser)} · ${r.source === 'replay' ? 'Automated replay' : 'Manual recording'}${r.environment ? ` · ${esc(r.environment.name)} environment` : ''}${r.row ? ` · Row ${r.row.row} of ${r.row.of}` : ''} · ${esc(r.startUrl)}</div>
+<div class="meta">${esc(when)} · ${esc(browser)} · ${r.source === 'replay' ? 'Automated replay' : 'Manual recording'}${r.environment ? ` · ${esc(r.environment.name)} environment` : ''}${r.row ? ` · Row ${r.row.row} of ${r.row.of}` : ''}${r.screen ? ` · ${esc(reportScreen(r.screen))}` : ''} · ${esc(r.startUrl)}</div>
 <h2>QA note</h2><div class="note${r.passed ? ' warn' : ''}">${esc(r.qaNote) || '<span class="muted">No note.</span>'}</div>
 ${rowHtml(r)}
 ${generatedHtml(r)}

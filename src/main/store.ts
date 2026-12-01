@@ -216,12 +216,12 @@ export class Store {
    * Saves changes from the editor. If they change what a replay runs, its replays were of the old test, so they go.
    * Copies of files no step uploads any more go too.
    */
-  editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors' | 'startState' | 'data'>): Promise<TestCase> {
+  editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'screen' | 'steps' | 'noConsoleErrors' | 'startState' | 'data'>): Promise<TestCase> {
     // Queued, so a replay finishing as the edit is saved can't write the old steps back.
     return this.serial(async () => {
-      // The edit says whether the test checks for console errors, which state it starts from and its data; leaving one out drops it.
+      // The edit says whether the test checks for console errors, which state it starts from, its screen and its data; leaving one out drops it.
       const saved = await this.loadTest(id)
-      const { replays, noConsoleErrors: _check, startState: _state, data: _data, ...test } = saved
+      const { replays, noConsoleErrors: _check, startState: _state, screen: _screen, data: _data, ...test } = saved
       // A password this computer's keychain doesn't have, left empty in the editor, keeps naming the slot it's in elsewhere.
       // The step is the saved one recorded at the same time, as steps may have moved; or else the one in its place with its selector.
       const secretFills = saved.steps.filter((s) => s.type === 'fill' && s.secret)
@@ -300,7 +300,7 @@ export class Store {
 
   /**
    * Adds how a replay of `ran` went to the test's history. Skipped if the test was deleted or its steps, browser,
-   * console check, start state or data changed while it ran, as the result would describe a test it no longer is.
+   * screen, console check, start state or data changed while it ran, as the result would describe a test it no longer is.
    */
   saveReplay(id: string, ran: RunFields, replay: PastReplay): Promise<void> {
     return this.serial(async () => {
@@ -855,7 +855,7 @@ function currentTest(test: TestCase): TestCase {
 }
 
 /** What a replay of a test runs. */
-type RunFields = Pick<TestCase, 'steps' | 'browser' | 'noConsoleErrors' | 'startState' | 'data'>
+type RunFields = Pick<TestCase, 'steps' | 'browser' | 'screen' | 'noConsoleErrors' | 'startState' | 'data'>
 
 /** Whether a replay of `a` runs the same as one of `b`. */
 function sameRun(a: RunFields, b: RunFields): boolean {
@@ -865,6 +865,7 @@ function sameRun(a: RunFields, b: RunFields): boolean {
     a.startState === b.startState &&
     // Replays of other rows are of another test. The rows are compared as they were read, in order.
     JSON.stringify(a.data) === JSON.stringify(b.data) &&
+    sortedJson(a.screen ?? null) === sortedJson(b.screen ?? null) &&
     // The editor rebuilds each step, so its fields can come in another order than the recorder wrote them.
     sortedJson(a.steps) === sortedJson(b.steps)
   )

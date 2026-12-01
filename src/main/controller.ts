@@ -19,6 +19,7 @@ import {
 } from '../shared/checks'
 import { generatedKind, isUnknownRandom } from '../shared/generated'
 import { cleanData, rowSummary, rowsResult, rowValues } from '../shared/data'
+import { validateScreen } from '../shared/screens'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, MAX_WAIT_MS, runsInTab, stepList } from '../shared/steps'
 import { generatedForRun, namesUsed, queryNames, quotedNamesProblem, queryStepNames, type SqlDialect } from '../shared/queries'
 import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, requestMatches, windowStart } from '../shared/requests'
@@ -48,6 +49,7 @@ import type {
   StateMatch,
   SuiteRunState,
   TextMatch,
+  ScreenSize,
   Step,
   SuiteRunDone,
   TestCase,
@@ -158,9 +160,16 @@ export class Controller {
   async startRecording(input: RecordStartRequest): Promise<void> {
     if (this.active) throw new Error('A recording is already in progress.')
     if (!input.name.trim()) throw new Error('Give the test a name.')
-    const { startState: _state, ...fields } = input
+    const { startState: _state, screen: rawScreen, ...fields } = input
     const startState = input.startState?.trim()
-    const req = { ...fields, name: input.name.trim(), startUrl: normalizeUrl(input.startUrl), ...(startState ? { startState } : {}) }
+    const screen = validateScreen(rawScreen)
+    const req = {
+      ...fields,
+      name: input.name.trim(),
+      startUrl: normalizeUrl(input.startUrl),
+      ...(startState ? { startState } : {}),
+      ...(screen ? { screen } : {})
+    }
     const generation = ++this.startGeneration
     this.startingPlace = req.place
     // Counted before the first wait, so a scheduled run can't start while the browser opens.
@@ -174,7 +183,7 @@ export class Controller {
         })
       }
       if (req.startState) state = await this.requireState(req.startState, req.startUrl)
-      handle = await this.launch(req.browser, { headless: false })
+      handle = await this.launch(req.browser, { headless: false, screen: req.screen })
     } finally {
       // From here the active recording holds its place (it's set without waiting). A cancelled start's was cleared on cancel.
       if (generation === this.startGeneration) this.startingPlace = undefined
@@ -616,6 +625,7 @@ export class Controller {
         ...placeFields(a.req.place),
         startUrl: a.req.startUrl,
         browser: a.req.browser,
+        ...(a.req.screen ? { screen: a.req.screen } : {}),
         // Rects, spans and check results describe this run only; a replay has its own layout, timing and data.
         steps: a.recorder.steps.map((step) => {
           const { rect: _rect, span: _span, ...s } = step
@@ -636,6 +646,7 @@ export class Controller {
       source: 'recording',
       browser: a.req.browser,
       startUrl: a.req.startUrl,
+      screen: a.req.screen,
       qaNote: qaNote.trim(),
       steps: a.recorder.steps,
       // The tab the user was in.
@@ -892,6 +903,7 @@ export class Controller {
         environment: environment && { name: environment.name, baseUrl: environment.baseUrl },
         generated,
         row,
+        screen: test.screen,
         ...o,
         steps: test.steps.map((s, i) => {
           const step = withOutcome({ ...s, at: startedAt[i] ?? 0, ...(foundBy[i] ? { foundBy: foundBy[i].locator } : {}) }, outcomes[i])
@@ -917,7 +929,7 @@ export class Controller {
             throw err
           })
         : undefined
-      handle = await this.launch(test.browser, { headless: !visible, replay: true })
+      handle = await this.launch(test.browser, { headless: !visible, replay: true, screen: test.screen })
       // Before the screencast and captures, which are of the test's own steps.
       if (state) await loadState(handle.session, state)
       tabs = new Tabs(handle)
@@ -1102,6 +1114,8 @@ export class Controller {
     environment?: Report['environment']
     generated?: Report['generated']
     row?: Report['row']
+    /** The test's screen setting; without one, the report notes the size the browser had. */
+    screen?: ScreenSize
     qaNote: string
     steps: Step[]
     failedStepIndex?: number
@@ -1114,6 +1128,7 @@ export class Controller {
     capture: CaptureOptions
   }): Promise<Report> {
     let screenshot: string | undefined
+    let screen = o.screen
     if (o.session) {
       // A hidden in-app window showing an error page again can take a minute to answer, so the report doesn't wait.
       screenshot = await Promise.race([
@@ -1123,6 +1138,13 @@ export class Controller {
           .catch(() => undefined),
         new Promise<undefined>((r) => setTimeout(r, SCREENSHOT_TIMEOUT_MS))
       ])
+      // Without a screen setting, the size the page had. Skipped if the page didn't answer for the screenshot.
+      if (!screen && screenshot) {
+        screen = await Promise.race([
+          evaluate<ScreenSize>(o.session, '({ width: innerWidth, height: innerHeight })').catch(() => undefined),
+          new Promise<undefined>((r) => setTimeout(r, SCREENSHOT_TIMEOUT_MS))
+        ])
+      }
     }
     return {
       id: Store.newId(),
@@ -1134,6 +1156,7 @@ export class Controller {
       ...(o.environment ? { environment: o.environment } : {}),
       ...(o.generated?.length ? { generated: o.generated } : {}),
       ...(o.row ? { row: o.row } : {}),
+      ...(screen ? { screen } : {}),
       qaNote: o.qaNote,
       steps: o.steps.map((s) => {
         if (s.type === 'fill' && s.secret) return { ...s, value: '••••••' }
@@ -1231,13 +1254,14 @@ export function validateEdit(
   edit: TestEdit,
   dialect: SqlDialect = 'postgres',
   variables: string[] = []
-): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors' | 'startState' | 'data'> {
+): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'screen' | 'steps' | 'noConsoleErrors' | 'startState' | 'data'> {
   const name = String(edit.name ?? '').trim()
   if (!name) throw new Error('Give the test a name.')
   const data = cleanData(edit.data)
   const columns = data?.columns ?? []
   const startUrl = normalizeUrl(String(edit.startUrl ?? ''))
   if (!BROWSER_KINDS.includes(edit.browser)) throw new Error('Pick a browser.')
+  const screen = validateScreen(edit.screen)
   if (!Array.isArray(edit.steps) || edit.steps.length === 0 || edit.steps[0]?.type !== 'navigate') {
     throw new Error('The first step must open the start URL.')
   }
@@ -1396,6 +1420,7 @@ export function validateEdit(
     name,
     startUrl,
     browser: edit.browser,
+    ...(screen ? { screen } : {}),
     steps,
     ...(edit.noConsoleErrors === true ? { noConsoleErrors: true } : {}),
     ...(startState ? { startState } : {}),

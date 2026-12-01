@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import type { BrowserKind, DbConfig, RecordStartRequest, TestSuite } from '../../../shared/types'
+import { useId, useState } from 'react'
+import { DEVICES, MAX_SIDE, MIN_SIDE, screenLabel, WINDOW_SIZES } from '../../../shared/screens'
+import type { BrowserKind, DbConfig, RecordStartRequest, ScreenSize, TestSuite } from '../../../shared/types'
 import { api, BROWSERS, errorText, NO_SUITE, placeFromValue } from '@/lib/app'
 import { ErrorText, Field, PlaceSelect, StatePicker, useSavedStates } from '@/components/common'
 import { Button } from '@/components/ui/button'
@@ -32,6 +33,82 @@ export function BrowserPicker({ value, onChange }: { value: BrowserKind; onChang
   )
 }
 
+const WINDOW = 'window'
+const CUSTOM = 'custom'
+const SAVED = 'saved'
+const keyOf = (s: ScreenSize): string => (s.device ? `device:${s.device}` : `size:${s.width}x${s.height}`)
+const PRESETS = [...DEVICES, ...WINDOW_SIZES]
+/** A preset the screen is exactly, so picking it again changes nothing. */
+const presetOf = (s: ScreenSize): ScreenSize | undefined => PRESETS.find((p) => JSON.stringify(p) === JSON.stringify(s))
+
+/** Picks the screen size or device a test runs at; used when recording and when editing a test. */
+export function ScreenPicker({
+  value,
+  onChange
+}: {
+  value: ScreenSize | undefined
+  /** `typing`: the side typed into, for a custom size. */
+  onChange: (s: ScreenSize | undefined, typing?: 'width' | 'height') => void
+}) {
+  const id = useId()
+  /** Picked "Custom size…", so the size stays editable even while it matches a preset. */
+  const [picked, setPicked] = useState(false)
+  // A size no preset has is custom however it came (saved, or an undo in the editor); a device never is.
+  const custom = !!value && !value.device && (picked || !presetOf(value))
+  const selected = !value ? WINDOW : custom ? CUSTOM : presetOf(value) ? keyOf(value) : SAVED
+  const pick = (key: string): void => {
+    setPicked(key === CUSTOM)
+    if (key === WINDOW) onChange(undefined)
+    else if (key === CUSTOM) onChange({ width: value?.width ?? 1280, height: value?.height ?? 800 })
+    else if (key !== SAVED) onChange(PRESETS.find((p) => keyOf(p) === key))
+  }
+  const side = (key: 'width' | 'height', label: string) => (
+    <Field label={label} className="w-28 flex-none">
+      <Input
+        type="number"
+        inputMode="numeric"
+        min={MIN_SIDE}
+        max={MAX_SIDE}
+        className="bg-card tabular-nums"
+        value={value?.[key] || ''}
+        onChange={(e) => value && onChange({ ...value, [key]: e.target.valueAsNumber || 0 }, key)}
+      />
+    </Field>
+  )
+  return (
+    <div className="flex flex-wrap items-end gap-3">
+      <Field label="Screen" htmlFor={id} className="min-w-56 flex-1">
+        <Select value={selected} onValueChange={pick}>
+          <SelectTrigger id={id} className="w-full bg-card">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={WINDOW}>Browser window size</SelectItem>
+            {DEVICES.map((d) => (
+              <SelectItem key={keyOf(d)} value={keyOf(d)}>
+                {screenLabel(d)}
+              </SelectItem>
+            ))}
+            {WINDOW_SIZES.map((w) => (
+              <SelectItem key={keyOf(w)} value={keyOf(w)}>
+                {screenLabel(w)}
+              </SelectItem>
+            ))}
+            {selected === SAVED && value && <SelectItem value={SAVED}>{screenLabel(value)}</SelectItem>}
+            <SelectItem value={CUSTOM}>Custom size…</SelectItem>
+          </SelectContent>
+        </Select>
+      </Field>
+      {custom && (
+        <>
+          {side('width', 'Width (px)')}
+          {side('height', 'Height (px)')}
+        </>
+      )}
+    </div>
+  )
+}
+
 export function NewRecordingDialog(props: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -48,6 +125,7 @@ export function NewRecordingDialog(props: {
   const [browser, setBrowser] = useState<BrowserKind>('chrome')
   const [startState, setStartState] = useState('')
   const states = useSavedStates(props.open)
+  const [screen, setScreen] = useState<ScreenSize | undefined>()
   const [network, setNetwork] = useState(true)
   const [useDb, setUseDb] = useState(false)
   const [db, setDb] = useState<DbConfig>({ kind: 'postgres', connectionString: '', queries: [] })
@@ -63,7 +141,7 @@ export function NewRecordingDialog(props: {
     setBusy(true)
     setError('')
     try {
-      await props.onStart({ name, ...(place ? { place } : {}), startUrl, browser, capture: { network, database: useDb ? db : null }, ...(startState ? { startState } : {}) })
+      await props.onStart({ name, ...(place ? { place } : {}), startUrl, browser, ...(screen ? { screen } : {}), capture: { network, database: useDb ? db : null }, ...(startState ? { startState } : {}) })
       setName('')
       setPlaceValue(null)
       setStartState('')
@@ -117,6 +195,7 @@ export function NewRecordingDialog(props: {
           >
             <StatePicker id="record-state" states={states} suites={suites} value={startState} disabled={busy} onChange={setStartState} />
           </Field>
+          <ScreenPicker value={screen} onChange={setScreen} />
           <fieldset className="flex flex-col gap-2">
             <legend className="mb-1.5 text-[13px] font-semibold">Include in failure reports</legend>
             <Label className="font-normal">
