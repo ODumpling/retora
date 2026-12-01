@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { validateEdit } from '../src/main/controller'
 import { fillValues } from '../src/main/replayer'
+import { MemoryVault } from '../src/main/secrets'
 import { Store } from '../src/main/store'
 import { escapeTemplate, fillTemplate, isValidName, linkValues, referencedNames, suiteValues, variableEnvName } from '../src/shared/checks'
 import type { Step, SuiteVariable, TestEdit } from '../src/shared/types'
@@ -76,7 +77,7 @@ describe('tests saved before suite variables', () => {
   it('replay as they did: typed text as it was, and a backslash before a value as text', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'retora-vars-'))
     try {
-      const store = new Store(dir)
+      const store = new Store(dir, new MemoryVault())
       const steps: Step[] = [
         { type: 'navigate', url: 'https://farm.example/', at: 0 },
         { type: 'fill', selector: '#tpl', value: 'Dear {{first_name}}', at: 1 },

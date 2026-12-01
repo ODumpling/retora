@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,12 +12,13 @@ let ui: Page
 let site: Awaited<ReturnType<typeof startFixture>>
 let dataDir: string
 const shots = process.env.RETORA_SHOTS
+const KEYCHAIN = 'Retora e2e'
 
 async function launch(): Promise<void> {
   app = await electron.launch({
     args: ['.'],
     executablePath: require('electron') as unknown as string,
-    env: { ...process.env, RETORA_DATA_DIR: dataDir }
+    env: { ...process.env, RETORA_DATA_DIR: dataDir, RETORA_KEYCHAIN_SERVICE: KEYCHAIN }
   })
   ui = await app.firstWindow()
   await ui.waitForSelector('text=New recording')
@@ -1294,3 +1296,41 @@ it('records a sign-in popup in its own window and replays it there', async () =>
   await row.locator('.ok:has-text("Passed")').waitFor()
   expect(site.signins).toEqual(['Grace', 'Grace'])
 })
+
+it('keeps a typed password in the keychain, not the test file, and replays with it', async () => {
+  await newRecording('Order with a PIN', site.url)
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#order')
+  await browserWin.click('input[name=pin]')
+  await browserWin.keyboard.type('4321')
+  await browserWin.click('button[type=submit]')
+  await browserWin.waitForSelector('#done')
+  await ui.waitForSelector('.steps li:nth-child(4)')
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Order with a PIN' })
+  await row.waitFor()
+  expect(site.orders.at(-1)).toBe('customer=&pin=4321&size=s')
+
+  const testsDir = join(dataDir, 'tests')
+  const files = await Promise.all((await readdir(testsDir)).map(async (f) => ({ f, text: await readFile(join(testsDir, f), 'utf8') })))
+  const { f, text } = files.find((x) => x.text.includes('"Order with a PIN"'))!
+  expect(text).not.toContain('4321')
+  const id = f.slice(0, -'.json'.length)
+  // the replay below shows the value; reading it here would make macOS ask for access
+  if (process.platform === 'darwin') await expect(inKeychain(`${id}/fill-1`)).resolves.toBe(true)
+
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed")').waitFor()
+  expect(site.orders.at(-1)).toBe('customer=&pin=4321&size=s')
+
+  await testMenu('Order with a PIN', 'Delete…')
+  await ui.getByRole('button', { name: 'Delete test', exact: true }).click()
+  await row.waitFor({ state: 'detached' })
+  if (process.platform === 'darwin') await expect(inKeychain(`${id}/fill-1`)).resolves.toBe(false)
+})
+
+/** Whether the app saved a password for the account, by macOS's `security` tool. */
+function inKeychain(account: string): Promise<boolean> {
+  return new Promise((resolve) => execFile('security', ['find-generic-password', '-s', KEYCHAIN, '-a', account], (err) => resolve(!err)))
+}

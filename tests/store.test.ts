@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { MemoryVault } from '../src/main/secrets'
 import { Store } from '../src/main/store'
 import type { LastReplay, NetworkEntry, Report, Step, TestCase } from '../src/shared/types'
 
@@ -20,7 +21,7 @@ const test: TestCase = {
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'retora-store-'))
-  store = new Store(dir)
+  store = new Store(dir, new MemoryVault())
   await store.saveTest(test)
 })
 afterEach(() => rm(dir, { recursive: true, force: true }))
@@ -51,7 +52,7 @@ describe('last replay', () => {
     await store.saveLastReplay(test.id, test, last)
     expect((await store.listTests())[0].lastReplay).toEqual(last)
     expect((await store.renameTest(test.id, 'Checkout 2')).lastReplay).toEqual(last)
-    expect((await new Store(dir).getTest(test.id)).lastReplay).toEqual(last)
+    expect((await new Store(dir, new MemoryVault()).getTest(test.id)).lastReplay).toEqual(last)
   })
 
   it('drops it when the test is edited', async () => {
@@ -216,5 +217,85 @@ describe('copies of uploaded files', () => {
     await store.deleteTest(test.id)
     await expect(store.addUpload(test.id, path)).rejects.toThrow()
     expect(existsSync(join(dir, 'files', test.id))).toBe(false)
+  })
+})
+
+describe('secrets', () => {
+  const login: TestCase = {
+    ...test,
+    id: Store.newId(),
+    steps: [
+      { type: 'navigate', url: 'https://example.com', at: 0 },
+      { type: 'fill', selector: '#email', value: 'ann@example.com', at: 1 },
+      { type: 'fill', selector: '#password', value: 'hunter2', secret: true, at: 2 }
+    ],
+    capture: { network: false, database: { kind: 'postgres', connectionString: 'postgres://qa:s3cret@db/shop', queries: ['SELECT 1'] } },
+    templates: 2
+  }
+  const file = (id: string) => readFile(join(dir, 'tests', `${id}.json`), 'utf8')
+  let vault: MemoryVault
+
+  beforeEach(() => {
+    vault = new MemoryVault()
+    store = new Store(dir, vault)
+  })
+
+  it('keeps passwords and the connection string in the keychain, and reads them back', async () => {
+    await store.saveTest(login)
+    const text = await file(login.id)
+    expect(text).not.toContain('hunter2')
+    expect(text).not.toContain('s3cret')
+    expect(JSON.parse(text).steps[2]).toEqual({ type: 'fill', selector: '#password', secret: true, keychain: 'fill-1', at: 2 })
+    expect(JSON.parse(text).capture.database).toEqual({ kind: 'postgres', keychain: 'database', queries: ['SELECT 1'] })
+    expect(vault.entries).toEqual(
+      new Map([
+        [`${login.id}/fill-1`, 'hunter2'],
+        [`${login.id}/database`, 'postgres://qa:s3cret@db/shop']
+      ])
+    )
+    expect(await store.getTest(login.id)).toEqual(login)
+    expect(await store.listTests()).toContainEqual(login)
+  })
+
+  it('moves plain-text secrets from an older test file to the keychain when it is opened', async () => {
+    await writeFile(join(dir, 'tests', `${login.id}.json`), JSON.stringify(login))
+    expect(await store.getTest(login.id)).toEqual(login)
+    expect(await file(login.id)).not.toMatch(/hunter2|s3cret/)
+    expect(vault.entries.get(`${login.id}/fill-1`)).toBe('hunter2')
+    expect(await store.getTest(login.id)).toEqual(login)
+  })
+
+  it('moves them when listing tests and when saving', async () => {
+    await writeFile(join(dir, 'tests', `${login.id}.json`), JSON.stringify(login))
+    expect(await store.listTests()).toContainEqual(login)
+    expect(await file(login.id)).not.toMatch(/hunter2|s3cret/)
+
+    const other = { ...login, id: Store.newId() }
+    await writeFile(join(dir, 'tests', `${other.id}.json`), JSON.stringify(other))
+    await store.renameTest(other.id, 'Log in')
+    expect(await file(other.id)).not.toMatch(/hunter2|s3cret/)
+    expect(await store.getTest(other.id)).toEqual({ ...other, name: 'Log in' })
+  })
+
+  it('drops secrets the test no longer has, and all of them when it is deleted', async () => {
+    await store.saveTest(login)
+    await store.editTest(login.id, { ...login, steps: login.steps.slice(0, 2) })
+    expect([...vault.entries.keys()]).toEqual([`${login.id}/database`])
+    await store.deleteTest(login.id)
+    expect(vault.entries.size).toBe(0)
+  })
+
+  it('opens a test whose secrets are not in this keychain with them empty', async () => {
+    await store.saveTest(login)
+    vault.entries.clear()
+    const opened = await store.getTest(login.id)
+    expect(opened.steps[2]).toEqual({ type: 'fill', selector: '#password', value: '', secret: true, at: 2 })
+    expect(opened.capture.database?.connectionString).toBe('')
+  })
+
+  it('refuses to save a secret in plain text when the keychain fails', async () => {
+    vault.set = () => Promise.reject(new Error('locked'))
+    await expect(store.saveTest(login)).rejects.toThrow("Couldn't save a password or connection string to the keychain: locked")
+    await expect(file(login.id)).rejects.toThrow()
   })
 })

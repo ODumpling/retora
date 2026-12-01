@@ -43,7 +43,7 @@ They also include a screenshot at failure and, if enabled when recording:
 - **Network requests** – grouped under the step that caused them, with method, status, headers and request/response bodies (auth and cookie headers are redacted). Requests that start while an action is under way (such as typing) or within 2 seconds of it, or within 1 second of one of its requests finishing, count as caused by it; the rest (polling, analytics) are left out.
 - **Database snapshot** – results of your own queries against PostgreSQL or MySQL, run in a read-only transaction. Database checks use the same connection, also read-only.
 
-Password fields are masked in the step list and reports; the saved test keeps the value so it can replay the login.
+Password fields are masked in the step list and reports. Passwords typed in a test and database connection strings are kept in the macOS Keychain or Windows Credential Manager (under *Retora*), not in the test file, so test files are safe to share; replay reads them back. Tests saved before this move their secrets there when they're next opened. A test file copied from another computer has none of them: enter its passwords again in the editor.
 
 The in-app browser has **Back**, **Forward**, **Reload** and an address bar, with the usual shortcuts (⌘[ / ⌘] or Alt+←/→, ⌘R, ⌘L to type an address; Ctrl on Windows). While recording, the page each of them lands on becomes a *Go to* step, so a replay goes there too; reloading the page a step just went to adds nothing.
 
