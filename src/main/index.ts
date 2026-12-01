@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, TestEdit, TestPlace } from '../shared/types'
 import { launchBrowser } from './browsers'
 import { Controller } from './controller'
@@ -72,6 +72,13 @@ app.whenReady().then(() => {
   ipcMain.handle('reports:delete', (_e, id: string) => store.deleteReport(id))
   ipcMain.handle('reports:open', (_e, id: string) => shell.openPath(store.reportHtmlPath(id)))
   ipcMain.handle('reports:reveal', (_e, id: string) => shell.showItemInFolder(store.reportHtmlPath(id)))
+  ipcMain.handle('reports:issue-target', (_e, id: string) => controller.issueTarget(id))
+  ipcMain.handle('reports:file-issue', async (_e, req: { id: string; repo: string }) => {
+    const { repo, url, zipPath, zipBytes } = await controller.fileIssue(req.id, req.repo)
+    shell.showItemInFolder(zipPath)
+    await shell.openExternal(url)
+    return { repo, zipName: basename(zipPath), zipBytes }
+  })
   ipcMain.handle('record:start', (_e, req: RecordStartRequest) => controller.startRecording(req))
   ipcMain.handle('record:finish', (_e, req: RecordFinishRequest) => controller.finishRecording(req))
   ipcMain.handle('record:cancel', () => controller.cancelRecording())

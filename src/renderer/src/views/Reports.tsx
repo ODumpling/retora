@@ -1,14 +1,27 @@
 import { useEffect, useState } from 'react'
-import { CircleAlert, X } from 'lucide-react'
+import { CircleAlert, ExternalLink, X } from 'lucide-react'
 import type { ReportSummary } from '../../../shared/types'
 import { api, formatDate, plural } from '@/lib/app'
 import { markSeen } from '@/lib/utils'
-import { PageHead, useConfirm } from '@/components/common'
+import { Field, FormDialog, PageHead, useConfirm } from '@/components/common'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 type Filter = 'all' | 'replay' | 'recording'
+
+/** GitHub turns away larger attachments. */
+const GITHUB_ATTACHMENT_LIMIT = 25 * 1024 * 1024
+
+/** A report being filed as a GitHub issue: the repository typed, and the suite it will be remembered for. */
+interface Filing {
+  report: ReportSummary
+  repo: string
+  /** Whether the suite's remembered repository has been looked up. */
+  loaded: boolean
+  suite?: string
+}
 
 /** Labels for what a report holds. */
 function contents(r: ReportSummary): string[] {
@@ -29,6 +42,14 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
     if (markSeen(seen, reports.map((r) => r.id))) setFilter('all')
   }, [seen, reports])
   const [confirmDialog, confirm] = useConfirm()
+  const [filing, setFiling] = useState<Filing | null>(null)
+  const [filed, setFiled] = useState<{ repo: string; zipName: string; zipBytes: number } | null>(null)
+  const startFiling = async (report: ReportSummary): Promise<void> => {
+    setFiling({ report, repo: '', loaded: false })
+    const target = await api.invoke<{ repo?: string; suite?: string }>('reports:issue-target', report.id).catch(() => ({}) as { repo?: string; suite?: string })
+    // Keep what was typed meanwhile, and leave a dialog since opened for another report alone.
+    setFiling((f) => (f?.report.id === report.id ? { ...f, repo: f.repo || target.repo || '', loaded: true, suite: target.suite } : f))
+  }
   const count = (f: Filter): number => (f === 'all' ? reports.length : reports.filter((r) => r.source === f).length)
   const shown = filter === 'all' ? reports : reports.filter((r) => r.source === filter)
 
@@ -51,6 +72,21 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
           </ToggleGroup>
         )}
       </PageHead>
+      {filed && (
+        <div role="status" className="mb-4 flex items-start gap-3 rounded-xl border bg-card p-4 text-sm shadow-xs">
+          <ExternalLink className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <p className="min-w-0 flex-1">
+            Opened a new issue in <span className="font-semibold">{filed.repo}</span> in your browser. Drag <span className="font-mono text-[13px]">{filed.zipName}</span>, shown in its
+            folder, into the issue to attach the report.
+            {filed.zipBytes > GITHUB_ATTACHMENT_LIMIT && (
+              <span className="mt-1 block text-destructive">The zip is over GitHub’s 25 MB attachment limit, so share it another way.</span>
+            )}
+          </p>
+          <Button variant="ghost" size="icon-sm" aria-label="Dismiss" title="Dismiss" onClick={() => setFiled(null)}>
+            <X />
+          </Button>
+        </div>
+      )}
       {reports.length === 0 ? (
         <p className="py-8 text-muted-foreground">No reports. Failed runs create one here.</p>
       ) : shown.length === 0 ? (
@@ -89,6 +125,9 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
                 <Button variant="outline" size="sm" onClick={() => api.invoke('reports:reveal', r.id)}>
                   Show file
                 </Button>
+                <Button variant="outline" size="sm" onClick={() => startFiling(r)}>
+                  File issue
+                </Button>
                 <Button
                   variant="ghost"
                   size="icon-sm"
@@ -108,6 +147,30 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
         </ul>
       )}
       {confirmDialog}
+      <FormDialog
+        open={filing !== null}
+        onOpenChange={(o) => !o && setFiling(null)}
+        title="File a GitHub issue"
+        description="Opens a new issue in your browser with the QA note, failing step and environment filled in, and shows the report zipped up so you can attach it."
+        submit="Open in GitHub"
+        canSubmit={!!filing?.repo.trim()}
+        onSubmit={async () => {
+          const f = filing!
+          setFiled(await api.invoke<{ repo: string; zipName: string; zipBytes: number }>('reports:file-issue', { id: f.report.id, repo: f.repo }))
+          setFiling(null)
+        }}
+      >
+        <Field label="Repository" hint={!filing?.loaded ? undefined : filing.suite ? `Remembered for “${filing.suite}”.` : 'The test isn’t in a suite, so this isn’t remembered.'}>
+          <Input
+            autoFocus
+            required
+            className="font-mono text-[13px]"
+            value={filing?.repo ?? ''}
+            onChange={(e) => setFiling({ ...filing!, repo: e.target.value })}
+            placeholder="acme/shop"
+          />
+        </Field>
+      </FormDialog>
     </div>
   )
 }

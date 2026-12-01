@@ -81,6 +81,8 @@ export interface TestSuite {
   groups: TestGroup[]
   /** Sites the suite's tests can run against. Missing in suites saved before environments existed. */
   environments?: TestEnvironment[]
+  /** The GitHub repository, as owner/name, that failure reports in this suite are filed in. Remembered from the last one. */
+  githubRepo?: string
 }
 
 /**
@@ -156,6 +158,8 @@ export interface DbSnapshot {
 export interface Report {
   id: string
   testId?: string
+  /** The suite the test was in, or was being recorded into. Missing for tests in no suite and older reports. */
+  suiteId?: string
   testName: string
   source: 'recording' | 'replay'
   browser: BrowserKind

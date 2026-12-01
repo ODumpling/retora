@@ -152,6 +152,33 @@ it('creates a failure report with the QA note', async () => {
   const pills = await ui.getByRole('list', { name: 'Report contents' }).first().getByRole('listitem').allTextContents()
   const listed = html.match(/<h2>Requests by step \((\d+)\)<\/h2>/)![1]
   expect(pills).toEqual([`${report.steps.length} steps`, 'Step-by-step + Video', `Network (${listed})`, ...(pg ? ['DB snapshot'] : [])])
+
+  // filing it as a GitHub issue opens the filled-in new-issue page and shows the zipped report
+  await app.evaluate(({ shell }) => {
+    const g = globalThis as unknown as { opened: string[] }
+    g.opened = []
+    shell.openExternal = async (url: string) => void g.opened.push(url)
+    shell.showItemInFolder = (path: string) => void g.opened.push(path)
+  })
+  await ui.getByRole('button', { name: 'File issue' }).click()
+  const dialog = ui.getByRole('dialog', { name: 'File a GitHub issue' })
+  await dialog.getByText('The test isn’t in a suite, so this isn’t remembered.').waitFor()
+  await dialog.getByLabel('Repository').fill('https://github.com/acme/farm')
+  if (shots) await ui.screenshot({ path: join(shots, '5a-file-issue.png') })
+  await dialog.getByRole('button', { name: 'Open in GitHub' }).click()
+  await ui.getByRole('status').filter({ hasText: 'Opened a new issue in acme/farm' }).waitFor()
+  if (shots) await ui.screenshot({ path: join(shots, '5b-issue-opened.png') })
+  const [zipPath, issueUrl] = await app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened)
+  expect(zipPath).toBe(join(reportsDir, id, 'retora-report-order-fails.zip'))
+  expect((await readFile(zipPath)).readUInt32LE(0)).toBe(0x04034b50)
+  const issue = new URL(issueUrl)
+  expect(issue.origin + issue.pathname).toBe('https://github.com/acme/farm/issues/new')
+  expect(issue.searchParams.get('title')).toBe('Order fails failed: Confirmation page is missing the order number.')
+  const body = issue.searchParams.get('body')!
+  expect(body).toContain('> Confirmation page is missing the order number.')
+  expect(body).toContain('No step failed; QA marked the run failed.')
+  expect(body).toContain('- Browser: In-app browser')
+  expect(body).toContain('Drag `retora-report-order-fails.zip` here')
 })
 
 it('captures a value and checks it at checkout', async () => {

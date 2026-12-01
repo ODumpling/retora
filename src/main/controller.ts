@@ -21,6 +21,7 @@ import type { BrowserHandle, LaunchOptions } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
 import { snapshotDatabase } from './db'
 import { exportScript, isScriptLanguage, scriptFileName, type ScriptLanguage } from './exportScript'
+import { newIssueUrl, parseRepo, reportZipName } from './githubIssue'
 import { NetworkCapture } from './network'
 import { Recorder } from './recorder'
 import { redactHeaders } from './report'
@@ -284,6 +285,7 @@ export class Controller {
     }
     const report = await this.buildReport({
       testId: test?.id,
+      suiteId: a.req.place?.suiteId,
       testName: a.req.name,
       source: 'recording',
       browser: a.req.browser,
@@ -361,6 +363,7 @@ export class Controller {
       const against = environment ? ` against ${environment.name}` : ''
       const report = await this.buildReport({
         testId: test.id,
+        suiteId: (await this.suiteOf(test).catch(() => undefined))?.id,
         testName: test.name,
         source: 'replay',
         browser: test.browser,
@@ -400,6 +403,33 @@ export class Controller {
     }
   }
 
+  /** Where a report would be filed: the GitHub repository its suite last filed in, and the suite's name. */
+  async issueTarget(reportId: string): Promise<{ repo?: string; suite?: string }> {
+    const suite = await this.reportSuite(await this.store.getReport(reportId))
+    return suite ? { suite: suite.name, ...(suite.githubRepo ? { repo: suite.githubRepo } : {}) } : {}
+  }
+
+  /**
+   * Gets a report ready to file in a GitHub repository: zips it (GitHub doesn't take HTML attachments),
+   * remembers the repository for its suite, and returns the filled-in new-issue page.
+   */
+  async fileIssue(reportId: string, repoInput: string): Promise<{ repo: string; url: string; zipPath: string; zipBytes: number }> {
+    const repo = parseRepo(repoInput)
+    const report = await this.store.getReport(reportId)
+    const zipName = reportZipName(report)
+    const zip = await this.store.zipReport(reportId, zipName)
+    const suite = await this.reportSuite(report)
+    if (suite && suite.githubRepo !== repo) await this.store.setSuiteRepo(suite.id, repo)
+    return { repo, url: newIssueUrl(repo, report, zipName), zipPath: zip.path, zipBytes: zip.bytes }
+  }
+
+  /** The suite a report's run was in, if it still exists. Older reports don't say, so their test's suite. */
+  private async reportSuite(r: Pick<Report, 'suiteId' | 'testId'>): Promise<TestSuite | undefined> {
+    if (r.suiteId) return (await this.store.listSuites()).find((s) => s.id === r.suiteId)
+    const test = r.testId ? await this.store.getTest(r.testId).catch(() => undefined) : undefined
+    return test && this.suiteOf(test)
+  }
+
   /** The suite the test is in, if it still exists. */
   private async suiteOf(test: TestCase): Promise<TestSuite | undefined> {
     // A test saved before suite-only tests existed has a group id only.
@@ -418,6 +448,7 @@ export class Controller {
 
   private async buildReport(o: {
     testId?: string
+    suiteId?: string
     testName: string
     source: Report['source']
     browser: BrowserKind
@@ -442,6 +473,7 @@ export class Controller {
     return {
       id: Store.newId(),
       testId: o.testId,
+      ...(o.suiteId ? { suiteId: o.suiteId } : {}),
       testName: o.testName,
       source: o.source,
       browser: o.browser,

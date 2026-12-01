@@ -1,9 +1,10 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { LastReplay, Report, ReportSummary, TestCase, TestEnvironment, TestGroup, TestPlace, TestSuite } from '../shared/types'
 import { renderReportHtml, requestsByStep } from './report'
 import { normalizeBaseUrl } from './urls'
+import { zipOne } from './zip'
 
 /** JSON-on-disk storage for tests and failure reports. */
 export class Store {
@@ -184,6 +185,14 @@ export class Store {
     })
   }
 
+  /** Remembers the GitHub repository the suite's failure reports are filed in. Does nothing if the suite is gone. */
+  setSuiteRepo(suiteId: string, repo: string): Promise<void> {
+    return this.changeSuites((suites) => {
+      const suite = suites.find((s) => s.id === suiteId)
+      if (suite) suite.githubRepo = repo
+    })
+  }
+
   /** Puts a test in a suite, or a group in it, or takes it out of any suite with null. */
   moveTest(testId: string, place: TestPlace | null): Promise<TestCase> {
     // Queued with suite changes, so a suite or group can't be deleted as a test moves into it.
@@ -229,6 +238,19 @@ export class Store {
     return html
   }
 
+  /** A saved report, without its frames (they live only in report.html). */
+  async getReport(id: string): Promise<StoredReport> {
+    return JSON.parse(await readFile(join(this.reportsDir, safeId(id), 'report.json'), 'utf8'))
+  }
+
+  /** Writes report.html, zipped as `name`, into the report's folder and returns the zip's path and size. */
+  async zipReport(id: string, name: string): Promise<{ path: string; bytes: number }> {
+    const zip = zipOne('report.html', await readFile(this.reportHtmlPath(id)))
+    const path = join(this.reportsDir, safeId(id), basename(name))
+    await writeFile(path, zip)
+    return { path, bytes: zip.length }
+  }
+
   reportHtmlPath(id: string): string {
     return join(this.reportsDir, safeId(id), 'report.html')
   }
@@ -253,7 +275,7 @@ export class Store {
 }
 
 /** report.json: a report without its frames, which live only in report.html. `video` is missing in reports saved before it was stored. */
-type StoredReport = Omit<Report, 'frames'> & { video?: boolean }
+export type StoredReport = Omit<Report, 'frames'> & { video?: boolean }
 
 export function hasVideo(r: Report): boolean {
   return (r.frames?.length ?? 0) > 0
