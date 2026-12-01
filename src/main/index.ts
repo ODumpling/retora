@@ -1,14 +1,15 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
 import { writeSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, TestEdit, TestPlace } from '../shared/types'
+import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, SuiteSchedule, TestEdit, TestPlace } from '../shared/types'
 import { launchBrowser } from './browsers'
 import { parseCliArgs, runCli, type CliCommand } from './cli'
 import { Controller } from './controller'
 import { testDatabase } from './db'
 import { SCRIPT_LANGUAGES, type ScriptLanguage } from './exportScript'
 import { launchInApp, registerInAppBrowserIpc } from './inAppBrowser'
+import { failureNotice, Scheduler } from './scheduler'
 import { KeychainVault } from './secrets'
 import { Store, type VariableInput } from './store'
 
@@ -45,6 +46,31 @@ function describe(err: unknown): string {
 
 const emit = (channel: string, payload?: unknown): void => mainWindow?.webContents.send(channel, payload)
 
+/** Shown notifications, kept so their click handlers aren't garbage-collected before they're clicked. */
+const notices = new Set<Notification>()
+
+/** Shows a desktop notification; clicking it runs `onClick`. */
+function notify(title: string, body: string, onClick: () => void): void {
+  if (!Notification.isSupported()) return
+  const n = new Notification({ title, body })
+  notices.add(n)
+  n.on('click', () => {
+    notices.delete(n)
+    onClick()
+  })
+  n.on('close', () => notices.delete(n))
+  n.show()
+}
+
+/** Brings the window to the front, opening it if it was closed. */
+function showWindow(): void {
+  if (!mainWindow) createWindow()
+  else {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+  }
+}
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1100,
@@ -58,6 +84,7 @@ function createWindow(): void {
   mainWindow.webContents.on('will-navigate', (e) => e.preventDefault())
   mainWindow.on('closed', () => {
     mainWindow = null
+    controller.holdForSuiteRun(false) // a Run suite under way in the window ended with it
     controller.cancelRecording().catch(() => undefined) // its verdict buttons are gone
   })
   if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
@@ -108,6 +135,11 @@ app.whenReady().then(() => {
   ipcMain.handle('suites:delete', (_e, id: string) => controller.deleteSuite(id))
   ipcMain.handle('suites:retry', (_e, req: { suiteId: string; on: boolean }) => store.setRetryFailedSteps(req.suiteId, req.on))
   ipcMain.handle('suites:set-parallel', (_e, req: { suiteId: string; parallel: number }) => store.setSuiteParallel(req.suiteId, req.parallel))
+  ipcMain.handle('suites:schedule', (_e, req: { suiteId: string; schedule: SuiteSchedule | null }) => store.setSchedule(req.suiteId, req.schedule))
+  ipcMain.handle('suites:scheduled-run', () => controller.scheduledRun)
+  ipcMain.handle('suites:stop-scheduled-run', () => controller.stopScheduledRun())
+  // A Run suite under way in the window, so a scheduled run doesn't start between its tests.
+  ipcMain.handle('suites:hold', (_e, on: boolean) => controller.holdForSuiteRun(on))
   ipcMain.handle('groups:create', (_e, req: { suiteId: string; name: string }) => store.createGroup(req.suiteId, req.name))
   ipcMain.handle('groups:delete', (_e, req: { suiteId: string; groupId: string }) => controller.deleteGroup(req.suiteId, req.groupId))
   ipcMain.handle('environments:create', (_e, req: { suiteId: string; name: string; baseUrl: string }) =>
@@ -153,6 +185,32 @@ app.whenReady().then(() => {
   ipcMain.handle('states:list', () => store.listStates())
   ipcMain.handle('replay:run', (_e, req: ReplayRequest) => controller.replayTest(req.id, { visible: req.visible, environmentId: req.environmentId }))
   ipcMain.handle('db:test', (_e, cfg: DbConfig) => testDatabase(cfg))
+
+  // Runs scheduled suites while the app is open, and tells the user when a test fails.
+  // Windows shows notifications only for an app with an id: the installer's shortcut gives `app.retora`.
+  if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'app.retora' : process.execPath)
+  const scheduler = new Scheduler({
+    listSuites: () => store.listSuites(),
+    isBusy: () => controller.isBusy,
+    run: async (suiteId, environmentId) => {
+      try {
+        const notice = failureNotice(await controller.runScheduledSuite(suiteId, environmentId))
+        if (notice) {
+          notify(notice.title, notice.body, () => {
+            // Its report, or the app if the report is gone or the run saved none.
+            const report = notice.reportId && store.reportHtmlPath(notice.reportId)
+            if (!report) return showWindow()
+            void shell.openPath(report).then((err) => err && showWindow())
+          })
+        }
+      } catch (err) {
+        const suite = (await store.listSuites().catch(() => [])).find((s) => s.id === suiteId)
+        notify(`Scheduled run of ${suite ? `“${suite.name}”` : 'a suite'} couldn’t start`, (err as Error).message, showWindow)
+      }
+    },
+    tickMs: Number(process.env.RETORA_SCHEDULE_TICK_MS) || undefined
+  })
+  scheduler.start()
 
   createWindow()
   app.on('activate', () => {

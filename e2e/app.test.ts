@@ -1,7 +1,7 @@
 import { AsyncEntry } from '@napi-rs/keyring'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
@@ -20,7 +20,7 @@ async function launch(): Promise<void> {
   app = await electron.launch({
     args: ['.'],
     executablePath: require('electron') as unknown as string,
-    env: { ...process.env, RETORA_DATA_DIR: dataDir, RETORA_KEYCHAIN_SERVICE: KEYCHAIN }
+    env: { ...process.env, RETORA_DATA_DIR: dataDir, RETORA_KEYCHAIN_SERVICE: KEYCHAIN, RETORA_SCHEDULE_TICK_MS: '1000' }
   })
   ui = await app.firstWindow()
   await ui.waitForSelector('text=New recording')
@@ -1496,3 +1496,108 @@ it('saves a signed-in state while recording, and records and replays a test that
   if (shots) await ui.screenshot({ path: join(shots, '26-edit-start-state.png') })
   await ui.getByRole('button', { name: 'Back to tests' }).click()
 })
+
+it('runs a suite on its schedule against its environment, and a failure’s notification opens its report', async () => {
+  const staging = await startFixture()
+  try {
+    await ui.getByRole('button', { name: 'New suite' }).click()
+    await ui.getByLabel('Suite name').fill('Coop')
+    await ui.getByRole('button', { name: 'Create suite' }).click()
+    const coop = ui.getByRole('region', { name: 'Coop' })
+    await coop.waitFor()
+    await coop.getByRole('button', { name: 'Add environment' }).click()
+    await ui.getByLabel('Environment name').fill('Staging')
+    await ui.getByLabel('Address').fill(staging.url)
+    await ui.getByRole('button', { name: 'Add environment' }).click()
+    await coop.getByRole('list', { name: 'Environments of Coop' }).waitFor()
+    const suites: { id: string; name: string }[] = JSON.parse(await readFile(join(dataDir, 'suites.json'), 'utf8'))
+    const suiteId = suites.find((s) => s.name === 'Coop')!.id
+    // One order is thanked as expected; the other expects other words, so it fails at its check.
+    const tests = ['Thanks', 'Nope'].map((expected, i) => ({
+      id: `coop-${i}`,
+      name: expected === 'Thanks' ? 'Coop order' : 'Coop order, wrongly checked',
+      suiteId,
+      startUrl: site.url,
+      browser: 'inapp',
+      capture: { network: false, database: null },
+      createdAt: Date.now() - i * 1000,
+      steps: [
+        { type: 'navigate', url: site.url, at: 0 },
+        { type: 'click', selector: 'button[type=submit]', at: 0 },
+        { type: 'check', selector: '#done', expected, match: 'equals', at: 0 }
+      ]
+    }))
+    await mkdir(join(dataDir, 'tests'), { recursive: true })
+    for (const t of tests) await writeFile(join(dataDir, 'tests', `${t.id}.json`), JSON.stringify(t))
+
+    // Notifications and opened files are kept here instead of shown.
+    await app.evaluate(({ Notification, shell }) => {
+      const g = globalThis as unknown as { notices: Electron.Notification[]; opened: string[] }
+      g.notices = []
+      g.opened = []
+      Notification.prototype.show = function (this: Electron.Notification) {
+        g.notices.push(this)
+      }
+      shell.openPath = async (path: string) => {
+        g.opened.push(path)
+        return ''
+      }
+    })
+    const notices = () =>
+      app.evaluate(() => (globalThis as unknown as { notices: Electron.Notification[] }).notices.map((n) => ({ title: n.title, body: n.body })))
+
+    // Due at the next whole minute at least 5 s away, today, against Staging.
+    const due = new Date(Date.now() + 5_000)
+    due.setSeconds(0, 0)
+    due.setMinutes(due.getMinutes() + 1)
+    const time = `${String(due.getHours()).padStart(2, '0')}:${String(due.getMinutes()).padStart(2, '0')}`
+    const today = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][due.getDay()]
+    await coop.getByRole('button', { name: 'Schedule', exact: true }).click()
+    const dialog = ui.getByRole('dialog')
+    await dialog.getByLabel('Time').fill(time)
+    for (const day of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']) await dialog.getByRole('button', { name: day, exact: true }).click() // off
+    await dialog.getByRole('button', { name: today, exact: true }).click()
+    await dialog.getByLabel('Run against').click()
+    await ui.getByRole('option', { name: 'Staging' }).click()
+    if (shots) await ui.screenshot({ path: join(shots, '27-schedule.png') })
+    await dialog.getByRole('button', { name: 'Save schedule' }).click()
+    const scheduleButton = coop.getByRole('button', { name: `Edit schedule: ${today} at ${time} on Staging` })
+    await scheduleButton.waitFor()
+    expect(JSON.parse(await readFile(join(dataDir, 'suites.json'), 'utf8')).find((s: { id: string }) => s.id === suiteId).schedule).toMatchObject({ time })
+
+    // The environment it runs against can't be deleted from under it.
+    await coop.getByRole('button', { name: 'Delete environment Staging' }).click()
+    await ui.getByRole('button', { name: 'Delete environment' }).click()
+    await coop.getByText('“Coop” runs on a schedule against “Staging”. Change or remove the schedule first.').waitFor()
+
+    // It runs at that time, by itself, on Staging; replays wait meanwhile.
+    expect(staging.orders).toEqual([])
+    await coop.getByText(/^Scheduled run: /).waitFor({ timeout: 90_000 })
+    expect(Date.now()).toBeGreaterThanOrEqual(due.getTime())
+    await expect(coop.getByRole('button', { name: 'Replay', exact: true }).first().isDisabled()).resolves.toBe(true)
+    if (shots) await ui.screenshot({ path: join(shots, '28-scheduled-run.png') })
+    await expect.poll(notices, { timeout: 60_000 }).toHaveLength(1)
+    await coop.getByText(/^Scheduled run: /).waitFor({ state: 'detached' })
+    expect(staging.orders).toHaveLength(2)
+    expect(await notices()).toEqual([
+      { title: 'Coop on Staging: 1 of 2 tests failed', body: expect.stringMatching(/^“Coop order, wrongly checked” failed at step 3: /) }
+    ])
+    // Each test shows the result the scheduled run saved.
+    await coop.locator('li', { hasText: 'Coop order, wrongly checked' }).getByText(/^Failed on Staging at step 3: /).waitFor()
+    await coop.locator('li', { hasText: /^Coop order(?!,)/ }).locator('.ok:has-text("Passed on Staging")').waitFor()
+
+    // Clicking the notification opens the failed test's report.
+    await app.evaluate(() => (globalThis as unknown as { notices: Electron.Notification[] }).notices[0].emit('click'))
+    const failed = JSON.parse(await readFile(join(dataDir, 'tests', 'coop-1.json'), 'utf8')).replays.at(-1)
+    await expect.poll(() => app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened)).toEqual([join(dataDir, 'reports', failed.reportId, 'report.html')])
+    expect(failed).toMatchObject({ ok: false, env: 'Staging', failedStepIndex: 2 })
+    await readFile(join(dataDir, 'reports', failed.reportId, 'report.html'), 'utf8')
+
+    // Without the schedule, it runs only when asked.
+    await coop.getByRole('button', { name: 'Remove schedule' }).click()
+    await coop.getByRole('button', { name: 'Schedule', exact: true }).waitFor()
+    expect('schedule' in JSON.parse(await readFile(join(dataDir, 'suites.json'), 'utf8')).find((s: { id: string }) => s.id === suiteId)).toBe(false)
+  } finally {
+    await staging.close()
+  }
+}, 180_000)

@@ -3,6 +3,7 @@ import { basename, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { escapeRandomNames, isValidName, variableEnvName } from '../shared/checks'
 import { isUnmet } from '../shared/requests'
+import { validateSchedule } from '../shared/schedule'
 import {
   MAX_PARALLEL,
   type BrowserStateData,
@@ -12,6 +13,7 @@ import {
   type SavedState,
   type SavedStateSummary,
   type Step,
+  type SuiteSchedule,
   type SuiteVariable,
   type TestCase,
   type TestEnvironment,
@@ -406,6 +408,23 @@ export class Store {
     })
   }
 
+  /** Sets when the suite runs by itself, or with null stops it running on a schedule. */
+  setSchedule(suiteId: string, schedule: SuiteSchedule | null): Promise<TestSuite> {
+    return this.changeSuites((suites) => {
+      const suite = findSuite(suites, suiteId)
+      if (!schedule) {
+        delete suite.schedule
+        return suite
+      }
+      const checked = validateSchedule(schedule)
+      if (checked.environmentId && !suite.environments?.some((e) => e.id === checked.environmentId)) {
+        throw new Error('That environment no longer exists. Pick another.')
+      }
+      suite.schedule = checked
+      return suite
+    })
+  }
+
   /** Adds a copy of the site, such as Staging, that the suite's tests can run against. */
   createEnvironment(suiteId: string, env: { name: string; baseUrl: string }): Promise<TestEnvironment> {
     return this.changeSuites((suites) => {
@@ -437,9 +456,14 @@ export class Store {
     })
   }
 
+  /** Deletes an environment, unless the suite's schedule runs against it. */
   deleteEnvironment(suiteId: string, envId: string): Promise<void> {
     return this.changeSuites((suites) => {
       const suite = suites.find((s) => s.id === suiteId)
+      if (suite?.schedule?.environmentId === envId) {
+        const env = suite.environments?.find((e) => e.id === envId)
+        throw new Error(`“${suite.name}” runs on a schedule against ${env ? `“${env.name}”` : 'it'}. Change or remove the schedule first.`)
+      }
       if (suite?.environments) suite.environments = suite.environments.filter((e) => e.id !== envId)
       for (const v of suite?.variables ?? []) delete v.byEnv[envId]
     })
