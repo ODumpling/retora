@@ -46,6 +46,7 @@ import type {
   UploadFile
 } from '../shared/types'
 import { cleanLocators } from '../shared/locators'
+import { scrollOffset } from '../shared/scroll'
 import { safeFileName } from '../shared/uploads'
 import { Tabs, type BrowserHandle, type LaunchOptions } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
@@ -146,6 +147,10 @@ export class Controller {
     recorder.onStep((step) => {
       screencast.pin()
       this.emit('record:step', step)
+    })
+    recorder.onStepUpdated((index, step) => {
+      screencast.pin()
+      this.emit('record:step-updated', { index, step })
     })
     recorder.onActiveTab((session) => screencast.show(session))
     // A window the user opened themselves, found out a moment late: its requests aren't the page's.
@@ -946,6 +951,14 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
             at,
             ...fallbacks
           }
+        }
+        case 'scroll': {
+          const offset = (v: unknown, label: string): number => {
+            const px = scrollOffset(v)
+            if (px === null) throw new Error(`Step ${n}: enter how far ${label} to scroll, in pixels.`)
+            return px
+          }
+          return { type: 'scroll', selector: selector(), x: offset(raw.x, 'across'), y: offset(raw.y, 'down'), at, ...fallbacks }
         }
         case 'capture': {
           const name = String(raw.name ?? '').trim()

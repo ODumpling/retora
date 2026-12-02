@@ -22,6 +22,7 @@ import { evaluate, type CdpSession } from './cdp'
 import { consoleFailure } from './console'
 import { findExpression, type Control } from './locatorKit'
 import { RequestLog } from './network'
+import { SCROLL_GROWTH_WAIT_MS, SCROLL_ONCE_SOURCE } from '../shared/scroll'
 
 /** What a capture read, or how a check or network check went. */
 export type StepOutcome = { value: string } | { result: CheckResult } | { result: RequestResult }
@@ -812,6 +813,9 @@ async function runStep(
     }
     case 'drag':
       return drag(s, step, timeoutMs, found, acted, closed)
+    case 'scroll':
+      await scrollTo(s, step, timeoutMs, found, acted, closed)
+      return
     case 'upload':
     case 'capture':
     case 'check':
@@ -1048,6 +1052,68 @@ async function waitForDragEnds(
 }
 
 /**
+ * Scrolls the step's element to its position. Setting the position again until it sticks lets an infinite list load
+ * more on the way; if the element stops growing short of it, it stays scrolled as far as it goes (a replay's window
+ * may be a different size than the recording's).
+ */
+async function scrollTo(
+  s: CdpSession,
+  step: Extract<Step, { type: 'scroll' }>,
+  timeoutMs: number,
+  found: Found,
+  acted: { done: boolean },
+  closed: () => boolean
+): Promise<void> {
+  const t = target(step, timeoutMs)
+  found(await waitFor(s, t, timeoutMs, 'exists', closed))
+  acted.done = true
+  const deadline = Date.now() + timeoutMs
+  let size = ''
+  let grewAt = Date.now()
+  let lastError = ''
+  // The element found is kept in the page while it's there, as scrolling may change what finds it (say, its id).
+  const held = `window[Symbol.for('retora.scrolling')]`
+  const key = JSON.stringify(`${Date.now()}:${Math.random()}`)
+  try {
+    for (;;) {
+      if (closed()) throw tabClosedBefore(`${step.selector} was scrolled`)
+      const v = await evaluate<({ reached: boolean; shown: boolean; scrolls: boolean; size: string } & Hit) | null>(
+        s,
+        `(() => {
+          let found = ${held};
+          if (!found || found.key !== ${key} || !found.el.isConnected) {
+            const f = ${lookup(t)};
+            if (!f) return null;
+            found = ${held} = { key: ${key}, el: f.el, via: f.via, selector: f.selector };
+          }
+          return { ...(${SCROLL_ONCE_SOURCE})(found.el, ${JSON.stringify(step.x)}, ${JSON.stringify(step.y)}), via: found.via, selector: found.selector };
+        })()`
+      ).catch((err: Error) => {
+        lastError = err.message // usually the page is mid-navigation
+        return undefined
+      })
+      if (v) {
+        found(v)
+        if (v.reached) return
+        // Until it's shown (say, a panel still opening) and lets itself scroll, it can't get there, nor grow.
+        if (!v.shown || !v.scrolls) (size = ''), (grewAt = Date.now())
+        else if (v.size !== size) (size = v.size), (grewAt = Date.now())
+        else if (Date.now() - grewAt >= SCROLL_GROWTH_WAIT_MS) return
+      }
+      if (Date.now() >= deadline) {
+        if (v?.shown && v.scrolls) return
+        if (v?.shown) throw new Error(`Element doesn’t scroll that way (its overflow is visible or clipped): ${step.selector}`)
+        if (v) throw new Error(`Element not shown, so it can’t scroll: ${step.selector}`)
+        throw new Error(`Element not found: ${step.selector}${lastError && v === undefined ? ` (${lastError})` : ''}`)
+      }
+      await sleep(100)
+    }
+  } finally {
+    await evaluate(s, `delete ${held}`).catch(() => undefined)
+  }
+}
+
+/**
  * Polls until the selector, or failing that a backup locator, matches an element; resolves with the
  * backup's index as `via`. In 'center' mode the element must also be visible, enabled and the
  * topmost element at its centre, so the click reaches it. Survives navigations mid-poll.
@@ -1065,13 +1131,35 @@ async function waitFor<T extends Hit>(
     const el = found.el, via = found.via, selector = found.selector;
     if (${JSON.stringify(mode)} === 'exists') return { via, selector };
     if (el.matches(':disabled')) return null;
-    el.scrollIntoView({ block: 'center', inline: 'center' });
-    const r = el.getBoundingClientRect();
-    if (r.width === 0 || r.height === 0) return null;
-    const x = r.left + r.width / 2, y = r.top + r.height / 2;
-    const hit = document.elementFromPoint(x, y);
-    if (!hit || !(hit === el || el.contains(hit) || (el instanceof HTMLLabelElement && el.control === hit))) return null;
-    return { x, y, via, selector };
+    // The middle of the element or, when visible is set, of the part of it the window and the elements it's in let show.
+    const hitAt = (visible) => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return null;
+      let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+      if (visible) {
+        for (let a = el.parentElement; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+          const s = getComputedStyle(a);
+          if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+          const ar = a.getBoundingClientRect();
+          const l = ar.left + a.clientLeft, t = ar.top + a.clientTop;
+          left = Math.max(left, l), top = Math.max(top, t), right = Math.min(right, l + a.clientWidth), bottom = Math.min(bottom, t + a.clientHeight);
+        }
+        left = Math.max(left, 0), top = Math.max(top, 0), right = Math.min(right, innerWidth), bottom = Math.min(bottom, innerHeight);
+        if (right - left < 1 || bottom - top < 1) return null;
+      }
+      const x = (left + right) / 2, y = (top + bottom) / 2;
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !(hit === el || el.contains(hit) || (el instanceof HTMLLabelElement && el.control === hit))) return null;
+      return { x, y };
+    };
+    // Already clickable where it is, even if only partly shown, it stays there, so a scroll step before it isn't undone.
+    let at = hitAt(true);
+    if (!at) {
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      at = hitAt(false);
+    }
+    if (!at) return null;
+    return { x: at.x, y: at.y, via, selector };
   })()`
   const deadline = Date.now() + timeoutMs
   let lastError = ''

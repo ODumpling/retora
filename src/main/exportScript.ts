@@ -4,6 +4,7 @@ import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, on
 import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { startsWithOrigin } from './urls'
 import type { BoxPoint, BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment, UploadFile } from '../shared/types'
+import { SCROLL_GROWTH_WAIT_MS, SCROLL_TO_SOURCE, scrollOffset } from '../shared/scroll'
 
 export type { ScriptLanguage }
 
@@ -65,6 +66,7 @@ type Op =
   | { kind: 'upload'; selector: string; files: number[] }
   /** `from` and `to`: where in each element the mouse is pressed and let go; the centre if missing. */
   | { kind: 'drag'; selector: string; target: string; from?: BoxPoint; to?: BoxPoint }
+  | { kind: 'scroll'; selector: string; x: number; y: number }
   | { kind: 'capture'; selector: string; name: string }
   | { kind: 'check'; selector: string; match: string; expected: Part[] }
   /** A check on an element's state: visible, hidden, enabled, disabled, an attribute's value, or a count. */
@@ -188,6 +190,9 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
         }
         return { kind: 'upload', selector: step.selector, files: indexes }
       }
+      case 'scroll':
+        // Numbers go into the script's code as they are, so only numbers do.
+        return { kind: 'scroll', selector: step.selector, x: scrollOffset(step.x) ?? 0, y: scrollOffset(step.y) ?? 0 }
       case 'capture':
         return { kind: 'capture', selector: step.selector, name: step.name }
       case 'check': {
@@ -383,6 +388,8 @@ function body(
         return `${l.await}${l.fn('select_option')}(${lit(op.selector)}, ${lit(op.value)})`
       case 'upload':
         return `${l.await}${l.fn('upload')}(${lit(op.selector)}, [${op.files.join(', ')}])`
+      case 'scroll':
+        return `${l.await}${l.fn('scroll')}(${lit(op.selector)}, ${op.x}, ${op.y})`
       case 'capture':
         return `${l.values(op.name)} = ${l.await}${l.fn('capture')}(${lit(op.selector)}, ${lit(op.name)})`
       case 'check':
@@ -452,6 +459,9 @@ const TEXT_OF = ${TEXT_OF}
 /** How a check on an element's state stands now: { ok, actual, failure }. The same code Retora's replay runs. */
 const STATE_PROBE = ${STATE_PROBE}
 const URL_ORIGIN = new RegExp(${lit(URL_ORIGIN)}, 'i')
+const SCROLL_GROWTH_WAIT = ${SCROLL_GROWTH_WAIT_MS} // how long a scroll waits for a list that's too short to load more
+/** Scrolls an element to a position, letting a list load more on the way: 'ok', or 'missing', 'hidden' or 'fixed' if it never appears, shows or lets itself scroll there. */
+const SCROLL_TO = ${SCROLL_TO_SOURCE}
 
 const options = parseArgs(process.argv.slice(2))
 const secrets = readSecrets()
@@ -579,6 +589,26 @@ async function pointOn(el, at) {
 
 function selectOption(selector, value) {
   return act(selector, (el) => el.selectOption({ value }))
+}
+
+async function scroll(selector, x, y) {
+  actionStartedAt = Date.now()
+  const deadline = Date.now() + actionTimeout
+  let result
+  // A page that moves on mid-scroll (say, a redirect) is scrolled again once the next one is there, while there's time.
+  for (;;) {
+    try {
+      result = await page.evaluate(SCROLL_TO, [selector, x, y, Math.max(0, deadline - Date.now()), SCROLL_GROWTH_WAIT])
+      break
+    } catch (err) {
+      if (Date.now() >= deadline) throw new Error(\`Couldn’t scroll \${selector}: \${firstLine(err)}\`)
+      await page.waitForTimeout(100)
+    }
+  }
+  if (result === 'hidden') throw new Error(\`Element not shown, so it can’t scroll: \${selector}\`)
+  if (result === 'fixed') throw new Error(\`Element doesn’t scroll that way (its overflow is visible or clipped): \${selector}\`)
+  if (result !== 'ok') throw new Error(\`Element not found: \${selector}\`)
+  await settle()
 }
 
 function fill(selector, value) {
@@ -1091,6 +1121,28 @@ def select_option(selector, value):
     act(selector, lambda el: el.select_option(value=value))
 
 
+def scroll(selector, x, y):
+    global action_started_at
+    action_started_at = time.monotonic()
+    deadline = time.monotonic() + action_timeout
+    # A page that moves on mid-scroll (say, a redirect) is scrolled again once the next one is there, while there's time.
+    while True:
+        try:
+            result = page.evaluate(SCROLL_TO, [selector, x, y, max(0, deadline - time.monotonic()) * 1000, SCROLL_GROWTH_WAIT * 1000])
+            break
+        except PlaywrightError as err:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Couldn’t scroll {selector}: {first_line(err)}") from None
+            page.wait_for_timeout(100)
+    if result == "hidden":
+        raise RuntimeError(f"Element not shown, so it can’t scroll: {selector}")
+    if result == "fixed":
+        raise RuntimeError(f"Element doesn’t scroll that way (its overflow is visible or clipped): {selector}")
+    if result != "ok":
+        raise RuntimeError(f"Element not found: {selector}")
+    settle()
+
+
 def fill(selector, value):
     def action(el):
         el.fill(value)
@@ -1326,6 +1378,10 @@ def check_state(selector, match, attribute, expected):
             raise RuntimeError(last["failure"] if last else f"Couldn’t check {selector}: the page didn’t settle, or the selector isn’t valid CSS.")
         page.wait_for_timeout(100)
 
+SCROLL_GROWTH_WAIT = ${SCROLL_GROWTH_WAIT_MS / 1000}  # seconds a scroll waits for a list that's too short to load more
+# Scrolls an element to a position, letting a list load more on the way: "ok", or "missing", "hidden" or "fixed" if it never appears, shows or lets itself scroll there.
+SCROLL_TO = """${SCROLL_TO_SOURCE}"""
+
 BETWEEN_PAGES = object()
 
 
@@ -1465,6 +1521,10 @@ const string UrlOrigin = ${lit(URL_ORIGIN)};
 const string StateProbe = """
     ${STATE_PROBE.split('\n').join('\n    ')}
     """;
+// Scrolls an element to a position, letting a list load more on the way: "ok", or "missing", "hidden" or "fixed" if it never appears, shows or lets itself scroll there.
+const string ScrollTo = """
+    ${SCROLL_TO_SOURCE.split('\n').join('\n    ')}
+    """;
 // Environment variables holding typed passwords.
 var secretFields = new Dictionary<string, string>
 {${p.secrets.map((s) => `\n    [${lit(s.env)}] = ${lit(s.field)},`).join('')}${p.secrets.length ? '\n' : ''}};
@@ -1472,6 +1532,7 @@ var secretFields = new Dictionary<string, string>
 const int ActionTimeout = ${ms(DEFAULT_WAIT_MS)}; // ms to wait for an element, unless the step sets its own
 const int CheckTimeout = ${ms(DEFAULT_CHECK_WAIT_MS)}; // ms a check waits for the page to show the expected text, unless it sets its own
 const int ExcludesQuiet = 1_500; // ms unwanted text must stay away
+const int ScrollGrowthWait = ${SCROLL_GROWTH_WAIT_MS}; // ms a scroll waits for a list that's too short to load more
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
@@ -1688,6 +1749,39 @@ async Task<(float X, float Y)> PointOn(IElementHandle el, float[]? at)
     return (box.X + box.Width * p[0], box.Y + box.Height * p[1]);
 }
 Task SelectOption(string selector, string value) => Act(selector, el => el.SelectOptionAsync(new SelectOptionValue { Value = value }));
+async Task Scroll(string selector, int x, int y)
+{
+    actionStartedAt = runClock.ElapsedMilliseconds;
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    string result;
+    // A page that moves on mid-scroll (say, a redirect) is scrolled again once the next one is there, while there's time.
+    while (true)
+    {
+        try
+        {
+            result = await page.EvaluateAsync<string>(ScrollTo, new object[] { selector, x, y, Math.Max(0, actionTimeout - clock.ElapsedMilliseconds), ScrollGrowthWait });
+            break;
+        }
+        catch (PlaywrightException e)
+        {
+            if (clock.ElapsedMilliseconds >= actionTimeout) throw new Exception($"Couldn’t scroll {selector}: {FirstLine(e)}");
+            await page.WaitForTimeoutAsync(100);
+        }
+    }
+    if (result == "hidden")
+    {
+        throw new Exception($"Element not shown, so it can’t scroll: {selector}");
+    }
+    if (result == "fixed")
+    {
+        throw new Exception($"Element doesn’t scroll that way (its overflow is visible or clipped): {selector}");
+    }
+    if (result != "ok")
+    {
+        throw new Exception($"Element not found: {selector}");
+    }
+    await Settle();
+}
 Task Fill(string selector, string value) => Act(selector, async el =>
 {
     await el.FillAsync(value);

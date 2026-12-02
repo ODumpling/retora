@@ -1,6 +1,7 @@
 import { isCriterion } from '../shared/requests'
 import type { DialogKind, PickedElement, Step, UploadFile } from '../shared/types'
 import { cleanLocators } from '../shared/locators'
+import { scrollOffset } from '../shared/scroll'
 import { MAX_UPLOAD_BYTES } from '../shared/uploads'
 import type { BrowserTab } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
@@ -14,6 +15,7 @@ const USER_TAB_WINDOW_MS = 1000
 const LATE_NOTICE_MS = 1000
 
 type UploadStep = Extract<Step, { type: 'upload' }>
+type ScrollStep = Extract<Step, { type: 'scroll' }>
 
 /** Dialogs recorded as steps. A beforeunload prompt isn't one: replay can't count on the page showing it. */
 const DIALOG_KINDS: string[] = ['alert', 'confirm', 'prompt'] satisfies DialogKind[]
@@ -72,6 +74,9 @@ export class Recorder {
   private active: RecordedTab
   private lastActionAt = 0
   private listeners: ((step: Step) => void)[] = []
+  private updateListeners: ((index: number, step: Step) => void)[] = []
+  /** Which element in which page each scroll step scrolled; only a scroll of the same one merges into it. */
+  private scrollers = new WeakMap<Step, string>()
   private tabListeners: ((session: CdpSession) => void)[] = []
   private droppedListeners: ((session: CdpSession) => void)[] = []
   private resolvePick?: (picked: PickedElement | null) => void
@@ -102,6 +107,11 @@ export class Recorder {
 
   onStep(listener: (step: Step) => void): void {
     this.listeners.push(listener)
+  }
+
+  /** Called when a step already recorded changes: scrolling the same element again moves its scroll step. */
+  onStepUpdated(listener: (index: number, step: Step) => void): void {
+    this.updateListeners.push(listener)
   }
 
   /** Called when a tab that was being recorded turns out to be one the user opened themselves, with its session. */
@@ -247,6 +257,7 @@ export class Recorder {
       } else if (!this.paused || t.flushingAnswered) {
         this.activate(t)
         if (data.type === 'upload') this.pushUpload(t, data)
+        else if (data.type === 'scroll') this.pushScroll(t, data)
         else this.push({ ...data, at: Date.now(), ...tabField(t.index) })
       }
     })
@@ -532,13 +543,53 @@ export class Recorder {
     return new Map(kept().map((u) => [u.step, u.contents.map((c) => c ?? null)]))
   }
 
+  /** A scroll step from the page. Its offsets end up in exported scripts' code, so they must be numbers. */
+  private pushScroll(t: RecordedTab, data: { selector?: unknown; fallbacks?: unknown; x?: unknown; y?: unknown; scroller?: unknown; rect?: ScrollStep['rect']; span?: unknown }): void {
+    // Numbers only: strings are for what's typed in the editor.
+    const x = typeof data.x === 'number' ? scrollOffset(data.x) : null
+    const y = typeof data.y === 'number' ? scrollOffset(data.y) : null
+    if (typeof data.selector !== 'string' || !data.selector || x === null || y === null) return
+    const fallbacks = cleanLocators(data.fallbacks)
+    const span = data.span as { from?: unknown; to?: unknown } | undefined
+    const step: ScrollStep = {
+      type: 'scroll',
+      selector: data.selector,
+      ...(fallbacks ? { fallbacks } : {}),
+      x,
+      y,
+      at: Date.now(),
+      ...(data.rect ? { rect: data.rect } : {}),
+      ...(typeof span?.from === 'number' && typeof span.to === 'number' ? { span: { from: span.from, to: span.to } } : {}),
+      ...tabField(t.index)
+    }
+    if (typeof data.scroller === 'string') this.scrollers.set(step, data.scroller)
+    this.push(step)
+  }
+
   private push(step: Step): void {
     // Dialogs answered in another tab, still waiting for their page to flush (which another dialog may hold up),
     // came before this: the user answered them, then acted here.
     const fromOtherTab = step.type === 'dialog' ? undefined : this.answered.findLast((d) => (d.tab ?? 0) !== (step.tab ?? 0))
     if (fromOtherTab) this.addAnswered(fromOtherTab)
-    // Captures and checks only read the page, so they don't cause navigations.
-    if (step.type !== 'navigate' && step.type !== 'capture' && !isCriterion(step)) this.lastActionAt = step.at
+    // Captures and checks only read the page, and scrolling doesn't navigate, so they don't cause navigations.
+    if (step.type !== 'navigate' && step.type !== 'capture' && step.type !== 'scroll' && !isCriterion(step)) this.lastActionAt = step.at
+    // Scrolling the same element again with no step in between (say, after picking was cancelled, or a pause) is one step: where it ended.
+    const last = this.steps.at(-1)
+    const scroller = this.scrollers.get(step)
+    // It keeps where the element was found first: scrolling may have changed what finds it, say its id.
+    if (step.type === 'scroll' && last?.type === 'scroll' && scroller && this.scrollers.get(last) === scroller) {
+      const { fallbacks: _later, ...latest } = step
+      const merged: Step = {
+        ...latest,
+        selector: last.selector,
+        ...(last.fallbacks ? { fallbacks: last.fallbacks } : {}),
+        span: { from: last.span?.from ?? last.at, to: step.span?.to ?? step.at }
+      }
+      this.scrollers.set(merged, scroller)
+      this.steps[this.steps.length - 1] = merged
+      this.updateListeners.forEach((l) => l(this.steps.length - 1, merged))
+      return
+    }
     this.steps.push(step)
     this.listeners.forEach((l) => l(step))
   }

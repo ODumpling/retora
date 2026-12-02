@@ -44,7 +44,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
   const pending = new Map<Element, string>()
   const typing = new Map<Element, { from: number; to: number }>()
   const now = (): number => Math.round(performance.timeOrigin + performance.now())
-  const flush = (): void => {
+  const flushTyping = (): void => {
     pending.forEach((value, el) => {
       const secret = el instanceof HTMLInputElement && el.type === 'password'
       send({ type: 'fill', ...locate(el), value, ...(secret ? { secret: true } : {}), rect: rectOf(el), span: typing.get(el) })
@@ -52,11 +52,147 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     pending.clear()
     typing.clear()
   }
+
+  // Scrolling inside an element is recorded as one step per container with where it ended,
+  // flushed before any other step. Scrolling the page itself isn't a step.
+  /** Tells scrolled elements apart, so the recorder merges a scroll step only into one of the same element. */
+  const docKey = Math.random().toString(36).slice(2)
+  const scrollerKeys = new WeakMap<Element, string>()
+  const scrollerKey = (el: Element): string => {
+    let key = scrollerKeys.get(el)
+    if (!key) scrollerKeys.set(el, (key = `${docKey}:${Math.random().toString(36).slice(2)}`))
+    return key
+  }
+  /** `open`: a scroll of it now may still be the user's fling or smooth scroll going on. */
+  type Scrolled = { el: Element; at: { selector: string; fallbacks?: unknown[] }; x: number; y: number; from: number; to: number; open: boolean }
+  let scrolled: Scrolled | null = null
+  const flushScroll = (): void => {
+    if (!scrolled) return
+    const { el, at, x, y, from, to } = scrolled
+    scrolled = null
+    // Where it was found when first scrolled, in case scrolling it replaced it (say, a list re-rendering). Backups don't
+    // use what it shows: a list's content changes as it scrolls.
+    send({ type: 'scroll', ...at, x, y, rect: el.isConnected ? rectOf(el) : undefined, span: { from, to }, scroller: scrollerKey(el) })
+  }
+  // Only scrolling the user does counts, not the page scrolling itself (say, a chat jumping to its newest message
+  // after a click on Send): a scroll counts within a moment of the wheel, a touch, a scrolling key or a scrollbar drag,
+  // and only for an element that input was aimed at (the element under the wheel holds it); keys on the page go anywhere.
+  let scrollInputAt = -Infinity
+  let scrollInputTarget: Element | null = null
+  let scrollbarHeld = false
+  const scrollInput = (target: EventTarget | null, anywhere = false): void => {
+    scrollInputAt = now()
+    scrollInputTarget = anywhere || !(target instanceof Element) ? null : target
+  }
+  /** Whether the pointer went down on an element's own scrollbar, or with the middle button (autoscroll). */
+  const onScrollbar = (e: PointerEvent): boolean => {
+    if (e.button === 1) return true
+    const el = e.target
+    if (e.button !== 0 || !(el instanceof Element)) return false
+    const r = el.getBoundingClientRect()
+    const x = e.clientX - r.left - el.clientLeft
+    const y = e.clientY - r.top - el.clientTop
+    // The pointer is on the scroller itself (not its content), at the edge its scrollbar is on. Overlay scrollbars
+    // (macOS) take no room, so the edge is a scrollbar's width inside the content box; classic ones are past it.
+    const BAR = 16
+    const vertical = el.scrollHeight > el.clientHeight && (getComputedStyle(el).direction === 'rtl' ? x < BAR : x >= el.clientWidth - BAR)
+    return vertical || (el.scrollWidth > el.clientWidth && y >= el.clientHeight - BAR)
+  }
+  const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', ' ']
+  const aimed = (e: Event): void => scrollInput(e.target)
+  window.addEventListener('wheel', aimed, { capture: true, passive: true })
+  window.addEventListener('touchmove', aimed, { capture: true, passive: true })
+  /** Ends what earlier input scrolls: a click or key that isn't scrolling comes next (say, Send, after which a chat jumps to its end). */
+  const otherInput = (): void => {
+    scrollInputAt = -Infinity
+    scrollInputTarget = null
+    if (scrolled) scrolled.open = false // its position stays, but a scroll after this (say, Escape resetting it) isn't the user's
+  }
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      scrollbarHeld = onScrollbar(e)
+      if (scrollbarHeld) scrollInput(e.button === 1 ? null : e.target, e.button === 1)
+      else otherInput()
+    },
+    true
+  )
+  const release = (): void => {
+    if (scrollbarHeld) scrollInputAt = now() // a smooth scroll goes on a moment after the scrollbar is let go
+    scrollbarHeld = false
+  }
+  window.addEventListener('pointerup', release, true)
+  window.addEventListener('pointercancel', release, true)
+  window.addEventListener('blur', (e) => e.target === window && release())
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      const el = e.target as Element | null
+      // A field or control uses some scrolling keys itself; the rest scroll what it's in. A field or a widget that
+      // moves with the arrows (a slider, radio buttons, tabs, a menu or list) leaves only Page Up and Page Down;
+      // a button or checkbox, all but Space, which presses it; a select or range input uses them all.
+      const keys = !(el instanceof HTMLElement)
+        ? SCROLL_KEYS
+        : el instanceof HTMLSelectElement || (el instanceof HTMLInputElement && el.type === 'range')
+          ? []
+          : isTextField(el) || el.isContentEditable || (el instanceof HTMLInputElement && el.type === 'radio') ||
+              el.matches('[role=slider],[role=radio],[role=tab],[role=menuitem],[role=option],[role=listbox],[role=tree],[role=treeitem],[role=grid],[role=gridcell],[role=spinbutton],[role=textbox],[role=combobox]')
+            ? ['PageUp', 'PageDown']
+            : el instanceof HTMLButtonElement || el instanceof HTMLInputElement || el.matches('[role=button],[role=checkbox],[role=switch],summary')
+              ? SCROLL_KEYS.filter((k) => k !== ' ')
+              : SCROLL_KEYS
+      if (!keys.includes(e.key)) {
+        if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) otherInput()
+        return
+      }
+      // With nothing focused, the browser scrolls the element last clicked in, which may be any.
+      scrollInput(el, !el || el === document.body || el === document.documentElement)
+    },
+    true
+  )
+  document.addEventListener(
+    'scroll',
+    (e) => {
+      const el = e.target
+      // The page scrolling fires on the document; in quirks mode, on the body. A body that scrolls by itself (the
+      // root element doesn't) is a panel like any other.
+      if (!(el instanceof Element) || el === document.documentElement || el === document.scrollingElement) return
+      if (isTextField(el)) return // a field's own scrolling follows its text, which its fill step sets
+      const t = now()
+      // A fling or smooth scroll the user started goes on after their input stops.
+      const goingOn = scrolled?.el === el && scrolled.open && t - scrolled.to < 300
+      const byUser = (scrollbarHeld || t - scrollInputAt <= 1000) && (!scrollInputTarget || el.contains(scrollInputTarget))
+      if (!goingOn && !byUser) return
+      if (scrolled?.el !== el) {
+        flushScroll()
+        flushTyping()
+      }
+      scrolled = {
+        el,
+        at: scrolled?.el === el ? scrolled.at : locate(el, false),
+        x: Math.round(el.scrollLeft),
+        y: Math.round(el.scrollTop),
+        from: scrolled?.from ?? t,
+        to: t,
+        open: true
+      }
+    },
+    true
+  )
+
+  const flush = (): void => {
+    flushTyping()
+    flushScroll()
+  }
   w.__retoraFlush = flush // called by Retora before it reads the steps
-  // Called when recording resumes: typing done while paused isn't a step.
+  // Called when recording resumes: typing or scrolling done while paused isn't a step, nor is input then a reason to record one.
   w.__retoraDiscard = (): void => {
     pending.clear()
     typing.clear()
+    scrolled = null
+    scrollInputAt = -Infinity
+    scrollInputTarget = null
+    scrollbarHeld = false
   }
 
   document.addEventListener(
@@ -64,6 +200,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     (e) => {
       const el = e.target as Element
       if (!el || !isTextField(el)) return
+      flushScroll()
       pending.set(el, el.value)
       typing.set(el, { from: typing.get(el)?.from ?? now(), to: now() })
     },
@@ -455,6 +592,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     },
     true
   )
+  // Leaving the page (say, for another tab) records what was done so far, so it comes before what's done there.
   window.addEventListener('blur', flush)
 
   // Pick mode: the next click chooses an element to capture or check instead of acting on the page.
@@ -495,6 +633,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
       block(e)
       const el = e.target instanceof Element ? e.target : target
       stop()
+      flush() // scrolling done while picking comes before the picked step
       if (el) {
         // Its attributes, to offer one for a check on an attribute.
         const attributes: Record<string, string> = {}

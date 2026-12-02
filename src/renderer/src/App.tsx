@@ -43,9 +43,13 @@ export function App() {
 
   useEffect(() => {
     const offStep = api.on('record:step', (s: Step) => setSteps((prev) => [...prev, s]))
+    const offUpdated = api.on('record:step-updated', ({ index, step }: { index: number; step: Step }) =>
+      setSteps((prev) => prev.map((s, i) => (i === index ? step : s)))
+    )
     const offClosed = api.on('record:closed', () => setBrowserClosed(true))
     return () => {
       offStep()
+      offUpdated()
       offClosed()
     }
   }, [])

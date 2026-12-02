@@ -64,6 +64,8 @@ export type Step = (
       targetFallbacks?: Locator[]
       at: number
     }
+  /** Scrolls an element (not the page) to `x` px from its left and `y` px from its top. */
+  | { type: 'scroll'; selector: string; x: number; y: number; at: number }
   /** Remembers what the element shows as `{{name}}`. `value` is what it showed in this run. */
   | { type: 'capture'; selector: string; name: string; value: string; at: number }
   /**
