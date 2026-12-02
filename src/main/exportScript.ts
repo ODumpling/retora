@@ -4,7 +4,7 @@ import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, on
 import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { startsWithOrigin } from './urls'
 import type { BoxPoint, BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment, UploadFile } from '../shared/types'
-import { SCROLL_GROWTH_WAIT_MS, SCROLL_TO_SOURCE } from '../shared/scroll'
+import { SCROLL_GROWTH_WAIT_MS, SCROLL_TO_SOURCE, scrollOffset } from '../shared/scroll'
 
 export type { ScriptLanguage }
 
@@ -191,7 +191,8 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
         return { kind: 'upload', selector: step.selector, files: indexes }
       }
       case 'scroll':
-        return { kind: 'scroll', selector: step.selector, x: step.x, y: step.y }
+        // Numbers go into the script's code as they are, so only numbers do.
+        return { kind: 'scroll', selector: step.selector, x: scrollOffset(step.x) ?? 0, y: scrollOffset(step.y) ?? 0 }
       case 'capture':
         return { kind: 'capture', selector: step.selector, name: step.name }
       case 'check': {
@@ -459,7 +460,7 @@ const TEXT_OF = ${TEXT_OF}
 const STATE_PROBE = ${STATE_PROBE}
 const URL_ORIGIN = new RegExp(${lit(URL_ORIGIN)}, 'i')
 const SCROLL_GROWTH_WAIT = ${SCROLL_GROWTH_WAIT_MS} // how long a scroll waits for a list that's too short to load more
-/** Scrolls an element to a position, letting a list load more on the way. False if the element never appears. */
+/** Scrolls an element to a position, letting a list load more on the way: 'ok', or 'missing' or 'hidden' if it never appears or shows. */
 const SCROLL_TO = ${SCROLL_TO_SOURCE}
 
 const options = parseArgs(process.argv.slice(2))
@@ -592,9 +593,20 @@ function selectOption(selector, value) {
 
 async function scroll(selector, x, y) {
   actionStartedAt = Date.now()
-  if (!(await page.evaluate(SCROLL_TO, [selector, x, y, actionTimeout, SCROLL_GROWTH_WAIT]))) {
-    throw new Error(\`Element not found: \${selector}\`)
+  const deadline = Date.now() + actionTimeout
+  let result
+  // A page that moves on mid-scroll (say, a redirect) is scrolled again once the next one is there, while there's time.
+  for (;;) {
+    try {
+      result = await page.evaluate(SCROLL_TO, [selector, x, y, Math.max(0, deadline - Date.now()), SCROLL_GROWTH_WAIT])
+      break
+    } catch (err) {
+      if (Date.now() >= deadline) throw new Error(\`Couldn’t scroll \${selector}: \${firstLine(err)}\`)
+      await page.waitForTimeout(100)
+    }
   }
+  if (result === 'hidden') throw new Error(\`Element not shown, so it can’t scroll: \${selector}\`)
+  if (result !== 'ok') throw new Error(\`Element not found: \${selector}\`)
   await settle()
 }
 
@@ -1111,7 +1123,19 @@ def select_option(selector, value):
 def scroll(selector, x, y):
     global action_started_at
     action_started_at = time.monotonic()
-    if not page.evaluate(SCROLL_TO, [selector, x, y, action_timeout * 1000, SCROLL_GROWTH_WAIT * 1000]):
+    deadline = time.monotonic() + action_timeout
+    # A page that moves on mid-scroll (say, a redirect) is scrolled again once the next one is there, while there's time.
+    while True:
+        try:
+            result = page.evaluate(SCROLL_TO, [selector, x, y, max(0, deadline - time.monotonic()) * 1000, SCROLL_GROWTH_WAIT * 1000])
+            break
+        except PlaywrightError as err:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Couldn’t scroll {selector}: {first_line(err)}") from None
+            page.wait_for_timeout(100)
+    if result == "hidden":
+        raise RuntimeError(f"Element not shown, so it can’t scroll: {selector}")
+    if result != "ok":
         raise RuntimeError(f"Element not found: {selector}")
     settle()
 
@@ -1352,7 +1376,7 @@ def check_state(selector, match, attribute, expected):
         page.wait_for_timeout(100)
 
 SCROLL_GROWTH_WAIT = ${SCROLL_GROWTH_WAIT_MS / 1000}  # seconds a scroll waits for a list that's too short to load more
-# Scrolls an element to a position, letting a list load more on the way. False if the element never appears.
+# Scrolls an element to a position, letting a list load more on the way: "ok", or "missing" or "hidden" if it never appears or shows.
 SCROLL_TO = """${SCROLL_TO_SOURCE}"""
 
 BETWEEN_PAGES = object()
@@ -1494,7 +1518,7 @@ const string UrlOrigin = ${lit(URL_ORIGIN)};
 const string StateProbe = """
     ${STATE_PROBE.split('\n').join('\n    ')}
     """;
-// Scrolls an element to a position, letting a list load more on the way. False if the element never appears.
+// Scrolls an element to a position, letting a list load more on the way: "ok", or "missing" or "hidden" if it never appears or shows.
 const string ScrollTo = """
     ${SCROLL_TO_SOURCE.split('\n').join('\n    ')}
     """;
@@ -1725,7 +1749,27 @@ Task SelectOption(string selector, string value) => Act(selector, el => el.Selec
 async Task Scroll(string selector, int x, int y)
 {
     actionStartedAt = runClock.ElapsedMilliseconds;
-    if (!await page.EvaluateAsync<bool>(ScrollTo, new object[] { selector, x, y, actionTimeout, ScrollGrowthWait }))
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    string result;
+    // A page that moves on mid-scroll (say, a redirect) is scrolled again once the next one is there, while there's time.
+    while (true)
+    {
+        try
+        {
+            result = await page.EvaluateAsync<string>(ScrollTo, new object[] { selector, x, y, Math.Max(0, actionTimeout - clock.ElapsedMilliseconds), ScrollGrowthWait });
+            break;
+        }
+        catch (PlaywrightException e)
+        {
+            if (clock.ElapsedMilliseconds >= actionTimeout) throw new Exception($"Couldn’t scroll {selector}: {FirstLine(e)}");
+            await page.WaitForTimeoutAsync(100);
+        }
+    }
+    if (result == "hidden")
+    {
+        throw new Exception($"Element not shown, so it can’t scroll: {selector}");
+    }
+    if (result != "ok")
     {
         throw new Exception($"Element not found: {selector}");
     }

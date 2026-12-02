@@ -1,22 +1,37 @@
 /** How long a scroll waits for a container that can't reach the recorded position to grow, say while a list loads more. */
 export const SCROLL_GROWTH_WAIT_MS = 2000
 
+/** The furthest a scroll step goes either way, in px: within a 32-bit int, as exported C# takes it. */
+export const MAX_SCROLL_PX = 1_000_000_000
+
 /**
- * Runs in the page: scrolls `el` to (x, y) at once. Says whether it got there, and its scroll size, which
- * changes when the content grows. Shared by replay and exported scripts.
+ * A scroll offset in whole pixels, or null if it isn't a number in range. It can be negative: a right-to-left
+ * element scrolls left from 0, and a reversed one (say, a chat with `column-reverse`) up from 0.
+ */
+export function scrollOffset(v: unknown): number | null {
+  const px = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
+  if (!Number.isFinite(px) || Math.abs(px) > MAX_SCROLL_PX) return null
+  return Math.round(px) || 0 // not -0
+}
+
+/**
+ * Runs in the page: scrolls `el` to (x, y) at once. Says whether it got there, whether it's shown (laid out, so it
+ * can scroll), and its scroll size, which changes when the content grows. Shared by replay and exported scripts.
  */
 export const SCROLL_ONCE_SOURCE = `(el, x, y) => {
   el.scrollTo({ left: x, top: y, behavior: 'instant' });
   return {
     reached: Math.abs(el.scrollLeft - x) <= 1 && Math.abs(el.scrollTop - y) <= 1,
+    shown: el.getClientRects().length > 0,
     size: el.scrollWidth + 'x' + el.scrollHeight
   };
 }`
 
 /**
- * Runs in the page (exported scripts): waits for the element, then scrolls it to (x, y). Setting the position again
- * until it sticks lets an infinite list load more on the way. If the element stops growing short of it, it stays
- * scrolled as far as it goes (the window may be a different size than when recorded). False if the element never appeared.
+ * Runs in the page (exported scripts): waits for the element to be shown, then scrolls it to (x, y). Setting the
+ * position again until it sticks lets an infinite list load more on the way. If the element stops growing short of
+ * it, it stays scrolled as far as it goes (the window may be a different size than when recorded).
+ * Resolves 'ok', 'missing' (never found) or 'hidden' (never shown).
  */
 export const SCROLL_TO_SOURCE = `async ([selector, x, y, timeoutMs, growthWaitMs]) => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -26,13 +41,14 @@ export const SCROLL_TO_SOURCE = `async ([selector, x, y, timeoutMs, growthWaitMs
   let grewAt = Date.now();
   for (;;) {
     const el = document.querySelector(selector);
-    if (el) {
-      const now = scrollOnce(el, x, y);
-      if (now.reached) return true;
-      if (now.size !== size) (size = now.size), (grewAt = Date.now());
-      else if (Date.now() - grewAt >= growthWaitMs) return true;
+    const now = el && scrollOnce(el, x, y);
+    if (now) {
+      if (now.reached) return 'ok';
+      if (!now.shown) (size = ''), (grewAt = Date.now());
+      else if (now.size !== size) (size = now.size), (grewAt = Date.now());
+      else if (Date.now() - grewAt >= growthWaitMs) return 'ok';
     }
-    if (Date.now() >= deadline) return !!el;
+    if (Date.now() >= deadline) return !now ? 'missing' : now.shown ? 'ok' : 'hidden';
     await sleep(100);
   }
 }`

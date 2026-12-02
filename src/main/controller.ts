@@ -46,6 +46,7 @@ import type {
   UploadFile
 } from '../shared/types'
 import { cleanLocators } from '../shared/locators'
+import { scrollOffset } from '../shared/scroll'
 import { safeFileName } from '../shared/uploads'
 import { Tabs, type BrowserHandle, type LaunchOptions } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
@@ -953,10 +954,9 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
         }
         case 'scroll': {
           const offset = (v: unknown, label: string): number => {
-            const px = typeof v === 'string' && v.trim() === '' ? NaN : Number(v)
-            // Across can be negative: a right-to-left element scrolls left from 0.
-            if (!Number.isFinite(px) || (label === 'down' && px < 0)) throw new Error(`Step ${n}: enter how far ${label} to scroll, in pixels.`)
-            return Math.round(px)
+            const px = scrollOffset(v)
+            if (px === null) throw new Error(`Step ${n}: enter how far ${label} to scroll, in pixels.`)
+            return px
           }
           return { type: 'scroll', selector: selector(), x: offset(raw.x, 'across'), y: offset(raw.y, 'down'), at, ...fallbacks }
         }

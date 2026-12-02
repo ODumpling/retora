@@ -585,6 +585,25 @@ describe('exported Node.js script', () => {
     expect(site.clicks - before).toBe(1)
   })
 
+  it('scrolls a panel on the page a redirect moves on to mid-scroll', async () => {
+    const before = site.clicks
+    const file = await save(
+      testCase(
+        [
+          { type: 'navigate', url: site.url + 'feed-later' },
+          { type: 'scroll', selector: '#feed', x: 0, y: 1000 },
+          { type: 'click', selector: '#feed > button:nth-of-type(30)', text: 'Item 30' }
+        ],
+        { name: 'Feed later' }
+      )
+    )
+    const r = await run(file, [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    await new Promise((res) => setTimeout(res, 200))
+    expect(site.clicks - before).toBe(1)
+  })
+
   it('rejects unknown options', async () => {
     const r = await run(await save(buyMug()), ['--nope'])
     expect(r.code).toBe(2)

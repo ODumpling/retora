@@ -312,6 +312,8 @@ describe('record → judge → replay in Chrome', () => {
     await page.mouse.move(600, 400)
     await page.mouse.wheel(0, 40)
     await page.waitForFunction(() => scrollY > 0)
+    // Nor is the page scrolling a panel just then: the wheel was over the page, not the panel.
+    await page.evaluate(() => (document.getElementById('log')!.scrollTop = 0))
     // Dragging a panel's scrollbar is. Headless Chrome hides scrollbars, so the drag is played out in the page:
     // the pointer goes down on the panel's scrollbar edge and the panel scrolls more than a second later.
     const sideY = await page.evaluate(async () => {
@@ -325,6 +327,20 @@ describe('record → judge → replay in Chrome', () => {
       side.dispatchEvent(new PointerEvent('pointerup', at))
       return side.scrollTop
     })
+    // So is Page Down in a field, which scrolls the panel the field is in.
+    await page.click('#note')
+    await page.keyboard.press('PageDown')
+    // A smooth scroll: wait for it to end.
+    const notesY = await page.evaluate(async () => {
+      const notes = document.getElementById('notes')!
+      for (let last = -1; notes.scrollTop === 0 || notes.scrollTop !== last; ) {
+        last = notes.scrollTop
+        await new Promise((res) => setTimeout(res, 150))
+      }
+      return notes.scrollTop
+    })
+    // The page can't record a scroll step whose position isn't a number: exported scripts put it in their code.
+    await page.evaluate(() => (window as unknown as { __retoraRecord(p: string): void }).__retoraRecord(JSON.stringify({ type: 'scroll', selector: '#feed', x: '0); process.exit(9); (', y: 1 })))
     // Scroll the feed to its end, wait for more items, then scroll on: consecutive scrolls are one step.
     const feed = (await page.locator('#feed').boundingBox())!
     await page.mouse.move(feed.x + feed.width / 2, feed.y + feed.height / 2)
@@ -342,6 +358,8 @@ describe('record → judge → replay in Chrome', () => {
       { type: 'navigate', url: site.url + 'feed' },
       { type: 'click', selector: '#send', text: 'Send', fallbacks: [{ kind: 'role', role: 'button', name: 'Send' }, { kind: 'text', tag: 'button', text: 'Send' }] },
       { type: 'scroll', selector: '#side', x: 0, y: sideY },
+      { type: 'click', selector: '#note', fallbacks: [{ kind: 'role', role: 'textbox', name: 'Note' }] },
+      { type: 'scroll', selector: '#notes', x: 0, y: notesY },
       { type: 'scroll', selector: '#feed', x: 0, y },
       {
         type: 'click',
@@ -360,20 +378,26 @@ describe('record → judge → replay in Chrome', () => {
     expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
     await new Promise((r) => setTimeout(r, 200))
     expect(site.clicks - before).toBe(2)
+    // The click found item 30 where the scroll left it, without scrolling the feed again.
+    expect(site.feedTops.slice(-2)).toEqual([y, y])
 
-    // Edited positions must be whole pixels from the top left.
+    // Edited positions must be whole numbers of pixels; a reversed panel scrolls up from 0, so they can be negative.
     const edit = { name: 'Feed', startUrl: site.url + 'feed', browser: 'chrome' as const, steps: result.test.steps }
     const scrollTo = (x: unknown, y: unknown): Step[] => edit.steps.map((s) => (s.type === 'scroll' && s.selector === '#side' ? ({ ...s, x, y } as Step) : s))
-    await expect(c.updateTest(result.test.id, { ...edit, steps: scrollTo(0, -5) })).rejects.toThrow('Step 3: enter how far down to scroll, in pixels.')
+    await expect(c.updateTest(result.test.id, { ...edit, steps: scrollTo(0, 'lots') })).rejects.toThrow('Step 3: enter how far down to scroll, in pixels.')
+    await expect(c.updateTest(result.test.id, { ...edit, steps: scrollTo(0, 2_000_000_000) })).rejects.toThrow('Step 3: enter how far down')
     await expect(c.updateTest(result.test.id, { ...edit, steps: scrollTo('', 10) })).rejects.toThrow('Step 3: enter how far across to scroll, in pixels.')
-    const edited = await c.updateTest(result.test.id, { ...edit, steps: scrollTo('0', '120.4') })
-    expect(edited.steps[2]).toMatchObject({ type: 'scroll', selector: '#side', x: 0, y: 120 })
+    const edited = await c.updateTest(result.test.id, { ...edit, steps: scrollTo('-3', '120.4') })
+    expect(edited.steps[2]).toMatchObject({ type: 'scroll', selector: '#side', x: -3, y: 120 })
 
     // A position past the end scrolls as far as the panel goes; a panel that isn't there fails the step.
     await c.updateTest(result.test.id, { ...edit, steps: [edit.steps[0], { type: 'scroll', selector: '#side', x: 0, y: 99999, at: 0 }] })
     expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
     await c.updateTest(result.test.id, { ...edit, steps: [edit.steps[0], { type: 'scroll', selector: '#gone', x: 0, y: 10, at: 0, waitMs: 500 }] })
     expect(await c.replayTest(result.test.id)).toMatchObject({ ok: false, failedStepIndex: 1, error: 'Element not found: #gone' })
+    // Nor does one that never shows pass at 0.
+    await c.updateTest(result.test.id, { ...edit, steps: [edit.steps[0], { type: 'scroll', selector: '#closed', x: 0, y: 10, at: 0, waitMs: 500 }] })
+    expect(await c.replayTest(result.test.id)).toMatchObject({ ok: false, failedStepIndex: 1, error: 'Element not shown, so it can’t scroll: #closed' })
   })
 
   it('keeps the last typed value and masks passwords in reports', async () => {

@@ -39,11 +39,14 @@ go.addEventListener('click', () => fetch('/api/clicked'));
 
 // An infinite list in a panel: scrolling to its end loads 20 more items. Items past 20 exist only after scrolling.
 // The page itself also scrolls; #log is a panel the page scrolls by itself, and #send scrolls it to its end, as a chat does.
-// #side is a short panel with a scrollbar to drag.
+// #side is a short panel with a scrollbar to drag; #notes scrolls on Page Down from the field in it; #closed is a
+// panel that never shows. Clicking an item reports how far the feed was scrolled then.
 const FEED = `<!doctype html><body style="height:3000px;margin:0">
 <div id="log" style="height:60px;overflow:auto"><div style="height:300px">Log</div></div>
 <button id="send" onclick="const l = document.getElementById('log'); setTimeout(() => (l.scrollTop = l.scrollHeight), 50)">Send</button>
 <div id="side" style="height:100px;width:200px;overflow-y:scroll"><div style="height:1000px">Side</div></div>
+<div id="notes" style="height:80px;width:200px;overflow:auto"><input id="note" aria-label="Note"><div style="height:600px"></div></div>
+<div id="closed" style="display:none;height:80px;overflow:auto"><div style="height:600px"></div></div>
 <div id="feed" style="height:200px;width:300px;overflow:auto"></div>
 <script>
 const feed = document.getElementById('feed');
@@ -53,7 +56,7 @@ const more = () => {
     const b = document.createElement('button');
     b.textContent = 'Item ' + ++n;
     b.style.cssText = 'display:block;height:40px;width:100%;margin:0;padding:0;border:0';
-    b.addEventListener('click', () => fetch('/api/clicked'));
+    b.addEventListener('click', () => (fetch('/api/clicked'), fetch('/api/feed-top?' + Math.round(feed.scrollTop))));
     feed.append(b);
   }
 };
@@ -412,6 +415,8 @@ card.addEventListener('pointerup', (e) => {
 export async function startFixture(): Promise<{
   url: string
   orders: string[]
+  /** How far /feed was scrolled when each of its items was clicked. */
+  feedTops: number[]
   clicks: number
   price: string
   checkoutTotal?: string
@@ -432,6 +437,7 @@ export async function startFixture(): Promise<{
   close(): Promise<void>
 }> {
   const orders: string[] = []
+  const feedTops: number[] = []
   const uploads: string[] = []
   const drops: string[] = []
   const state: {
@@ -529,6 +535,11 @@ export async function startFixture(): Promise<{
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(STATE)
     }
+    if (req.url === '/feed-later') {
+      // Moves on to /feed a moment after loading, as a sign-in redirect does.
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(`<!doctype html><p>One moment</p><script>setTimeout(() => (location.href = '/feed'), 400)</script>`)
+    }
     if (req.url === '/slow' || req.url === '/hover' || req.url === '/feed') {
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(req.url === '/slow' ? SLOW : req.url === '/hover' ? HOVER : FEED)
@@ -543,6 +554,10 @@ export async function startFixture(): Promise<{
     }
     if (req.url === '/api/clicked') {
       state.clicks++
+      return res.end('ok')
+    }
+    if (req.url?.startsWith('/api/feed-top?')) {
+      feedTops.push(Number(req.url.slice('/api/feed-top?'.length)))
       return res.end('ok')
     }
     if (req.url === '/api/stock') {
@@ -585,6 +600,7 @@ export async function startFixture(): Promise<{
   return {
     url: `http://127.0.0.1:${port}/`,
     orders,
+    feedTops,
     uploads,
     drops,
     get clicks() {
