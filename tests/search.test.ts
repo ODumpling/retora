@@ -33,6 +33,16 @@ describe('test search', () => {
     expect(searchTest(test, 'wrong email')?.steps).toEqual([{ index: 4, text: 'Check the page doesn’t show “Wrong email or password”' }])
   })
 
+  it('finds a check by the state it checks', () => {
+    const t = testOf([
+      { type: 'check', selector: '#submit', expected: '', match: 'disabled', at: 0 },
+      { type: 'check', selector: '#cart', expected: 'Basket', match: 'contains', at: 1 }
+    ])
+    expect(searchTest(t, 'disabled')?.steps).toEqual([{ index: 0, text: 'Check #submit is disabled' }])
+    // not a text check's kind of match, which isn't a state
+    expect(searchTest(t, 'contains')).toBeNull()
+  })
+
   it('doesn’t match the step list’s own wording', () => {
     expect(searchTest(test, 'go to')).toBeNull()
     expect(searchTest(test, 'click')).toBeNull()

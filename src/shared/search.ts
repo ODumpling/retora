@@ -22,7 +22,10 @@ const MASK = '••••••'
 /** Fields naming a kind of step, check or locator rather than holding the page's text, which masking mustn't change. */
 const KINDS = new Set(['type', 'match', 'dialog', 'kind', 'attr', 'key'])
 
-const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/** Checks on an element's state, which their step reads as "is visible" and so on. */
+const STATES: ReadonlySet<string> = new Set(['visible', 'hidden', 'enabled', 'disabled'])
+
+const escapeRe =(text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /** A pattern for the text in which any run of whitespace matches any other, as text may read with its spaces collapsed or wrapped. */
 const loose = (text: string): string => escapeRe(text).replace(/\s+/g, '\\s+')
@@ -137,6 +140,8 @@ export function stepContent(step: Step): string[] {
     case 'check':
       // Not the whole-page or URL check's stand-in selector, which the step list shows as "the page" or "the URL".
       out.push(step.selector === PAGE || step.selector === PAGE_URL ? undefined : step.selector, step.attribute, step.expected)
+      // A state check holds its state, as in "#submit is disabled".
+      if (STATES.has(step.match)) out.push(step.match)
       break
     case 'request':
       out.push(`${step.method} ${step.url}`, String(step.status))
