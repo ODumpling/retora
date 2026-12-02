@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { validateEdit } from '../src/main/controller'
 import { fillValues } from '../src/main/replayer'
-import { suiteValues, variableEnvName } from '../src/shared/checks'
+import { isValidName, referencedNames, suiteValues, variableEnvName } from '../src/shared/checks'
 import type { Step, SuiteVariable, TestEdit } from '../src/shared/types'
 
 const email: SuiteVariable = { id: 'v1', name: 'email', value: 'qa@farm.example', byEnv: { stage: 'qa@staging.farm.example' } }
@@ -20,6 +20,21 @@ describe('suite variables', () => {
     // names only count when set, not when inherited
     expect(() => fillValues('{{toString}}', {})).toThrow('{{toString}} isn’t a suite variable')
     expect(() => fillValues('{{a}} {{b}}', {})).toThrow('{{a}}, {{b}} aren’t suite variables or values captured before this step.')
+  })
+
+  it('leave an escaped \\{{name}} as it is, without its backslash', () => {
+    expect(fillValues('\\{{email}} is {{email}}', { email: 'a@b' })).toBe('{{email}} is a@b')
+    expect(fillValues('\\{{nobody}}', {})).toBe('{{nobody}}')
+    expect(referencedNames('\\{{nobody}} {{email}}')).toEqual(['email'])
+    // only a token is escaped: other backslashes stay
+    expect(fillValues('C:\\{{dir and \\{x}', {})).toBe('C:\\{{dir and \\{x}')
+    // a value is put in once, not read again as a template
+    expect(fillValues('{{a}}', { a: '\\{{b}}' })).toBe('\\{{b}}')
+  })
+
+  it('can’t be called __proto__, which a plain object can’t hold', () => {
+    expect(isValidName('__proto__')).toBe(false)
+    expect(isValidName('proto')).toBe(true)
   })
 
   it('are read from RETORA_VAR_<NAME> by exported scripts', () => {
@@ -46,8 +61,10 @@ describe('editing a test that uses variables', () => {
 
   it('rejects names that are neither variables nor captured earlier', () => {
     expect(() => validateEdit(edit([{ type: 'fill', selector: '#email', value: '{{email}}' }]))).toThrow(
-      'Step 2 types {{email}}, which isn’t a suite variable or captured before it.'
+      'Step 2 types {{email}}, which isn’t a suite variable or captured before it. To type it as it is, write \\{{email}}.'
     )
+    // escaped, it's typed as it is
+    expect(validateEdit(edit([{ type: 'fill', selector: '#tpl', value: 'Hello \\{{name}}' }])).steps[1]).toMatchObject({ value: 'Hello \\{{name}}' })
     expect(() => validateEdit(edit([{ type: 'check', selector: '#who', expected: '{{a}} {{b}}', match: 'equals' }]), undefined, ['email'])).toThrow(
       'Step 2 checks {{a}}, {{b}}, which aren’t suite variables or captured before it.'
     )

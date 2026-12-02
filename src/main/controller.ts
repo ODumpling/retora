@@ -940,7 +940,8 @@ export function validateEdit(
       const missing = names.filter((v) => !captured.has(v) && !variables.includes(v))
       if (missing.length) {
         const what = missing.length === 1 ? 'which isn’t a suite variable or captured before it' : 'which aren’t suite variables or captured before it'
-        throw new Error(`Step ${n} ${verb} ${missing.map((v) => `{{${v}}}`).join(', ')}, ${what}.`)
+        const literally = verb === 'types' ? ` To type it as it is, write \\{{${missing[0]}}}.` : ''
+        throw new Error(`Step ${n} ${verb} ${missing.map((v) => `{{${v}}}`).join(', ')}, ${what}.${literally}`)
       }
     }
     const fields = ((): Step => {

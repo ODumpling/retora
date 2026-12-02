@@ -1,4 +1,4 @@
-import { isStateMatch, PAGE_URL, referencedNames, STATE_PROBE, TEXT_OF_SOURCE, URL_ORIGIN, variableEnvName } from '../shared/checks'
+import { isStateMatch, PAGE_URL, referencedNames, STATE_PROBE, TEMPLATE_PART, TEXT_OF_SOURCE, URL_ORIGIN, variableEnvName } from '../shared/checks'
 import { isCriterion } from '../shared/requests'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, oneLine, readsOnly, stepList, usesTabs } from '../shared/steps'
 import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
@@ -116,17 +116,24 @@ interface PlanDialog {
   text: string | null
 }
 
-const TOKEN = /\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
-
+/** Typed text or a check's expected text as literal text and values; an escaped \{{name}} is text, without its backslash. */
 function parts(template: string): Part[] {
   const out: Part[] = []
+  const text = (t: string): void => {
+    if (!t) return
+    const last = out.at(-1)
+    if (last && 'text' in last) last.text += t
+    else out.push({ text: t })
+  }
   let pos = 0
-  for (const m of template.matchAll(TOKEN)) {
-    if (m.index > pos) out.push({ text: template.slice(pos, m.index) })
-    out.push({ value: m[1] })
+  for (const m of template.matchAll(TEMPLATE_PART)) {
+    text(template.slice(pos, m.index))
+    if (m[1] !== undefined) text(m[1])
+    else out.push({ value: m[2] })
     pos = m.index + m[0].length
   }
-  if (pos < template.length || out.length === 0) out.push({ text: template.slice(pos) })
+  text(template.slice(pos))
+  if (out.length === 0) out.push({ text: '' })
   return out
 }
 
@@ -150,7 +157,8 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
   const secretFor = (selector: string, value: string, n: number): string => {
     const known = byValue.get(value)
     if (known) return known
-    const base = secretName(selector)
+    // RETORA_VAR_* hold suite variables, so a password field named var-email doesn't share {{email}}'s.
+    const base = secretName(selector).replace(/^RETORA_VAR_/, 'RETORA_SECRET_VAR_')
     let env = base
     for (let i = 2; secrets.some((s) => s.env === env); i++) env = `${base}_${i}`
     byValue.set(value, env)
@@ -229,20 +237,20 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     if (s.type !== 'dialog') return
     dialogs.push({ n: i + 1, kind: s.dialog, message: oneLine(s.message), accept: s.accept, text: s.accept && s.dialog === 'prompt' ? (s.text ?? '') : null })
   })
-  const captured = new Set(test.steps.flatMap((s) => (s.type === 'capture' ? [s.name] : [])))
   const suiteVars = ctx.suite?.variables ?? []
   const envs = ctx.suite?.environments ?? []
-  // Database checks aren't exported, so only typed text and page checks count.
-  const used = [
-    ...new Set(
-      test.steps.flatMap((s) => (s.type === 'check' ? referencedNames(s.expected) : s.type === 'fill' && !s.secret ? referencedNames(s.value) : []))
-    )
-  ]
-  const vars = used.flatMap((name): Plan['vars'] => {
+  // Names a step uses before any capture gives them a value. Database checks aren't exported, so only typed text and page checks count.
+  const captured = new Set<string>()
+  const used = new Set<string>()
+  for (const s of test.steps) {
+    const names = s.type === 'check' ? referencedNames(s.expected) : s.type === 'fill' && !s.secret ? referencedNames(s.value) : []
+    for (const name of names) if (!captured.has(name)) used.add(name)
+    if (s.type === 'capture') captured.add(s.name)
+  }
+  const vars = [...used].map((name): Plan['vars'][number] => {
     const v = suiteVars.find((x) => x.name === name)
-    if (!v && captured.has(name)) return []
     const byEnv = v ? envs.flatMap((e) => (v.byEnv[e.id] ? [{ env: e.name, value: v.byEnv[e.id] }] : [])) : []
-    return [{ name, env: variableEnvName(name), ...(v ? { value: v.value } : {}), byEnv }]
+    return { name, env: variableEnvName(name), ...(v ? { value: v.value } : {}), byEnv }
   })
   return {
     name: test.name,
@@ -263,10 +271,10 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
 
 /**
  * A string literal. JSON's escapes (\" \\ \n \t \uXXXX …) mean the same in JavaScript, Python and C#.
- * U+2028/9 are escaped too, since some tools treat them as line breaks.
+ * U+2028/9 are escaped too, since some tools treat them as line breaks, and U+0085, which ends a line in C#.
  */
 const lit = (s: string): string =>
-  JSON.stringify(s).replace(/[\u{2028}\u{2029}]/gu, (c) => '\\u' + c.charCodeAt(0).toString(16))
+  JSON.stringify(s).replace(/[\u{0085}\u{2028}\u{2029}]/gu, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
 
 /** How the script runs, per language. */
 const RUN: Record<ScriptLanguage, (file: string) => { how: string[]; usage: string }> = {
@@ -323,13 +331,15 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
   const envs = p.site ? (p.suite?.environments ?? []) : []
   if (envs.length) {
     const width = Math.max(...envs.map((e) => e.name.length))
-    const varFlags = (env: string): string =>
-      p.vars.flatMap((v) => v.byEnv.filter((b) => b.env === env).map((b) => ` --var ${shellWord(`${v.name}=${b.value}`)}`)).join('')
+    const flags = (env: string): string[] => p.vars.flatMap((v) => v.byEnv.filter((b) => b.env === env).map((b) => `${v.name}=${b.value}`))
     lines.push(
       '',
       `Environments of the ${p.suite!.name} suite:`,
-      ...envs.map((e) => `  ${e.name.padEnd(width)}  --base-url ${e.baseUrl}${varFlags(e.name)}`)
+      ...envs.map((e) => `  ${e.name.padEnd(width)}  --base-url ${e.baseUrl}${flags(e.name).map((f) => ` --var ${shellWord(f)}`).join('')}`)
     )
+    if (envs.some((e) => flags(e.name).some((f) => shellWord(f) !== f))) {
+      lines.push('Values are quoted for a POSIX shell. In PowerShell or cmd, set the RETORA_VAR_ environment variable instead.')
+    }
   }
   if (p.vars.length) {
     const width = Math.max(...p.vars.map((v) => v.env.length))
@@ -894,7 +904,7 @@ function parseArgs(argv) {
     if (a === '--headed') o.headed = true
     else if (a === '--browser' && argv[i + 1]) o.browser = argv[++i]
     else if (a === '--base-url' && argv[i + 1]) o.baseUrl = argv[++i].replace(/\\/+$/, '')
-    else if (a === '--var' && argv[i + 1]) {
+    else if (a === '--var' && i + 1 < argv.length) {
       const [name, ...rest] = argv[++i].split('=')
       if (!name || !rest.length) {
         console.error(\`--var takes NAME=VALUE, such as --var email=ada@example.com.\\n\\n\${USAGE}\`)

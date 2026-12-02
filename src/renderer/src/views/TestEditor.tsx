@@ -200,6 +200,7 @@ export function TestEditor(props: {
                     <p className="text-[12.5px] text-destructive" role="status">
                       {uncaptured[i].map((n) => `{{${n}}}`).join(', ')}{' '}
                       {uncaptured[i].length === 1 ? 'isn’t a suite variable, and no earlier step captures it' : 'aren’t suite variables, and no earlier step captures them'}.
+                      {s.type === 'fill' && ` To type it as it is, write \\{{${uncaptured[i][0]}}}.`}
                     </p>
                   )}
                 </div>

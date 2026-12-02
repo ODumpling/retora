@@ -811,7 +811,8 @@ it('runs a suite against one of its environments', async () => {
     const graceRow = farm.locator('li', { hasText: 'Order as Grace' })
     await graceRow.getByRole('button', { name: 'Edit' }).click()
     const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
-    const typed = editor.getByLabel('Text', { exact: true })
+    // Step 3 types the customer's name.
+    const typed = editor.getByRole('group', { name: 'Step 3' }).getByLabel('Text')
     await expect(typed.inputValue()).resolves.toBe('Grace')
     await typed.fill('{{customr}}')
     await editor.getByText('{{customr}} isn’t a suite variable, and no earlier step captures it.').waitFor()
@@ -831,7 +832,7 @@ it('runs a suite against one of its environments', async () => {
     expect(site.orders.at(-1)).toBe('customer=Grace&pin=&size=s')
     // back to typing the name as it is, then the variable goes
     await graceRow.getByRole('button', { name: 'Edit' }).click()
-    await editor.getByLabel('Text', { exact: true }).fill('Grace')
+    await typed.fill('Grace')
     await ui.getByRole('button', { name: 'Save changes' }).click()
     await graceRow.waitFor()
     await farm.getByRole('button', { name: 'Delete variable customer' }).click()

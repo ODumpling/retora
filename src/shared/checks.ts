@@ -18,10 +18,17 @@ export function suiteValues(variables: SuiteVariable[] | undefined, envId?: stri
 /** Collapses whitespace so layout differences don't fail a check. */
 export const normalizeText = (v: string): string => v.replace(/\s+/g, ' ').trim()
 
-/** A captured value in a template: `{{name}}`. */
-export const TOKEN = /\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
+/** A suite variable or captured value in a template: `{{name}}`, unless escaped as `\{{name}}`. */
+export const TOKEN = /(?<!\\)\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
 
-export const isValidName = (name: string): boolean => /^[A-Za-z_][\w-]*$/.test(name)
+/**
+ * A template's tokens and escaped tokens: group 1 is an escaped one's text without its backslash
+ * (`\{{name}}` is typed or checked as `{{name}}`), group 2 a token's name.
+ */
+export const TEMPLATE_PART = /\\(\{\{\s*[A-Za-z_][\w-]*\s*\}\})|(?<!\\)\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
+
+/** A name for a value or variable. `__proto__` can't be a key of a plain object, so it isn't one. */
+export const isValidName = (name: string): boolean => /^[A-Za-z_][\w-]*$/.test(name) && name !== '__proto__'
 
 /** The environment variable an exported script reads a suite variable from, such as RETORA_VAR_LOGIN_EMAIL for login-email. */
 export const variableEnvName = (name: string): string => `RETORA_VAR_${name.replace(/-/g, '_').toUpperCase()}`
@@ -41,10 +48,14 @@ export function referencedNames(template: string): string[] {
   return [...new Set([...template.matchAll(TOKEN)].map((m) => m[1]))]
 }
 
-/** Replaces `{{name}}` with suite variables and captured values. Unknown names are listed in `missing`. */
+/**
+ * Replaces `{{name}}` with suite variables and captured values, and `\{{name}}` with `{{name}}` as it is.
+ * Unknown names are listed in `missing`.
+ */
 export function fillTemplate(template: string, vars: Vars): { text: string; missing: string[] } {
   const missing: string[] = []
-  const text = template.replace(TOKEN, (whole, name: string) => {
+  const text = template.replace(TEMPLATE_PART, (whole, escaped: string | undefined, name: string) => {
+    if (escaped !== undefined) return escaped
     if (Object.hasOwn(vars, name)) return vars[name]
     missing.push(name)
     return whole

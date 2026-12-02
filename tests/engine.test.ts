@@ -2290,7 +2290,42 @@ describe('record → judge → replay in Chrome', () => {
     expect(() => c.addStep({ type: 'check', selector: total.selector, expected: '{{nobody}}', match: 'equals', actual: total.text })).toThrow(
       '{{nobody}} isn’t a suite variable or a value captured before this step.'
     )
+    // a capture of the same name replaces the variable from then on; removing it leaves the variable's value
+    expect(c.addStep({ type: 'capture', selector: total.selector, name: 'price', value: total.text })).toMatchObject({ type: 'capture' })
+    expect(c.addStep({ type: 'check', selector: total.selector, expected: '{{price}}', match: 'equals', actual: total.text })).toMatchObject({
+      result: { ok: true, expected: 'Total: £100.00' }
+    })
+    expect(() => c.removeStep(4)).not.toThrow() // the capture: step 6 still has the suite's {{price}}
     await c.finishRecording({ verdict: 'fail', qaNote: 'The price changed.' })
+  })
+
+  it('lets a capture replace a suite variable of the same name on replay', async () => {
+    site.price = '£42.50'
+    const c = controller()
+    const suite = await store.createSuite('Shadowed variable')
+    await store.createVariable(suite.id, { name: 'price', value: '£1' })
+    const test = {
+      id: Store.newId(),
+      name: 'Price shown',
+      suiteId: suite.id,
+      startUrl: site.url + 'shop',
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate', url: site.url + 'shop', at: 0 },
+        { type: 'check', selector: '#price', expected: '{{price}}', match: 'excludes', at: 0 },
+        { type: 'capture', selector: '#price', name: 'price', value: '', at: 0 },
+        { type: 'check', selector: '#price', expected: '{{price}}', match: 'equals', at: 0 }
+      ] satisfies Step[]
+    }
+    await store.saveTest(test)
+    try {
+      // before the capture, {{price}} is the suite's £1, which the page doesn't show; after it, what the page showed
+      expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 2, total: 2 } })
+    } finally {
+      site.price = '£100.00'
+    }
   })
 
   it('binds suite variables in a database check’s query', async () => {
