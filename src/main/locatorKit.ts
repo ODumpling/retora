@@ -140,9 +140,11 @@ export function locatorKit(): LocatorKit {
   }
 
   const quote = (v: string): string => '"' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
-  const unique = (sel: string): boolean => {
+  /** Whether `sel` matches `el` and nothing else. */
+  const onlyMatches = (sel: string, el: Element): boolean => {
     try {
-      return document.querySelectorAll(sel).length === 1
+      const found = document.querySelectorAll(sel)
+      return found.length === 1 && found[0] === el
     } catch {
       return false
     }
@@ -153,12 +155,12 @@ export function locatorKit(): LocatorKit {
     const tag = el.tagName.toLowerCase()
     for (const attr of testIds) {
       const v = el.getAttribute(attr)
-      if (v && unique(`[${attr}=${quote(v)}]`)) return `[${attr}=${quote(v)}]`
+      if (v && onlyMatches(`[${attr}=${quote(v)}]`, el)) return `[${attr}=${quote(v)}]`
     }
-    if (el.id && unique('#' + CSS.escape(el.id))) return '#' + CSS.escape(el.id)
+    if (el.id && onlyMatches('#' + CSS.escape(el.id), el)) return '#' + CSS.escape(el.id)
     for (const attr of ['name', 'aria-label']) {
       const v = el.getAttribute(attr)
-      if (v && unique(`${tag}[${attr}=${quote(v)}]`)) return `${tag}[${attr}=${quote(v)}]`
+      if (v && onlyMatches(`${tag}[${attr}=${quote(v)}]`, el)) return `${tag}[${attr}=${quote(v)}]`
     }
     return undefined
   }
@@ -169,7 +171,7 @@ export function locatorKit(): LocatorKit {
     const parts: string[] = []
     let cur: Element | null = el
     while (cur && cur !== document.documentElement) {
-      if (cur !== el && cur.id && unique('#' + CSS.escape(cur.id))) {
+      if (cur !== el && cur.id && onlyMatches('#' + CSS.escape(cur.id), cur)) {
         parts.unshift('#' + CSS.escape(cur.id))
         break
       }

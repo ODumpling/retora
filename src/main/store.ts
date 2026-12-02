@@ -93,8 +93,8 @@ export class Store {
       const saved = test.lastReplay ? selectorUpdates(test.lastReplay) : []
       const same = (a: { stepIndex: number; selector: string }[], b: typeof a): boolean =>
         JSON.stringify(a.map((f) => [f.stepIndex, f.selector])) === JSON.stringify(b.map((f) => [f.stepIndex, f.selector]))
-      if (!test.lastReplay || !saved.length) throw new Error('No step’s selector needs updating. Replay the test, then try again.')
-      if (!Array.isArray(shown) || !same(saved, shown)) throw new Error('The test was replayed again since this result. Update its selectors from the latest result.')
+      if (!Array.isArray(shown) || !shown.length || !test.lastReplay) throw new Error('No step’s selector needs updating. Replay the test, then try again.')
+      if (!same(saved, shown)) throw new Error('The test was replayed again since this result. Update its selectors from the latest result.')
       const fixes = new Map(saved.map((f) => [f.stepIndex, f.selector]))
       const steps = test.steps.map((s, i) => {
         const selector = fixes.get(i)

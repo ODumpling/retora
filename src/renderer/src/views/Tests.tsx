@@ -293,7 +293,11 @@ export function TestsView(props: {
                     try {
                       await act(async () => {
                         const shown = selectorUpdates(r).map(({ stepIndex, selector }) => ({ stepIndex, selector }))
-                        const updated = await api.invoke<TestCase>('tests:update-selectors', { id: t.id, shown })
+                        const updated = await api.invoke<TestCase>('tests:update-selectors', { id: t.id, shown }).catch((err) => {
+                          // The saved last replay differs from this result: show that one, as the refreshed list has it.
+                          setResults(({ [t.id]: _stale, ...rest }) => rest)
+                          throw err
+                        })
                         setResults((prev) => ({ ...prev, [t.id]: updated.lastReplay ?? null }))
                       })
                     } finally {
