@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { writeSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -29,6 +30,14 @@ if (cli) {
   // No Dock icon for the run; hidden before the app is ready, so it doesn't flash.
   app.dock?.hide()
 }
+/**
+ * One app at a time on a data folder, so each scheduled suite runs once; opening it again shows the open one.
+ * Tests give each app its own folder. The command line runs alongside the app.
+ */
+const otherInstance = !cli && !process.env.RETORA_DATA_DIR && !app.requestSingleInstanceLock()
+if (otherInstance) app.quit()
+/** Windows' id for the app's notifications, so one clicked in Action Center after a restart still reaches it. */
+const TOAST_CLSID = '{181535DA-C638-4981-81A9-D36C06E552CB}'
 
 /** Ends the command with exit code 2 after an error it couldn't handle. */
 function crash(err: unknown): void {
@@ -49,17 +58,38 @@ const emit = (channel: string, payload?: unknown): void => mainWindow?.webConten
 /** Shown notifications, kept so their click handlers aren't garbage-collected before they're clicked. */
 const notices = new Set<Notification>()
 
-/** Shows a desktop notification; clicking it runs `onClick`. */
-function notify(title: string, body: string, onClick: () => void): void {
+/** Opens what a notification is about: the report it names, or the app. Set once the store is open. */
+let openNotice: (reportId?: string) => void = () => showWindow()
+/** Notifications already acted on, by key: Windows reports a click both to the notification and as an activation. */
+const handledNotices = new Set<string>()
+
+/** Shows a desktop notification; clicking it opens the report, if any, or the app. */
+function notify(title: string, body: string, reportId?: string): void {
   if (!Notification.isSupported()) return
-  const n = new Notification({ title, body })
+  const key = randomUUID()
+  const launch = new URLSearchParams({ key, ...(reportId ? { report: reportId } : {}) }).toString()
+  // On Windows the toast carries what to open, so a click in Action Center, after this object is gone, still opens it.
+  const n = new Notification(process.platform === 'win32' ? { title, body, toastXml: toastXml(title, body, launch) } : { title, body })
   notices.add(n)
   n.on('click', () => {
     notices.delete(n)
-    onClick()
+    openNoticeOnce(key, reportId)
   })
   n.on('close', () => notices.delete(n))
+  n.on('failed', () => notices.delete(n))
   n.show()
+}
+
+function openNoticeOnce(key: string, reportId?: string): void {
+  if (handledNotices.has(key)) return
+  handledNotices.add(key)
+  openNotice(reportId)
+}
+
+/** A Windows toast with a title and text; clicking it activates the app with `launch`. */
+function toastXml(title: string, body: string, launch: string): string {
+  const x = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]!)
+  return `<toast launch="${x(launch)}" activationType="foreground"><visual><binding template="ToastGeneric"><text>${x(title)}</text><text>${x(body)}</text></binding></visual></toast>`
 }
 
 /** Brings the window to the front, opening it if it was closed. */
@@ -82,6 +112,9 @@ function createWindow(): void {
   })
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   mainWindow.webContents.on('will-navigate', (e) => e.preventDefault())
+  // A reload or crash ends a Run suite under way in the window without saying so.
+  mainWindow.webContents.on('did-start-loading', () => controller.holdForSuiteRun(false))
+  mainWindow.webContents.on('render-process-gone', () => controller.holdForSuiteRun(false))
   mainWindow.on('closed', () => {
     mainWindow = null
     controller.holdForSuiteRun(false) // a Run suite under way in the window ended with it
@@ -92,6 +125,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  if (otherInstance) return
   const store = new Store(process.env.RETORA_DATA_DIR ?? join(app.getPath('userData'), 'data'), new KeychainVault(process.env.RETORA_KEYCHAIN_SERVICE || undefined))
   controller = new Controller(store, (kind, opts) => launchBrowser(kind, launchInApp, opts), emit)
   registerInAppBrowserIpc()
@@ -187,30 +221,38 @@ app.whenReady().then(() => {
   ipcMain.handle('db:test', (_e, cfg: DbConfig) => testDatabase(cfg))
 
   // Runs scheduled suites while the app is open, and tells the user when a test fails.
-  // Windows shows notifications only for an app with an id: the installer's shortcut gives `app.retora`.
-  if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'app.retora' : process.execPath)
+  openNotice = (reportId) => {
+    if (!reportId) return showWindow()
+    // The app, if the report was deleted.
+    void shell.openPath(store.reportHtmlPath(reportId)).then((err) => err && showWindow())
+  }
+  if (process.platform === 'win32') {
+    // Windows shows notifications only for an app with an id: the installer's shortcut gives `app.retora`.
+    app.setAppUserModelId(app.isPackaged ? 'app.retora' : process.execPath)
+    app.setToastActivatorCLSID(TOAST_CLSID)
+    Notification.handleActivation(({ arguments: args }) => {
+      const launch = new URLSearchParams(args)
+      const key = launch.get('key')
+      if (key) openNoticeOnce(key, launch.get('report') ?? undefined)
+    })
+  }
+  app.on('second-instance', showWindow)
   const scheduler = new Scheduler({
     listSuites: () => store.listSuites(),
     isBusy: () => controller.isBusy,
     run: async (suiteId, environmentId) => {
       try {
         const notice = failureNotice(await controller.runScheduledSuite(suiteId, environmentId))
-        if (notice) {
-          notify(notice.title, notice.body, () => {
-            // Its report, or the app if the report is gone or the run saved none.
-            const report = notice.reportId && store.reportHtmlPath(notice.reportId)
-            if (!report) return showWindow()
-            void shell.openPath(report).then((err) => err && showWindow())
-          })
-        }
+        if (notice) notify(notice.title, notice.body, notice.reportId)
       } catch (err) {
         const suite = (await store.listSuites().catch(() => [])).find((s) => s.id === suiteId)
-        notify(`Scheduled run of ${suite ? `“${suite.name}”` : 'a suite'} couldn’t start`, (err as Error).message, showWindow)
+        notify(`Scheduled run of ${suite ? `“${suite.name}”` : 'a suite'} couldn’t start`, (err as Error).message)
       }
     },
     tickMs: Number(process.env.RETORA_SCHEDULE_TICK_MS) || undefined
   })
   scheduler.start()
+  app.on('before-quit', () => scheduler.stop())
 
   createWindow()
   app.on('activate', () => {

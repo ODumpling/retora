@@ -48,10 +48,23 @@ export function App() {
     let heard = false
     // One reload at a time, so an older list can't replace a newer one.
     let reloads: Promise<unknown> = Promise.resolve()
+    /** Whether a reload is waiting for the one before it; one is enough. */
+    let queued = false
+    let done = -1
     const off = api.on('suite-run:scheduled', (state: SuiteRunState | null) => {
       heard = true
       setScheduledRun(state)
-      reloads = reloads.catch(() => undefined).then(refresh)
+      // When a test finishes, and when the run ends.
+      if (state && state.done === done) return
+      done = state?.done ?? -1
+      if (queued) return
+      queued = true
+      reloads = reloads
+        .catch(() => undefined)
+        .then(() => {
+          queued = false
+          return refresh()
+        })
     })
     // A run may be under way already, if the window was closed and opened again.
     void api.invoke<SuiteRunState | null>('suites:scheduled-run').then((state) => !heard && setScheduledRun(state))

@@ -26,10 +26,12 @@ export function validateSchedule(input: SuiteSchedule): SuiteSchedule {
 export function dueBetween(s: SuiteSchedule, from: number, to: number): boolean {
   if (to <= from) return false
   const [h, min] = s.time.split(':').map(Number)
-  const day = new Date(from)
-  day.setHours(0, 0, 0, 0)
-  // Days from `from`'s to `to`'s; a week covers every weekday.
-  for (let i = 0; i < 8 && day.getTime() <= to; i++, day.setDate(day.getDate() + 1)) {
+  const start = new Date(from)
+  // Each day from `from`'s on, built from its date: a midnight that DST skips doesn't shift the days after it.
+  // A week covers every weekday.
+  for (let i = 0; i < 8; i++) {
+    const day = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)
+    if (day.getTime() > to) break
     const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, min).getTime()
     if (at > from && at <= to && s.days.includes(day.getDay())) return true
   }

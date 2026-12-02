@@ -128,6 +128,8 @@ export class Controller {
   private stopScheduled = false
   /** Whether the window is running a suite, which may be between tests. */
   private suiteHeld = false
+  /** Recordings starting: their browser is opening. */
+  private starting = 0
   /** Counts pick requests and cancels, so a cancel during a pick's setup stops it. */
   private picks = 0
 
@@ -153,6 +155,8 @@ export class Controller {
     const req = { ...fields, name: input.name.trim(), startUrl: normalizeUrl(input.startUrl), ...(startState ? { startState } : {}) }
     const generation = ++this.startGeneration
     this.startingPlace = req.place
+    // Counted before the first wait, so a scheduled run can't start while the browser opens.
+    this.starting++
     let handle: BrowserHandle
     let state: SavedState | undefined
     try {
@@ -166,6 +170,7 @@ export class Controller {
     } finally {
       // From here the active recording holds its place (it's set without waiting). A cancelled start's was cleared on cancel.
       if (generation === this.startGeneration) this.startingPlace = undefined
+      this.starting--
     }
     if (generation !== this.startGeneration || this.active) {
       await handle.close()
@@ -685,11 +690,15 @@ export class Controller {
 
   /** Whether a replay or recording is under way, so a scheduled run must wait for it. */
   get isBusy(): boolean {
-    return this.replays > 0 || this.suiteHeld || !!this.active || this.startingPlace !== undefined || !!this.scheduled
+    return this.replays > 0 || this.suiteHeld || !!this.active || this.starting > 0 || !!this.scheduled
   }
 
-  /** Notes that the window started or ended a suite run, so a scheduled run waits for all of it. */
+  /**
+   * Notes that the window started or ended a suite run, so a scheduled run waits for all of it.
+   * Refuses to start one while a scheduled run is under way.
+   */
   holdForSuiteRun(on: boolean): void {
+    if (on && this.scheduled) throw new Error(`${SCHEDULED_RUN} Try again when it ends.`)
     this.suiteHeld = on
   }
 
@@ -718,6 +727,8 @@ export class Controller {
     show({ suiteId, started: 0, done: 0, total: 0, atOnce: 1 })
     this.stopScheduled = false
     const results = new Map<string, ReplayResult>()
+    /** Tests deleted since the run began. */
+    const gone = new Set<string>()
     try {
       const suites = await this.store.listSuites()
       const suite = suites.find((s) => s.id === suiteId)
@@ -732,8 +743,13 @@ export class Controller {
         tests,
         atOnce,
         async (t) => {
-          const result = await this.replayOne(t.id, env ? { environmentId: env.id } : {}).catch((err: Error): ReplayResult => ({ ok: false, error: err.message }))
-          results.set(t.id, result)
+          try {
+            results.set(t.id, await this.replayOne(t.id, env ? { environmentId: env.id } : {}))
+          } catch (err) {
+            // A test deleted during the run didn't fail.
+            if ((err as NodeJS.ErrnoException).code === 'ENOENT') gone.add(t.id)
+            else results.set(t.id, { ok: false, error: (err as Error).message })
+          }
         },
         { stopped: () => this.stopScheduled, progress: (p) => show({ suiteId, ...p }) }
       )
@@ -741,7 +757,7 @@ export class Controller {
         suite: suite.name,
         ...(env ? { env: env.name } : {}),
         results: tests.filter((t) => results.has(t.id)).map((t) => ({ testId: t.id, testName: t.name, result: results.get(t.id)! })),
-        stopped: results.size < tests.length
+        stopped: results.size + gone.size < tests.length
       }
     } finally {
       this.scheduled = undefined

@@ -36,6 +36,32 @@ describe('schedules', () => {
     expect(dueBetween(weekdays7am, at(1, 0), at(30, 0))).toBe(true) // weeks asleep
   })
 
+  it('keeps to local time across daylight saving changes', () => {
+    const tz = process.env.TZ
+    const local = (y: number, mo: number, d: number, h: number, m = 0): number => new Date(y, mo - 1, d, h, m).getTime()
+    try {
+      // New York springs forward at 02:00 on Sunday 8 March 2026 and falls back at 02:00 on Sunday 1 November.
+      process.env.TZ = 'America/New_York'
+      const sunday = (time: string): SuiteSchedule => ({ time, days: [0] })
+      expect(new Date(local(2026, 3, 8, 3)).getTimezoneOffset()).toBe(240) // the zone took effect
+      // 02:30 doesn't exist that day; it runs once, at 03:30
+      expect(dueBetween(sunday('02:30'), local(2026, 3, 8, 1, 59), local(2026, 3, 8, 3, 29))).toBe(false)
+      expect(dueBetween(sunday('02:30'), local(2026, 3, 8, 1, 59), local(2026, 3, 8, 3, 31))).toBe(true)
+      expect(dueBetween(sunday('07:00'), local(2026, 3, 8, 6, 59), local(2026, 3, 8, 7, 0))).toBe(true)
+      // 01:30 happens twice; it runs at the first
+      const first = local(2026, 11, 1, 1, 30)
+      expect(dueBetween(sunday('01:30'), first - 60_000, first)).toBe(true)
+      expect(dueBetween(sunday('01:30'), first, first + 2 * 3600_000)).toBe(false)
+      // Havana springs forward at midnight, 8 March 2026: Sunday starts at 01:00. Monday's 00:30 still runs.
+      process.env.TZ = 'America/Havana'
+      expect(new Date(2026, 2, 8).getHours()).toBe(1)
+      expect(dueBetween({ time: '00:30', days: [1] }, local(2026, 3, 8, 23, 59), local(2026, 3, 9, 0, 31))).toBe(true)
+    } finally {
+      if (tz === undefined) delete process.env.TZ
+      else process.env.TZ = tz
+    }
+  })
+
   it('reads as a sentence', () => {
     expect(describeSchedule(weekdays7am)).toBe('Weekdays at 07:00')
     expect(describeSchedule({ time: '18:30', days: [0, 1, 2, 3, 4, 5, 6] })).toBe('Every day at 18:30')
@@ -115,6 +141,43 @@ describe('the scheduler', () => {
     } finally {
       s.scheduler.stop()
     }
+  })
+
+  it('doesn’t run a time again when the clock is set back a little, but starts afresh from a clock that was far out', async () => {
+    const s = setup([suite('farm', weekdays7am)])
+    s.setNow(at(7, 7, 0))
+    await s.scheduler.tick()
+    await s.finish()
+    s.setNow(at(7, 6, 58)) // a time sync sets it back
+    await s.scheduler.tick()
+    s.setNow(at(7, 7, 1))
+    await s.scheduler.tick()
+    expect(s.runs).toHaveLength(1)
+    // A clock that was a year ahead, then put right: Tuesday's run still happens.
+    s.setNow(at(7, 7, 2) + 365 * 86_400_000)
+    await s.scheduler.tick()
+    await s.finish()
+    s.setNow(at(8, 6, 59))
+    await s.scheduler.tick()
+    s.setNow(at(8, 7, 0))
+    await s.scheduler.tick()
+    expect(s.runs).toHaveLength(3)
+  })
+
+  it('runs a waiting suite whose schedule changed at its new time, not at once', async () => {
+    const suites = [suite('farm', weekdays7am)]
+    const s = setup(suites)
+    s.setBusy(true)
+    s.setNow(at(7, 7, 0))
+    await s.scheduler.tick()
+    suites[0].schedule = { time: '09:00', days: [1] }
+    s.setBusy(false)
+    s.setNow(at(7, 7, 3))
+    await s.scheduler.tick()
+    expect(s.runs).toEqual([])
+    s.setNow(at(7, 9, 0))
+    await s.scheduler.tick()
+    expect(s.runs).toEqual([['farm', undefined]])
   })
 
   it('drops a waiting suite whose schedule was removed', async () => {
@@ -318,5 +381,38 @@ describe('a scheduled suite run', () => {
     await expect(controller.runScheduledSuite(farm.id, 'gone')).rejects.toThrow('“Farm House” has no such environment any more.')
     await expect(controller.runScheduledSuite('gone')).rejects.toThrow('That suite no longer exists.')
     expect(controller.isBusy).toBe(false)
+  })
+
+  it('waits while a recording’s browser opens, even one saved in no suite', async () => {
+    let opened!: () => void
+    const controller = new Controller(store, () => new Promise((_resolve, reject) => (opened = () => reject(new Error('Chrome is not installed.')))), () => undefined)
+    const starting = controller.startRecording({ name: 'No suite', startUrl: 'https://farm.example', browser: 'chrome' } as RecordStartRequest)
+    expect(controller.isBusy).toBe(true)
+    await vi.waitFor(() => expect(opened).toBeTypeOf('function'))
+    opened()
+    await expect(starting).rejects.toThrow('Chrome is not installed.')
+    expect(controller.isBusy).toBe(false)
+  })
+
+  it('keeps the window from starting a suite run during a scheduled one, and skips a test deleted meanwhile', async () => {
+    const farm = await store.createSuite('Farm House')
+    const tests = [1, 2].map((n) => test(`Test ${n}`, n, { suiteId: farm.id }))
+    for (const t of tests) await store.saveTest(t)
+    let controller!: Controller
+    controller = new Controller(
+      store,
+      async () => {
+        expect(() => controller.holdForSuiteRun(true)).toThrow('A scheduled suite run is under way. Try again when it ends.')
+        await store.deleteTest(tests[0].id) // Test 1, run after Test 2
+        throw new Error('Chrome is not installed.')
+      },
+      () => undefined
+    )
+    const outcome = await controller.runScheduledSuite(farm.id)
+    expect(outcome.results.map((r) => r.testName)).toEqual(['Test 2'])
+    expect(outcome.stopped).toBe(false)
+    expect(failureNotice(outcome)?.title).toBe('Farm House: 1 of 1 test failed')
+    controller.holdForSuiteRun(true) // allowed once it's over
+    expect(controller.isBusy).toBe(true)
   })
 })

@@ -4,6 +4,7 @@ import type { SuiteRunOutcome } from './controller'
 
 /** How often the scheduler looks for suites that are due. */
 export const TICK_MS = 30_000
+const DAY_MS = 24 * 60 * 60 * 1000
 
 export interface SchedulerDeps {
   listSuites(): Promise<TestSuite[]>
@@ -23,8 +24,8 @@ export interface SchedulerDeps {
 export class Scheduler {
   /** When the last look ended; due times up to it are handled. */
   private last: number
-  /** Suites due but not yet started, in the order they fell due. */
-  private due: string[] = []
+  /** Suites due but not yet started, in the order they fell due, with the schedule that made them due. */
+  private due: { id: string; schedule: string }[] = []
   private running?: Promise<void>
   private looking = false
   private timer?: ReturnType<typeof setInterval>
@@ -54,13 +55,15 @@ export class Scheduler {
       const now = this.now()
       const suites = await this.deps.listSuites()
       for (const s of suites) {
-        if (s.schedule && dueBetween(s.schedule, this.last, now) && !this.due.includes(s.id)) this.due.push(s.id)
+        if (s.schedule && dueBetween(s.schedule, this.last, now) && !this.due.some((d) => d.id === s.id)) this.due.push({ id: s.id, schedule: JSON.stringify(s.schedule) })
       }
-      this.last = now
-      // A suite whose schedule was removed while it waited doesn't run.
-      this.due = this.due.filter((id) => suites.some((s) => s.id === id && s.schedule))
+      // A clock set back a little (say by a time sync) doesn't run a time it already ran again; one set back further
+      // (a clock that was wrong) starts from now.
+      this.last = now < this.last && this.last - now < DAY_MS ? this.last : now
+      // A suite whose schedule was removed or changed while it waited doesn't run; a changed one runs at its new time.
+      this.due = this.due.filter((d) => suites.some((s) => s.id === d.id && s.schedule && JSON.stringify(s.schedule) === d.schedule))
       if (this.running || !this.due.length || this.deps.isBusy()) return
-      const suite = suites.find((s) => s.id === this.due[0])!
+      const suite = suites.find((s) => s.id === this.due[0].id)!
       this.due.shift()
       this.running = this.deps
         .run(suite.id, suite.schedule!.environmentId)

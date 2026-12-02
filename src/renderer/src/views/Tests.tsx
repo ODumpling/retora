@@ -185,13 +185,19 @@ export function TestsView(props: {
     const runId = group?.id ?? suite.id
     const items = group ? inGroup(group.id) : inSuite(suite)
     const env = suite.environments?.find((e) => e.id === envChoice[suite.id])
+    setError('')
+    // So a scheduled run waits for the whole suite, not only the test running now. Refused while one runs.
+    try {
+      await api.invoke('suites:hold', true)
+    } catch (err) {
+      setError(errorText(err))
+      return
+    }
     stopSuite.current = false
     setSuiteResults(({ [runId]: _old, ...rest }) => rest)
     let passed = 0
     let done = 0
     try {
-      // So a scheduled run waits for the whole suite, not only the test running now.
-      await api.invoke('suites:hold', true)
       done = await runPool(items, atOnceFor(suite), async (t) => void ((await runTest(t, false)) && passed++), {
         stopped: () => stopSuite.current,
         progress: (p) => setSuiteRun({ runId, ...p })
@@ -607,7 +613,7 @@ export function TestsView(props: {
         <p role="status" className="mb-4 flex items-center gap-2 rounded-lg border bg-muted px-3 py-2 text-[13px]">
           <CalendarClock className="size-4 shrink-0" aria-hidden />
           <span>
-            A scheduled run of {scheduledSuite.name} is under way: {scheduled.done} of {scheduled.total} done. Replays can start when it ends.
+            A scheduled run of {scheduledSuite.name} is under way{scheduled.total ? `: ${scheduled.done} of ${scheduled.total} done` : ''}. Replays can start when it ends.
           </span>
         </p>
       )}
