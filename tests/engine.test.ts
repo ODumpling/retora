@@ -506,6 +506,82 @@ describe('record → judge → replay in Chrome', () => {
     expect(html).toContain('Must not show “Wrong email or password”, but the page showed “Sign in Sign in Wrong email or password”')
   })
 
+  it('checks that a request returned a status, picked from what the page made or written by hand', async () => {
+    site.loginBroken = false
+    const c = controller()
+    await c.startRecording({ name: 'Log in by API', startUrl: site.url + 'login', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#login')
+    await page.fill('input[name=email]', 'ada@example.com')
+    await page.fill('input[name=password]', 'hunter2')
+    await page.click('button[type=submit]')
+    await page.waitForSelector('#welcome')
+    // the requests since the click, with network capture off, to pick from
+    const recent = await c.recentRequests()
+    expect(recent.pageUrl).toBe(site.url + 'account')
+    const login = recent.requests.find((r) => r.url.endsWith('/api/login'))
+    expect(login).toEqual({ method: 'POST', url: site.url + 'api/login', status: 200, pageOrFetch: true })
+    expect(recent.requests.map((r) => r.url)).toContain(site.url + 'account')
+    expect(recent.afterStep).toBe(c['active']!.recorder.steps.length)
+    // a request made while paused isn't one a replay repeats, so it doesn't count
+    await c.pauseRecording()
+    await page.evaluate(() => fetch('/api/stock'))
+    await c.resumeRecording()
+    expect((await c.recentRequests()).requests.map((r) => r.url)).not.toContain(site.url + 'api/stock')
+    const paused = await c.addRequestCheck({ method: 'GET', url: '/api/stock', status: 200 })
+    expect(paused).toMatchObject({ result: { ok: false } })
+    expect(paused).not.toHaveProperty('result.request')
+    c.removeStep(c['active']!.recorder.steps.length - 1)
+
+    const picked = await c.addRequestCheck({ method: 'POST', url: '/api/login', status: 200 })
+    expect(picked).toMatchObject({ type: 'request', result: { ok: true, request: { method: 'POST', url: site.url + 'api/login', status: 200 } } })
+    // written by hand, and not met: the account page wasn't a POST
+    const byHand = await c.addRequestCheck({ method: 'post', url: '/account', status: 200 })
+    expect(byHand).toMatchObject({ method: 'POST', result: { ok: false } })
+    await expect(c.addRequestCheck({ method: 'POST', url: '/x', status: 99 })).rejects.toThrow('status from 100 to 599')
+    await expect(c.addRequestCheck({ method: 'POST', url: 'api/x', status: 200 })).rejects.toThrow('Start the URL with /')
+    c.removeStep(c['active']!.recorder.steps.length - 1)
+    // a step recorded while the check waits for a request under way would move the check after it
+    const steps = c['active']!.recorder.steps.length
+    await page.evaluate(() => void fetch('/api/login', { method: 'POST' }))
+    const during = c.addRequestCheck({ method: 'POST', url: '/api/login', status: 201 })
+    await page.click('#welcome')
+    await expect(during).rejects.toThrow('A step was recorded while the check waited for its request.')
+    expect(c['active']!.recorder.steps).toHaveLength(steps + 1)
+    c.removeStep(steps)
+    // a request's address can carry a typed password; the check keeps it masked, as a failed run's note quotes it
+    await page.evaluate(() => fetch('/api/stock?pw=hunter2'))
+    const masked = await c.addRequestCheck({ method: 'GET', url: '/api/stock?pw=*', status: 201 })
+    expect(masked).toMatchObject({ result: { ok: false, request: { url: `${site.url}api/stock?pw=••••••`, status: 200 } } })
+    c.removeStep(steps)
+    // pausing, as judging does, lets a check waiting for its request finish first
+    site.loginBroken = true
+    await page.evaluate(() => void fetch('/api/login', { method: 'POST' }))
+    const waiting = c.addRequestCheck({ method: 'POST', url: '/api/login', status: 401 })
+    await c.pauseRecording()
+    site.loginBroken = false
+    expect(await waiting).toMatchObject({ type: 'request', result: { ok: true, request: { status: 401 } } })
+    await c.resumeRecording()
+    c.removeStep(steps)
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.at(-1)).toEqual({ type: 'request', method: 'POST', url: '/api/login', status: 200, at: expect.any(Number) })
+
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+
+    site.loginBroken = true
+    const r = await c.replayTest(result.test.id)
+    site.loginBroken = false
+    expect(r).toMatchObject({ ok: false, failedStepIndex: result.test.steps.length - 1, checks: { passed: 0, total: 1 } })
+    expect(r.error).toBe(`Expected 200, but POST ${site.url}api/login returned 401.`)
+    const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.steps.at(-1).result).toEqual({ ok: false, request: { method: 'POST', url: site.url + 'api/login', status: 401 } })
+    const html = await readFile(join(dir, 'reports', r.reportId!, 'report.html'), 'utf8')
+    expect(html).toContain('Acceptance criteria (0 of 1 met)')
+    expect(html).toContain('POST /api/login returned 200')
+    expect(html).toContain(`Expected 200, but POST ${site.url}api/login returned 401`)
+  })
+
   it('pauses and resumes recording, and replays headless unless watched', async () => {
     const launches: { headless: boolean }[] = []
     const c = new Controller(
@@ -1105,9 +1181,47 @@ describe('record → judge → replay in Chrome', () => {
         message: expect.stringContaining('{{nope}}')
       })
       expect(retried).toEqual([])
+
+      // a network check: the page fetches 1.3 s after load, after a 0.5 s check gives up (0.3 s after the load settles); its retry still
+      // counts requests since the action, as does a check with its own longer wait
+      const fetchLater: Step[] = [
+        { type: 'navigate', url: `${site.url}fetch-later?ms=1300`, at: 0 },
+        { type: 'request', method: 'GET', url: '/api/stock', status: 200, at: 0 }
+      ]
+      await expect(replay(handle.session, fetchLater, opts)).rejects.toMatchObject({ stepIndex: 1, message: 'No GET request to /api/stock was made.' })
+      const outcomes: unknown[] = []
+      await replay(handle.session, fetchLater, { ...opts, retryFailedSteps: true, onRetry: (i, e) => retried.push([i, e]), onOutcome: (_i, o) => outcomes.push(o) })
+      expect(retried).toEqual([[1, 'No GET request to /api/stock was made.']])
+      expect(outcomes.at(-1)).toEqual({ result: { ok: true, request: { method: 'GET', url: `${site.url}api/stock`, status: 200 } } })
+      await replay(handle.session, [fetchLater[0], { ...fetchLater[1], waitMs: 3000 }], opts)
     } finally {
       await handle.close()
     }
+  })
+
+  it('hides a typed password in the address of a request a network check names', async () => {
+    const c = controller()
+    const test = {
+      id: Store.newId(),
+      name: 'Password in a query',
+      startUrl: `${site.url}login`,
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate' as const, url: `${site.url}login`, at: 0 },
+        { type: 'fill' as const, selector: 'input[name=password]', value: 'hunter2', secret: true, at: 0 },
+        { type: 'navigate' as const, url: `${site.url}api/stock?pw=hunter2`, at: 0 },
+        { type: 'request' as const, method: 'GET', url: '/api/stock?pw=*', status: 201, at: 0 }
+      ]
+    }
+    await store.saveTest(test)
+    const r = await c.replayTest(test.id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 3, error: `Expected 201, but GET ${site.url}api/stock?pw=•••••• returned 200.` })
+    const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.steps[3].result.request.url).toBe(`${site.url}api/stock?pw=••••••`)
+    expect(report.error).not.toContain('hunter2')
+    expect(report.qaNote).not.toContain('hunter2')
   })
 
   it('retries failed steps in a suite that says to, and marks them in the result and report', async () => {

@@ -50,6 +50,11 @@ export type Step = (
   | { type: 'capture'; selector: string; name: string; value: string; at: number }
   /** Acceptance criterion: the element must show `expected`, which may refer to captured `{{name}}`s. */
   | { type: 'check'; selector: string; expected: string; match: CheckMatch; at: number; result?: CheckResult }
+  /**
+   * Acceptance criterion: after the action before it, the page made a `method` request to a URL matching `url`
+   * (`*` matches anything; a pattern starting with `/` is matched against the path) that returned `status`.
+   */
+  | { type: 'request'; method: string; url: string; status: number; at: number; result?: RequestResult }
 ) & {
   rect?: StepRect
   span?: StepSpan
@@ -74,6 +79,32 @@ export interface CheckResult {
   actual: string
 }
 
+/** A request the page made, as a network check saw it. */
+export interface SeenRequest {
+  method: string
+  url: string
+  /** Missing while it's under way, or when it failed. */
+  status?: number
+  /** Why it failed, such as net::ERR_CONNECTION_REFUSED. */
+  failed?: string
+}
+
+/** How a network check went in one run, with the request it matched, if any. */
+export interface RequestResult {
+  ok: boolean
+  request?: SeenRequest
+}
+
+/** Requests the page made since the last action, for picking one to check while recording. */
+export interface RecentRequests {
+  /** Oldest first. `pageOrFetch`: a page load or a fetch, the ones the picker lists. */
+  requests: (SeenRequest & { pageOrFetch: boolean })[]
+  /** Number of the step whose action they followed. */
+  afterStep?: number
+  /** Where the page is, so a request to its own site can be checked by path. */
+  pageUrl: string
+}
+
 /** An element picked in the page while recording, to capture or check. */
 export interface PickedElement {
   selector: string
@@ -86,6 +117,7 @@ export type NewCheckStep =
   | { type: 'capture'; selector: string; name: string; value: string; rect?: StepRect; fallbacks?: Locator[] }
   /** `actual` is what the element showed when it was picked. */
   | { type: 'check'; selector: string; expected: string; match: CheckMatch; actual: string; rect?: StepRect; fallbacks?: Locator[] }
+  | { type: 'request'; method: string; url: string; status: number }
 
 /** A screencast frame: base64 JPEG and when it was received. */
 export interface Frame {

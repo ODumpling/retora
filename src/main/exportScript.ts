@@ -1,4 +1,5 @@
 import { PAGE_URL, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
+import { isCriterion } from '../shared/requests'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep } from '../shared/steps'
 import { startsWithOrigin } from './urls'
 import type { BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment } from '../shared/types'
@@ -59,6 +60,8 @@ type Op =
   | { kind: 'select'; selector: string; value: string }
   | { kind: 'capture'; selector: string; name: string }
   | { kind: 'check'; selector: string; match: string; expected: Part[] }
+  /** `onSite`: `url` is a path on the site under test, so --base-url moves it. */
+  | { kind: 'request'; method: string; url: string; onSite: boolean; status: number }
 
 interface Plan {
   name: string
@@ -141,6 +144,10 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
             : parts(step.expected)
         return { kind: 'check', selector: step.selector, match: step.match, expected }
       }
+      case 'request': {
+        const onSite = site !== null && startsWithOrigin(step.url, site)
+        return { kind: 'request', method: step.method, url: onSite ? step.url.slice(site.length) : step.url, onSite, status: step.status }
+      }
     }
   }
   return {
@@ -150,7 +157,7 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     browser: test.browser === 'msedge' ? 'msedge' : 'chrome',
     steps: test.steps.map((s, i) => ({ n: i + 1, title: describeStep(s), op: op(s, i + 1), wait: s.waitMs })),
     secrets,
-    checks: test.steps.filter((s) => s.type === 'check').length,
+    checks: test.steps.filter(isCriterion).length,
     suite: ctx.suite
   }
 }
@@ -293,6 +300,8 @@ function body(
         return `${l.values(op.name)} = ${l.await}${l.fn('capture')}(${lit(op.selector)}, ${lit(op.name)})`
       case 'check':
         return `${l.await}${l.fn('check')}(${lit(op.selector)}, ${lit(op.match)}, ${expr(op.expected)})`
+      case 'request':
+        return `${l.await}${l.fn('check_request')}(${lit(op.method)}, ${op.onSite ? `${l.fn('site')}(${lit(op.url)})` : lit(op.url)}, ${op.status})`
     }
   }
   return p.steps
@@ -346,6 +355,18 @@ const playwright = loadPlaywright()
 const browser = await launch()
 const page = await browser.newPage({ viewport: options.headed ? null : { width: 1280, height: 800 } })
 page.setDefaultTimeout(ACTION_TIMEOUT)
+/** Requests the page made, for network checks, and when the last action began. */
+const requests = []
+let actionStartedAt = Date.now()
+page.on('request', (request) => requests.push({ request, at: Date.now() }))
+page.on('response', (response) => {
+  const e = requests.findLast((r) => r.request === response.request())
+  if (e) e.status = response.status()
+})
+page.on('requestfailed', (request) => {
+  const e = requests.findLast((r) => r.request === request)
+  if (e && e.status === undefined) e.failed = request.failure()?.errorText ?? 'failed'
+})
 /** Values captured so far, by name. */
 const values = {}
 let currentStep = 0
@@ -387,6 +408,7 @@ function site(path) {
 }
 
 async function goto(url) {
+  actionStartedAt = Date.now()
   try {
     await page.goto(url)
   } catch (err) {
@@ -401,6 +423,7 @@ function find(selector) {
 
 /** Runs an action on an element once it's ready, then lets the page settle. */
 async function act(selector, action) {
+  actionStartedAt = Date.now()
   try {
     await action(find(selector))
   } catch (err) {
@@ -481,6 +504,35 @@ async function check(selector, match, expected) {
     if (Date.now() >= deadline) throw new Error(checkFailure(selector, match, expected, excerpt(last ?? '', expected, match)))
     await page.waitForTimeout(100)
   }
+}
+
+/**
+ * Waits for a request matching the method and URL, made since the last action began, to return the status.
+ * \`*\` matches anything; a URL starting with / is matched against the path. The query counts only if the URL has one.
+ */
+async function checkRequest(method, url, status) {
+  const deadline = Date.now() + checkTimeout
+  for (;;) {
+    const matching = requests.filter((r) => r.at >= actionStartedAt && r.request.method().toUpperCase() === method && urlMatches(url, r.request.url()))
+    if (matching.some((r) => r.status === status)) return void checksMet++
+    if (Date.now() >= deadline) {
+      const last = matching.findLast((r) => r.status !== undefined || r.failed !== undefined) ?? matching.at(-1)
+      if (!last) throw new Error(\`No \${method} request to \${url} was made.\`)
+      const what = \`\${method} \${last.request.url()}\`
+      if (last.failed !== undefined) throw new Error(\`Expected \${status}, but \${what} failed (\${last.failed}).\`)
+      if (last.status === undefined) throw new Error(\`Expected \${status}, but \${what} hadn’t returned yet.\`)
+      throw new Error(\`Expected \${status}, but \${what} returned \${last.status}.\`)
+    }
+    await page.waitForTimeout(100)
+  }
+}
+
+function urlMatches(pattern, url) {
+  let target = url.replace(/#.*$/, '')
+  if (!pattern.includes('?')) target = target.replace(/\\?.*$/, '')
+  if (pattern.startsWith('/')) target = target.replace(/^[a-z][a-z\\d+.-]*:\\/\\/[^/?]*/i, '') || '/'
+  const glob = pattern.split('*').map((s) => s.replace(/[.*+?^{}$()|[\\]\\\\]/g, '\\\\$&')).join('.*')
+  return new RegExp('^' + glob + '$').test(target)
 }
 
 /** What the element shows, null if it's missing, undefined if the page is between documents. */
@@ -668,6 +720,8 @@ current_step = 0
 action_timeout = ACTION_TIMEOUT
 check_timeout = CHECK_TIMEOUT
 checks_met = 0
+requests_seen = []  # requests the page made, for network checks
+action_started_at = 0.0  # when the last action began
 
 
 def run_steps(secrets):
@@ -700,6 +754,7 @@ def main():
         else:
             page = browser.new_page(viewport={"width": 1280, "height": 800})
         page.set_default_timeout(ACTION_TIMEOUT * 1000)
+        watch_requests()
         try:
             run_steps(secrets)
             met = f" ({checks_met} of {CHECKS} checks met)" if checks_met else ""
@@ -736,6 +791,8 @@ def site(path):
 
 
 def goto(url):
+    global action_started_at
+    action_started_at = time.monotonic()
     try:
         page.goto(url)
     except PlaywrightError as err:
@@ -749,6 +806,8 @@ def find(selector):
 
 def act(selector, action):
     """Runs an action on an element once it's ready, then lets the page settle."""
+    global action_started_at
+    action_started_at = time.monotonic()
     try:
         action(find(selector))
     except PlaywrightTimeoutError:
@@ -834,6 +893,64 @@ def check(selector, match, expected):
         if time.monotonic() >= deadline:
             raise RuntimeError(check_failure(selector, match, expected, excerpt(last or "", expected, match)))
         page.wait_for_timeout(100)
+
+
+def watch_requests():
+    """Keeps each request the page makes, with its status, for network checks."""
+
+    def entry(request):
+        return next((r for r in reversed(requests_seen) if r["request"] is request), None)
+
+    def on_response(response):
+        e = entry(response.request)
+        if e is not None:
+            e["status"] = response.status
+
+    def on_failed(request):
+        e = entry(request)
+        if e is not None and e["status"] is None:
+            e["failed"] = request.failure or "failed"
+
+    page.on("request", lambda r: requests_seen.append({"request": r, "at": time.monotonic(), "status": None, "failed": None}))
+    page.on("response", on_response)
+    page.on("requestfailed", on_failed)
+
+
+def check_request(method, url, status):
+    """
+    Waits for a request matching the method and URL, made since the last action began, to return the status.
+    * matches anything; a URL starting with / is matched against the path. The query counts only if the URL has one.
+    """
+    global checks_met
+    deadline = time.monotonic() + check_timeout
+    while True:
+        matching = [
+            r for r in requests_seen if r["at"] >= action_started_at and r["request"].method.upper() == method and url_matches(url, r["request"].url)
+        ]
+        if any(r["status"] == status for r in matching):
+            checks_met += 1
+            return
+        if time.monotonic() >= deadline:
+            done = [r for r in matching if r["status"] is not None or r["failed"] is not None]
+            last = done[-1] if done else (matching[-1] if matching else None)
+            if last is None:
+                raise RuntimeError(f"No {method} request to {url} was made.")
+            what = f"{method} {last['request'].url}"
+            if last["failed"] is not None:
+                raise RuntimeError(f"Expected {status}, but {what} failed ({last['failed']}).")
+            if last["status"] is None:
+                raise RuntimeError(f"Expected {status}, but {what} hadn’t returned yet.")
+            raise RuntimeError(f"Expected {status}, but {what} returned {last['status']}.")
+        page.wait_for_timeout(100)
+
+
+def url_matches(pattern, url):
+    target = re.sub(r"#.*$", "", url)
+    if "?" not in pattern:
+        target = re.sub(r"\\?.*$", "", target)
+    if pattern.startswith("/"):
+        target = re.sub(r"^[a-z][a-z\\d+.-]*://[^/?]*", "", target, flags=re.I) or "/"
+    return re.fullmatch(".*".join(re.escape(part) for part in pattern.split("*")), target) is not None
 
 
 TEXT_OF = """${TEXT_OF}"""
@@ -1042,6 +1159,30 @@ var page = await browser.NewPageAsync(headed
     ? new BrowserNewPageOptions { ViewportSize = ViewportSize.NoViewport }
     : new BrowserNewPageOptions { ViewportSize = new ViewportSize { Width = 1280, Height = 800 } });
 page.SetDefaultTimeout(ActionTimeout);
+// Requests the page made, for network checks, and when the last action began (ms on runClock).
+var requests = new List<SeenRequest>();
+var runClock = Stopwatch.StartNew();
+long actionStartedAt = 0;
+page.Request += (_, request) =>
+{
+    lock (requests) requests.Add(new SeenRequest(request, runClock.ElapsedMilliseconds));
+};
+page.Response += (_, response) =>
+{
+    lock (requests)
+    {
+        var e = requests.FindLast(r => r.Request == response.Request);
+        if (e is not null) e.Status = response.Status;
+    }
+};
+page.RequestFailed += (_, request) =>
+{
+    lock (requests)
+    {
+        var e = requests.FindLast(r => r.Request == request);
+        if (e is not null && e.Status is null) e.Failed = request.Failure ?? "failed";
+    }
+};
 var values = new Dictionary<string, string>(); // values captured so far, by name
 var currentStep = 0;
 // How long the current step waits for its element, and a check for its text.
@@ -1090,6 +1231,7 @@ string Site(string path) => (baseUrl ?? recordedSite) + path;
 
 async Task Goto(string url)
 {
+    actionStartedAt = runClock.ElapsedMilliseconds;
     try
     {
         await page.GotoAsync(url);
@@ -1106,6 +1248,7 @@ ILocator Find(string selector) => page.Locator("css=" + selector).First;
 // Runs an action on an element once it's ready, then lets the page settle.
 async Task Act(string selector, Func<ILocator, Task> action)
 {
+    actionStartedAt = runClock.ElapsedMilliseconds;
     try
     {
         await action(Find(selector));
@@ -1221,6 +1364,48 @@ async Task<(bool BetweenPages, string? Text)> ReadText(string selector)
     }
 }
 
+// Waits for a request matching the method and URL, made since the last action began, to return the status.
+// * matches anything; a URL starting with / is matched against the path. The query counts only if the URL has one.
+async Task CheckRequest(string method, string url, int status)
+{
+    var clock = Stopwatch.StartNew();
+    while (true)
+    {
+        List<SeenRequest> matching;
+        lock (requests) // copies, as the page's events update them on another thread
+        {
+            matching = requests.Where(r => r.At >= actionStartedAt && string.Equals(r.Request.Method, method, StringComparison.OrdinalIgnoreCase) && UrlMatches(url, r.Request.Url)).Select(r => r.Copy()).ToList();
+        }
+        if (matching.Any(r => r.Status == status))
+        {
+            checksMet++;
+            return;
+        }
+        if (clock.ElapsedMilliseconds >= checkTimeout)
+        {
+            var last = matching.LastOrDefault(r => r.Status is not null || r.Failed is not null) ?? matching.LastOrDefault();
+            if (last is null) throw new Exception($"No {method} request to {url} was made.");
+            var what = $"{method} {last.Request.Url}";
+            if (last.Failed is not null) throw new Exception($"Expected {status}, but {what} failed ({last.Failed}).");
+            if (last.Status is null) throw new Exception($"Expected {status}, but {what} hadn’t returned yet.");
+            throw new Exception($"Expected {status}, but {what} returned {last.Status}.");
+        }
+        await page.WaitForTimeoutAsync(100);
+    }
+}
+
+static bool UrlMatches(string pattern, string url)
+{
+    var target = Regex.Replace(url, "#.*$", "");
+    if (!pattern.Contains('?')) target = Regex.Replace(target, @"\\?.*$", "");
+    if (pattern.StartsWith('/'))
+    {
+        target = Regex.Replace(target, @"^[a-z][a-z\\d+.-]*://[^/?]*", "", RegexOptions.IgnoreCase);
+        if (target == "") target = "/";
+    }
+    return Regex.IsMatch(target, "^" + string.Join(".*", pattern.Split('*').Select(Regex.Escape)) + "$");
+}
+
 static string Normalize(string text) => Regex.Replace(text, @"\\s+", " ").Trim();
 
 static bool Matches(string actual, string expected, string match)
@@ -1259,6 +1444,16 @@ static string Excerpt(string actual, string expected, string match)
 }
 
 static string FirstLine(Exception e) => e.Message.Split('\\n')[0].TrimEnd('\\r');
+
+// A request the page made, with its status once it returns, for network checks.
+sealed class SeenRequest(IRequest request, long at)
+{
+    public IRequest Request { get; } = request;
+    public long At { get; } = at;
+    public int? Status { get; set; }
+    public string? Failed { get; set; }
+    public SeenRequest Copy() => new(Request, At) { Status = Status, Failed = Failed };
+}
 
 `
 }

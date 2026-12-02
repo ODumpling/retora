@@ -1,4 +1,5 @@
 import { findPlace, type FoundPlace } from '../../../shared/places'
+import { isCriterion } from '../../../shared/requests'
 import type { BrowserKind, ScriptLanguage, TestCase, TestPlace, TestSuite } from '../../../shared/types'
 
 export const api = window.retora
@@ -17,7 +18,7 @@ export const browserLabel =(b: BrowserKind): string => BROWSERS.find((x) => x.va
 export const errorText = (err: unknown): string =>
   String((err as Error).message ?? err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 export const formatDate = (t: number): string => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-export const checkCount = (t: TestCase): number => t.steps.filter((s) => s.type === 'check').length
+export const checkCount = (t: TestCase): number => t.steps.filter(isCriterion).length
 export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
 
 export { findPlace, placePath, type FoundPlace } from '../../../shared/places'

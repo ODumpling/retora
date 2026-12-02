@@ -1,3 +1,4 @@
+import type { LoggedRequest } from '../shared/requests'
 import type { NetworkEntry } from '../shared/types'
 import type { CdpSession } from './cdp'
 
@@ -61,4 +62,52 @@ export class NetworkCapture {
 
 function truncate(body: string): string {
   return body.length > MAX_BODY ? body.slice(0, MAX_BODY) + `\n…[truncated ${body.length - MAX_BODY} chars]` : body
+}
+
+/** Page loads and the page's own fetches: the requests a person usually checks. */
+export const isPageOrFetch = (resourceType: string): boolean => ['XHR', 'Fetch', 'Document'].includes(resourceType)
+
+/** Requests a log keeps; enough for a long recording, and small, as only method, URL and status are kept. */
+const MAX_LOGGED = 10_000
+
+type Logged = LoggedRequest & { resourceType: string }
+
+/**
+ * Keeps the method, URL and status of each request a page makes, for network checks.
+ * A redirect counts as its own request, with its 3xx status.
+ */
+export class RequestLog {
+  private list: Logged[] = []
+  private current = new Map<string, Logged>()
+
+  constructor(private session: CdpSession) {}
+
+  async start(): Promise<void> {
+    const s = this.session
+    s.on('Network.requestWillBeSent', (p) => {
+      const prev = this.current.get(p.requestId)
+      if (prev && p.redirectResponse) prev.status = p.redirectResponse.status
+      if (this.list.length >= MAX_LOGGED) this.list.splice(0, this.list.length - MAX_LOGGED + 1)
+      const entry: Logged = { method: p.request.method, url: p.request.url, startedAt: Date.now(), resourceType: p.type ?? 'Other' }
+      this.current.set(p.requestId, entry)
+      this.list.push(entry)
+    })
+    // The status the page got: a response revalidated from the cache counts as the cached 200, so a check doesn't depend on what's cached.
+    s.on('Network.responseReceived', (p) => {
+      const e = this.current.get(p.requestId)
+      if (e) e.status = p.response.status
+    })
+    s.on('Network.loadingFinished', (p) => this.current.delete(p.requestId))
+    s.on('Network.loadingFailed', (p) => {
+      const e = this.current.get(p.requestId)
+      if (e && e.status === undefined) e.failed = p.errorText
+      this.current.delete(p.requestId)
+    })
+    await s.send('Network.enable')
+  }
+
+  /** Requests started at or after `from`, oldest first, with their resource type (Document, XHR, Image, …). */
+  since(from: number): (LoggedRequest & { resourceType: string })[] {
+    return this.list.filter((e) => e.startedAt >= from).map((e) => ({ ...e }))
+  }
 }

@@ -76,6 +76,26 @@ describe('exported scripts', () => {
     expect(script).toContain('"https://shop.example"')
   })
 
+  it.each(LANGS)('checks requests in the %s script, moving addresses on the recorded site with --base-url', (lang) => {
+    const script = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'request', method: 'POST', url: 'https://shop.example/api/*', status: 201 },
+        { type: 'request', method: 'GET', url: '/api/cart', status: 200 }
+      ]),
+      lang
+    )
+    expect(script).toMatch(/[cC]heck_?[rR]equest\("POST", [sS]ite\("\/api\/\*"\), 201\)/)
+    expect(script).toMatch(/[cC]heck_?[rR]equest\("GET", "\/api\/cart", 200\)/)
+    expect(script).toContain('2 checks.')
+    // methods compare without case, as a page may send a custom method such as purge in lowercase
+    expect(script).toMatch(/toUpperCase\(\) === method|\.method\.upper\(\) == method|OrdinalIgnoreCase/)
+    // a network check waits as long as its step says, like other checks
+    expect(script).not.toMatch(/\+ CHECK_TIMEOUT|>= CheckTimeout\)/)
+    // the .NET script declares the type its request log uses
+    if (lang === 'dotnet') expect(script).toContain('sealed class SeenRequest(IRequest request, long at)')
+  })
+
   it.each(LANGS)('fills captured values into checks in the %s script', (lang) => {
     expect(exportScript(login, lang)).toContain('"Total: " + values["price"] + " \\"now\\""')
   })
@@ -223,6 +243,28 @@ describe('exported Node.js script', () => {
     const r = await run(await save(slow()), [])
     expect(r.err).toBe('')
     expect(r.code).toBe(0)
+  })
+
+  it('checks that a request returned its status, on the site given by --base-url', async () => {
+    const logIn = (status: number): TestCase =>
+      testCase(
+        [
+          { type: 'navigate', url: 'http://localhost:9/login' },
+          { type: 'fill', selector: 'input[name=email]', value: 'ada@example.com' },
+          { type: 'click', selector: 'button[type=submit]', text: 'Sign in' },
+          { type: 'request', method: 'POST', url: 'http://localhost:9/api/*', status },
+          { type: 'request', method: 'GET', url: '/account', status: 200 }
+        ],
+        { name: 'Log in by API' }
+      )
+    const pass = await run(await save(logIn(200)), ['--base-url', site.url])
+    expect(pass.err).toBe('')
+    expect(pass.out).toContain('  4. Check POST http://localhost:9/api/* returned 200')
+    expect(pass.out).toContain('Passed: Log in by API (2 of 2 checks met)')
+
+    const fail = await run(await save(logIn(201)), ['--base-url', site.url])
+    expect(fail.code).toBe(1)
+    expect(fail.err).toContain(`Failed at step 4: Expected 201, but POST ${site.url}api/login returned 200.`)
   })
 
   it('rejects unknown options', async () => {

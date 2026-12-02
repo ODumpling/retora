@@ -36,6 +36,7 @@ export function startsWithOrigin(text: string, origin: string): boolean {
  * Points a test at another copy of its site: steps that open the site the test starts on
  * (same origin as `startUrl`) open `baseUrl` instead, keeping their path. Steps that open other sites stay.
  * A URL check that expects a page of that site expects the page at `baseUrl` instead.
+ * Network checks written as an address on that site look for requests to `baseUrl` instead.
  */
 export function retarget(startUrl: string, steps: Step[], baseUrl: string): { startUrl: string; steps: Step[] } {
   const from = new URL(startUrl).origin
@@ -52,6 +53,9 @@ export function retarget(startUrl: string, steps: Step[], baseUrl: string): { st
       if (s.type === 'navigate') return { ...s, url: move(s.url) }
       if (s.type === 'check' && s.selector === PAGE_URL && startsWithOrigin(s.expected, from)) {
         return { ...s, expected: baseUrl.replace(/\/+$/, '') + s.expected.slice(from.length) }
+      }
+      if (s.type === 'request' && startsWithOrigin(s.url, from)) {
+        return { ...s, url: baseUrl.replace(/\/+$/, '') + s.url.slice(from.length) }
       }
       return s
     })

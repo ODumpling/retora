@@ -1,8 +1,10 @@
 import { comparedUrl, excerpt, fillTemplate, isValidName, normalizeText, PAGE, PAGE_URL, referencedNames, textMatches } from '../shared/checks'
 import { MAX_WAIT_MS, stepList } from '../shared/steps'
+import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, requestMatches, windowStart } from '../shared/requests'
 import type {
   BrowserKind,
   CaptureOptions,
+  CheckResult,
   ConsoleError,
   LastReplay,
   Locator,
@@ -10,9 +12,11 @@ import type {
   PickedElement,
   RecordFinishRequest,
   RecordFinishResult,
+  RecentRequests,
   RecordStartRequest,
   ReplayResult,
   Report,
+  RequestResult,
   Step,
   TestCase,
   TestEdit,
@@ -26,7 +30,7 @@ import { evaluate, type CdpSession } from './cdp'
 import { ConsoleCapture } from './console'
 import { snapshotDatabase } from './db'
 import { exportScript, isScriptLanguage, scriptFileName, type ScriptLanguage } from './exportScript'
-import { NetworkCapture } from './network'
+import { isPageOrFetch, NetworkCapture, RequestLog } from './network'
 import { Recorder } from './recorder'
 import { redactHeaders } from './report'
 import { readTextNow, replay, StepError, type StepOutcome } from './replayer'
@@ -42,6 +46,12 @@ interface ActiveRecording {
   handle: BrowserHandle
   recorder: Recorder
   network?: NetworkCapture
+  /** Requests the page makes, for network checks; kept whether or not the report captures requests. */
+  requests: RequestLog
+  /** When recording was paused, so requests made meanwhile (which a replay won't repeat) don't count for a network check. */
+  pauses: { from: number; to?: number }[]
+  /** A network check being added, which may wait for its request; pausing waits for it, so it isn't lost. */
+  adding?: Promise<unknown>
   screencast: Screencast
   closed: boolean
   /** Id of the test this recording saves as, kept so a retried save overwrites rather than duplicates it. */
@@ -98,7 +108,7 @@ export class Controller {
     }
     const recorder = new Recorder(handle.session)
     const screencast = new Screencast(handle.session)
-    const active: ActiveRecording = { req, handle, recorder, screencast, closed: false }
+    const active: ActiveRecording = { req, handle, recorder, requests: new RequestLog(handle.session), pauses: [], screencast, closed: false }
     this.active = active
     handle.onClosed(() => {
       active.closed = true
@@ -112,6 +122,7 @@ export class Controller {
     })
     try {
       await screencast.start()
+      await active.requests.start()
       if (req.capture.network) {
         active.network = new NetworkCapture(handle.session)
         await active.network.start()
@@ -173,8 +184,67 @@ export class Controller {
     return { selector: PAGE_URL, text: await readTextNow(a.handle.session, PAGE_URL) }
   }
 
+  /** Requests made since the last action, for picking one to check. */
+  async recentRequests(): Promise<RecentRequests> {
+    const a = this.requireLiveRecording()
+    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
+    const steps = a.recorder.steps
+    const afterStep = steps.findLastIndex((s) => !isCriterion(s) && s.type !== 'capture')
+    const pageUrl = (await evaluate<string>(a.handle.session, 'location.href').catch(() => undefined)) ?? a.req.startUrl
+    return {
+      requests: this.requestsForCheck(a).map(({ resourceType, startedAt: _s, ...r }) => ({ ...r, pageOrFetch: isPageOrFetch(resourceType) })),
+      ...(afterStep !== -1 ? { afterStep: afterStep + 1 } : {}),
+      pageUrl
+    }
+  }
+
+  /** Requests a network check added now would look at: made since the last action, and not while paused. */
+  private requestsForCheck(a: ActiveRecording): ReturnType<RequestLog['since']> {
+    const from = windowStart(a.recorder.steps, a.recorder.steps.length)
+    if (from === undefined) return []
+    return a.requests.since(from).filter((r) => !a.pauses.some((p) => r.startedAt >= p.from && (p.to === undefined || r.startedAt < p.to)))
+  }
+
+  /**
+   * Adds a network check, judged against the requests made since the last action. A matching request
+   * still under way gets as long to return as it would on replay.
+   */
+  async addRequestCheck(input: { method: string; url: string; status: number }): Promise<Step> {
+    const a = this.requireLiveRecording()
+    const adding = this.judgeRequestCheck(a, input)
+    a.adding = adding
+    try {
+      return await adding
+    } finally {
+      if (a.adding === adding) a.adding = undefined
+    }
+  }
+
+  private async judgeRequestCheck(a: ActiveRecording, input: { method: string; url: string; status: number }): Promise<Step> {
+    const fields = requestFields(input)
+    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined)
+    const count = a.recorder.steps.length
+    const deadline = Date.now() + REQUEST_WAIT_MS
+    let requests = this.requestsForCheck(a)
+    let result = judgeRequest(fields, requests)
+    const underWay = (): boolean => requests.some((r) => requestMatches(fields, r) && r.status === undefined && r.failed === undefined)
+    while (!result.ok && underWay() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100))
+      requests = this.requestsForCheck(a)
+      result = judgeRequest(fields, requests)
+    }
+    if (this.requireLiveRecording() !== a) throw new Error('No recording in progress.')
+    // A step recorded meanwhile would put the check after it, judged against its requests instead.
+    if (a.recorder.steps.length !== count) throw new Error('A step was recorded while the check waited for its request. Add the check again.')
+    // The address can carry a typed password, say in a GET form's query; a failed run's default note quotes it.
+    const shown = result.request && { ...result, request: { ...result.request, url: maskTypedPasswords(result.request.url, a.recorder.steps) } }
+    const step: Step = { type: 'request', ...fields, at: Date.now(), result: shown ?? result }
+    a.recorder.add(step)
+    return step
+  }
+
   /** Adds a capture or check to the recording. A check is judged against what the page showed when picked. */
-  addStep(input: NewCheckStep): Step {
+  addStep(input: Exclude<NewCheckStep, { type: 'request' }>): Step {
     const a = this.requireLiveRecording()
     const vars = capturedValues(a.recorder.steps)
     let step: Step
@@ -215,7 +285,7 @@ export class Controller {
     const steps = a.recorder.steps
     const step = steps[index]
     if (!step || index === 0) throw new Error('This step can’t be removed.')
-    if (step.type !== 'capture' && step.type !== 'check' && index !== steps.length - 1) {
+    if (step.type !== 'capture' && !isCriterion(step) && index !== steps.length - 1) {
       throw new Error('Only the last step, captures and checks can be removed.')
     }
     if (step.type === 'capture') {
@@ -228,12 +298,23 @@ export class Controller {
   /** Stops recording what the user does in the page, say to set something up that the test shouldn't repeat. */
   async pauseRecording(): Promise<void> {
     this.picks++ // pausing ends a pick, including one still being set up
-    await this.requireOpenRecording().recorder.pause()
+    const a = this.requireOpenRecording()
+    // Say, judging right after adding a check that waits for its request; a pick begun meanwhile ends too.
+    if (a.adding) {
+      await a.adding.catch(() => undefined)
+      this.cancelPick()
+    }
+    if (!a.recorder.paused && !a.recorder.pausing) a.pauses.push({ from: Date.now() })
+    await a.recorder.pause()
   }
 
   /** Records again. Returns the step added if the page moved while paused. */
   async resumeRecording(): Promise<Step | undefined> {
-    return this.requireOpenRecording().recorder.resume()
+    const a = this.requireOpenRecording()
+    const step = await a.recorder.resume()
+    const pause = a.pauses.at(-1)
+    if (pause && pause.to === undefined) pause.to = Date.now()
+    return step
   }
 
   private requireRecording(): ActiveRecording {
@@ -258,9 +339,13 @@ export class Controller {
     const a = this.active
     if (!a) throw new Error('No recording in progress.')
     if (verdict === 'fail' && !qaNote.trim()) throw new Error('Describe what failed.')
-    const failed = a.recorder.steps.findIndex((s) => s.type === 'check' && s.result && !s.result.ok)
+    const failed = a.recorder.steps.findIndex(isUnmet)
     if (verdict === 'pass' && failed !== -1) {
-      throw new Error(`The check at step ${failed + 1} doesn’t match the page. Mark the run failed, or remove the check.`)
+      throw new Error(
+        a.recorder.steps[failed].type === 'request'
+          ? `The request check at step ${failed + 1} isn’t met. Mark the run failed, or remove the check.`
+          : `The check at step ${failed + 1} doesn’t match the page. Mark the run failed, or remove the check.`
+      )
     }
     if (saveTest && a.recorder.steps.length === 0) throw new Error('Nothing was recorded to save as a test.')
     a.recorder.cancelPick()
@@ -290,7 +375,7 @@ export class Controller {
         // Rects, spans and check results describe this run only; a replay has its own layout, timing and data.
         steps: a.recorder.steps.map((step) => {
           const { rect: _rect, span: _span, ...s } = step
-          if (s.type === 'check') delete s.result
+          if (isCriterion(s)) delete s.result
           return s as Step
         }),
         capture: a.req.capture,
@@ -366,7 +451,7 @@ export class Controller {
       const used = foundBy.flatMap((locator, stepIndex) => (locator ? [{ stepIndex, locator }] : []))
       return used.length ? { foundBy: used } : {}
     }
-    const totalChecks = test.steps.filter((s) => s.type === 'check').length
+    const totalChecks = test.steps.filter(isCriterion).length
     const checks = (): ReplayResult['checks'] =>
       totalChecks ? { passed: outcomes.filter((o) => 'result' in o && o.result.ok).length, total: totalChecks } : undefined
     const retried = (): Pick<ReplayResult, 'retried'> => (retries.size ? { retried: [...retries.keys()].sort((a, b) => a - b) } : {})
@@ -435,7 +520,9 @@ export class Controller {
     } catch (err) {
       logged = consoleErrors?.errors
       const failedStepIndex = err instanceof StepError ? err.stepIndex : undefined
-      const error = (err as Error).message
+      const message = (err as Error).message
+      // A network check's error names the request's address, which can carry a typed password.
+      const error = failedStepIndex !== undefined && test.steps[failedStepIndex]?.type === 'request' ? maskTypedPasswords(message, test.steps) : message
       const afterRetry = failedStepIndex !== undefined && retries.has(failedStepIndex) ? ' after a retry' : ''
       // A report that can't be saved doesn't hide the failure; the result then has no report.
       const reportId = await report({
@@ -523,7 +610,14 @@ export class Controller {
       startUrl: o.startUrl,
       ...(o.environment ? { environment: o.environment } : {}),
       qaNote: o.qaNote,
-      steps: o.steps.map((s) => (s.type === 'fill' && s.secret ? { ...s, value: '••••••' } : s)),
+      steps: o.steps.map((s) => {
+        if (s.type === 'fill' && s.secret) return { ...s, value: '••••••' }
+        // A request's address can carry a typed password, say in a GET form's query.
+        if (s.type === 'request' && s.result?.request) {
+          return { ...s, result: { ...s.result, request: { ...s.result.request, url: maskTypedPasswords(s.result.request.url, o.steps) } } }
+        }
+        return s
+      }),
       failedStepIndex: o.failedStepIndex,
       error: o.error,
       ...(o.passed ? { passed: true } : {}),
@@ -575,6 +669,9 @@ export function maskSecrets(body: string, steps: Step[]): string {
   }
   return out + body.slice(pos)
 }
+
+/** How long adding a network check waits for a matching request still under way; the same as a replay. */
+const REQUEST_WAIT_MS = 5_000
 
 const BROWSER_KINDS: BrowserKind[] = ['chrome', 'msedge', 'inapp']
 const MATCHES = ['contains', 'equals', 'excludes'] as const
@@ -638,6 +735,12 @@ export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl'
           if (!MATCHES.includes(raw.match)) throw new Error(`Step ${n}: pick how the text must match.`)
           return { type: 'check', selector: selector(), expected, match: raw.match, at, ...fallbacks }
         }
+        case 'request':
+          try {
+            return { type: 'request', ...requestFields(raw), at }
+          } catch (err) {
+            throw new Error(`Step ${n}: ${(err as Error).message}`)
+          }
         default:
           throw new Error(`Step ${n} has an unknown type.`)
       }
@@ -663,6 +766,18 @@ function located(raw: { fallbacks?: unknown }): { fallbacks?: Locator[] } {
   return fallbacks ? { fallbacks } : {}
 }
 
+/** A network check's method, URL pattern and status, checked and tidied. */
+function requestFields(raw: { method?: unknown; url?: unknown; status?: unknown }): { method: string; url: string; status: number } {
+  const method = normalizeMethod(String(raw.method ?? ''))
+  if (!method) throw new Error('Enter the request’s method, such as POST.')
+  const url = normalizeUrlPattern(String(raw.url ?? ''))
+  if (!url) throw new Error('Enter the request’s URL, such as /api/order.')
+  if (!isValidUrlPattern(url)) throw new Error('Start the URL with / for a path on the site, or give a whole address, such as https://pay.example/charge.')
+  const status = typeof raw.status === 'string' ? (/^\d+$/.test(raw.status.trim()) ? Number(raw.status) : NaN) : raw.status
+  if (typeof status !== 'number' || !isValidStatus(status)) throw new Error('Enter a status from 100 to 599, such as 201.')
+  return { method, url, status }
+}
+
 /** Values captured so far, by name. */
 function capturedValues(steps: Step[]): Record<string, string> {
   const vars: Record<string, string> = {}
@@ -672,8 +787,9 @@ function capturedValues(steps: Step[]): Record<string, string> {
 
 /** A replayed step with what this run captured or checked. */
 function withOutcome(step: Step, outcome: StepOutcome | undefined): Step {
-  if (!outcome) return step.type === 'check' ? { ...step, result: undefined } : step
+  if (!outcome) return isCriterion(step) ? { ...step, result: undefined } : step
   if (step.type === 'capture' && 'value' in outcome) return { ...step, value: outcome.value }
-  if (step.type === 'check' && 'result' in outcome) return { ...step, result: outcome.result }
+  if (step.type === 'check' && 'result' in outcome) return { ...step, result: outcome.result as CheckResult }
+  if (step.type === 'request' && 'result' in outcome) return { ...step, result: outcome.result as RequestResult }
   return step
 }

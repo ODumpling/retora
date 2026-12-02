@@ -207,6 +207,55 @@ it('captures a value and checks it at checkout', async () => {
   site.price = '£100.00'
 })
 
+it('checks a request picked from the ones the page made, or written by hand, and edits it', async () => {
+  await newRecording('Stock lookup', site.url)
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#order')
+  await browserWin.click('.ping')
+  await browserWin.waitForSelector('#stock:has-text("In stock")')
+
+  await ui.getByRole('button', { name: 'Check a request' }).click()
+  await ui.getByText('Requests since step 2').waitFor()
+  await ui.getByRole('button', { name: /GET\s*200\s*\/api\/stock/ }).click()
+  expect(await ui.getByLabel('Method').inputValue()).toBe('GET')
+  expect(await ui.getByLabel('URL').inputValue()).toBe('/api/stock')
+  expect(await ui.getByLabel('Status').inputValue()).toBe('200')
+  await ui.waitForSelector(`text=Met now: GET ${site.url}api/stock returned 200.`)
+  if (shots) await ui.screenshot({ path: join(shots, '8b-request-check.png') })
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met:nth-child(3)')
+  expect(await ui.locator('.steps li:nth-child(3) .desc').textContent()).toBe('Check GET /api/stock returned 200')
+
+  // written by hand: no request to /api/order was made
+  await ui.getByRole('button', { name: 'Check a request' }).click()
+  await ui.getByLabel('Method').fill('post')
+  await ui.getByLabel('URL').fill('/api/order')
+  await ui.getByLabel('Status').fill('201')
+  await ui.waitForSelector('text=Not met now: No POST request to /api/order was made.')
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.unmet:nth-child(4)')
+  await judge()
+  expect(await ui.getByLabel('What failed?').inputValue()).toBe('Check not met: No POST request to /api/order was made.')
+  if (shots) await ui.screenshot({ path: join(shots, '8c-request-judge.png') })
+  await ui.getByRole('region', { name: 'Recording' }).getByRole('button', { name: 'Back to recording' }).click()
+  await ui.getByRole('button', { name: 'Remove step 4' }).click()
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Stock lookup' })
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · 1 of 1 checks met")').waitFor()
+
+  // the editor changes the expected status; the replay then fails at the check
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const check = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') }).getByRole('group', { name: 'Step 3' })
+  expect(await check.getByLabel('URL (* matches anything)').inputValue()).toBe('/api/stock')
+  await check.getByLabel('Status').fill('204')
+  if (shots) await ui.screenshot({ path: join(shots, '8d-request-edit.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator(`.error:has-text("Failed at step 3: Expected 204, but GET ${site.url}api/stock returned 200.")`).waitFor()
+})
+
 it('offers only failing verdicts when a check is not met, and can save the test anyway', async () => {
   await newRecording('Mug page has no errors', site.url + 'shop')
   const { page: browserWin } = await startRecording()

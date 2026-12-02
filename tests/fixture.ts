@@ -172,6 +172,10 @@ export async function startFixture(): Promise<{
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end('<!doctype html><h1 id="flaky">Up</h1>')
     }
+    if (req.url?.startsWith('/fetch-later?ms=')) {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(`<!doctype html><script>setTimeout(() => fetch('/api/stock'), ${Number(req.url.slice('/fetch-later?ms='.length))})</script>`)
+    }
     if (req.url?.startsWith('/late?ms=')) {
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(LATE(Number(req.url.slice('/late?ms='.length))))
