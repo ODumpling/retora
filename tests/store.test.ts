@@ -281,3 +281,29 @@ describe('copies of uploaded files', () => {
     expect(existsSync(join(dir, 'files', test.id))).toBe(false)
   })
 })
+
+describe('tags', () => {
+  it('tidies tags, keeps them through renames, moves and edits, and drops the field when cleared', async () => {
+    expect((await store.setTags(test.id, [' Smoke ', '#checkout', '# smoke', '', 'Guest   cart'])).tags).toEqual(['checkout', 'guest cart', 'smoke'])
+    expect((await store.renameTest(test.id, 'Checkout 2')).tags).toEqual(['checkout', 'guest cart', 'smoke'])
+    expect((await store.moveTest(test.id, null)).tags).toEqual(['checkout', 'guest cart', 'smoke'])
+    expect((await store.editTest(test.id, { name: 'Checkout 3', startUrl: test.startUrl, browser: test.browser, steps: test.steps })).tags).toEqual(['checkout', 'guest cart', 'smoke'])
+    expect((await new Store(dir, new MemoryVault()).getTest(test.id)).tags).toEqual(['checkout', 'guest cart', 'smoke'])
+    expect(await store.setTags(test.id, [' '])).not.toHaveProperty('tags')
+    expect(await store.getTest(test.id)).not.toHaveProperty('tags')
+  })
+
+  it('keeps the replay history, as tags don’t change what a replay runs', async () => {
+    await store.saveReplay(test.id, test, { ok: true, at: 5 })
+    expect((await store.setTags(test.id, ['smoke'])).replays).toEqual([{ ok: true, at: 5 }])
+  })
+
+  it('splits tags at commas, so no tag has one', async () => {
+    expect((await store.setTags(test.id, ['smoke,checkout', ','])).tags).toEqual(['checkout', 'smoke'])
+  })
+
+  it('refuses a tag that is too long', async () => {
+    await expect(store.setTags(test.id, ['x'.repeat(41)])).rejects.toThrow('too long for a tag')
+    expect(await store.getTest(test.id)).not.toHaveProperty('tags')
+  })
+})

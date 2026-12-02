@@ -129,6 +129,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('tests:list', () => store.listTests())
   ipcMain.handle('tests:rename', (_e, req: { id: string; name: string }) => store.renameTest(req.id, req.name))
+  ipcMain.handle('tests:tags', (_e, req: { id: string; tags: string[] }) => store.setTags(req.id, req.tags))
   ipcMain.handle('tests:update', (_e, id: string, edit: TestEdit) => controller.updateTest(id, edit))
   ipcMain.handle('tests:update-selectors', (_e, req: { id: string; shown: { stepIndex: number; selector: string }[] }) =>
     store.updateSelectors(req.id, req.shown)
