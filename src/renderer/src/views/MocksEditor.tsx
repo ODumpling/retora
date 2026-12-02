@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react'
-import { headerLines, parseCurl, parseHar, parseHeaderLines, type HarRequest } from '../../../shared/mocks'
+import { headerLines, mockUrl, parseCurl, parseHar, parseHeaderLines, type HarRequest } from '../../../shared/mocks'
 import type { MockResponse } from '../../../shared/types'
 import { errorText } from '@/lib/app'
 import { ErrorText, Field } from '@/components/common'
@@ -27,16 +27,17 @@ export interface MockDraft {
 
 let nextKey = 0
 
+/** A mock as the editor holds it. Fields a hand-written test file left out start empty. */
 export function toDraft(m: MockResponse): MockDraft {
   return {
     key: nextKey++,
-    method: m.method,
-    url: m.url,
-    status: String(m.status),
+    method: String(m.method ?? ''),
+    url: String(m.url ?? ''),
+    status: m.status === undefined ? '200' : String(m.status),
     delayMs: m.delayMs ? String(m.delayMs) : '',
     fail: !!m.fail,
-    headers: headerLines(m.headers),
-    body: m.body,
+    headers: headerLines(Array.isArray(m.headers) ? m.headers : []),
+    body: typeof m.body === 'string' ? m.body : '',
     base64: !!m.base64
   }
 }
@@ -63,8 +64,7 @@ export function fromDrafts(drafts: MockDraft[]): MockResponse[] {
       headers,
       body: d.body,
       ...(d.base64 ? { base64: true } : {}),
-      ...(d.delayMs.trim() ? { delayMs: Number(d.delayMs) } : {}),
-      ...(d.fail ? { fail: true } : {})
+      ...(d.delayMs.trim() ? { delayMs: Number(d.delayMs) } : {})
     }
   })
 }
@@ -84,7 +84,15 @@ export function MocksEditor(props: {
   const [har, setHar] = useState<{ name: string; requests: HarRequest[] } | null>(null)
   const [curlOpen, setCurlOpen] = useState(false)
   const [error, setError] = useState('')
-  const taken = new Set(drafts.map((d) => `${d.method.trim().toUpperCase()} ${d.url.trim()}`))
+  // As saving will read them, so a HAR request one already answers shows as taken.
+  const urlKey = (url: string): string => {
+    try {
+      return mockUrl(url)
+    } catch {
+      return url.trim()
+    }
+  }
+  const taken = new Set(drafts.map((d) => `${d.method.trim().toUpperCase()} ${urlKey(d.url)}`))
   const add = (mocks: MockResponse[]): void => onChange((prev) => [...prev, ...mocks.map(toDraft)])
   // Typing into a field is one edit until something else changes; picking a network error or a text body is one edit.
   const update = (key: number, patch: Partial<MockDraft>): void =>
@@ -178,7 +186,7 @@ function MockFields(props: { index: number; draft: MockDraft; onChange: (p: Part
           </Field>
           {!d.fail && (
             <Field label="Status" className="w-24 flex-none">
-              <Input type="number" min={100} max={599} className="tabular-nums" value={d.status} onChange={(e) => onChange({ status: e.target.value })} />
+              <Input type="number" min={200} max={599} className="tabular-nums" value={d.status} onChange={(e) => onChange({ status: e.target.value })} />
             </Field>
           )}
           <Field label="Delay (ms)" className="w-28 flex-none">

@@ -885,6 +885,20 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
       feedTops.push(Number(req.url.slice('/api/feed-top?'.length)))
       return res.end('ok')
     }
+    // A page whose service worker answers /api/sw-stock itself, as a PWA's might from its cache.
+    if (req.url === '/sw') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(`<!doctype html><p id="sw">waiting</p><script>
+navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => (document.getElementById('sw').textContent = navigator.serviceWorker.controller ? 'controlled' : 'ready'))
+</script>`)
+    }
+    if (req.url === '/sw.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript' })
+      return res.end(`self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (e) => { if (new URL(e.request.url).pathname === '/api/sw-stock') e.respondWith(new Response('from worker')) });`)
+    }
+    if (req.url === '/api/sw-stock') return res.end('from site')
     if (req.url === '/api/stock') {
       res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'sid=abc' })
       return res.end(JSON.stringify({ inStock: true }))

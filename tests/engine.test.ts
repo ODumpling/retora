@@ -3762,7 +3762,7 @@ describe('record → judge → replay in Chrome', () => {
     expect((await store.getTest(id)).replays).toHaveLength(1)
     // mocks are checked when saved; an edit without them drops them
     await expect(c.updateTest(id, { ...edit, mocks: [soldOut, { ...soldOut, url: `${stock}#x` }] })).rejects.toThrow('already answers GET')
-    await expect(c.updateTest(id, { ...edit, mocks: [{ ...soldOut, status: 99 }] })).rejects.toThrow('Mocked response 1: the status must be from 100 to 599.')
+    await expect(c.updateTest(id, { ...edit, mocks: [{ ...soldOut, status: 99 }] })).rejects.toThrow('Mocked response 1: the status must be from 200 to 599.')
     expect((await c.updateTest(id, edit)).mocks).toBeUndefined()
   }, 180_000) // four replays, two of them waiting out a failing check
 
@@ -3792,6 +3792,38 @@ describe('record → judge → replay in Chrome', () => {
       expect(await get(`${other}api/stock`, 'PUT', { 'Content-Type': 'application/json', 'X-Token': 'a' })).toBe('202 cross')
       expect(await get(`${other}api/stock`)).toBe('error Failed to fetch') // not mocked: the site doesn't allow it
       expect(mocks.snapshot().map((m) => `${m.method} ${m.status}`)).toEqual(['GET 200', 'POST 201', 'PUT 202'])
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it.each(['playwright', 'cdp'] as const)('mocks a request the site’s service worker would answer, through %s', async (how) => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const mocks = new ResponseMocks([{ method: 'GET', url: `${site.url}api/sw-stock`, status: 200, headers: [], body: 'mocked' }])
+      if (how === 'playwright') await mocks.attach(handle)
+      else await mocks.add(handle.session)
+      const page = handle.page!
+      await page.goto(`${site.url}sw`)
+      await page.waitForSelector('#sw:not(:has-text("waiting"))')
+      // without mocks, the worker now answers: a second browser shows it does
+      const stock = (): Promise<string> => page.evaluate(() => fetch('/api/sw-stock').then((r) => r.text()))
+      expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true)
+      expect(await stock()).toBe('mocked')
+      await page.reload()
+      expect(await stock()).toBe('mocked')
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('in Chrome, a service worker answers /api/sw-stock when no mocks are set', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const page = handle.page!
+      await page.goto(`${site.url}sw`)
+      await page.waitForSelector('#sw:not(:has-text("waiting"))')
+      expect(await page.evaluate(() => fetch('/api/sw-stock').then((r) => r.text()))).toBe('from worker')
     } finally {
       await handle.close()
     }

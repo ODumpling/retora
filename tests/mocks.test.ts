@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { findMock, normalizedMocks, parseCurl, parseHar, parseHeaderLines, validateMocks } from '../src/shared/mocks'
+import type { MockResponse } from '../src/shared/types'
 
 describe('mocked responses', () => {
   it('reads the method and URL of a cURL command', () => {
@@ -11,7 +12,17 @@ describe('mocked responses', () => {
     expect(parseCurl('curl -X PUT "https://api.example.com/a b"')).toEqual({ method: 'PUT', url: 'https://api.example.com/a%20b' })
     expect(parseCurl('curl -XDELETE --url=https://api.example.com/x#frag')).toEqual({ method: 'DELETE', url: 'https://api.example.com/x' })
     expect(parseCurl('curl -I example.com/health')).toEqual({ method: 'HEAD', url: 'http://example.com/health' })
-    expect(parseCurl('curl -G -d q=1 https://api.example.com/search')).toEqual({ method: 'GET', url: 'https://api.example.com/search' })
+    // -G sends the data in the query, as the mock must match
+    expect(parseCurl('curl -G -d q=1 https://api.example.com/search')).toEqual({ method: 'GET', url: 'https://api.example.com/search?q=1' })
+    expect(parseCurl("curl -G --data-urlencode 'name=Ada L' -d page=2 'https://api.example.com/search?x=1'")).toEqual({
+      method: 'GET',
+      url: 'https://api.example.com/search?x=1&name=Ada%20L&page=2'
+    })
+    // short options sharing a word, as API docs write them
+    expect(parseCurl('curl -sX POST https://api.example.com/order')).toEqual({ method: 'POST', url: 'https://api.example.com/order' })
+    expect(parseCurl("curl -sH 'accept: x' https://api.example.com/order")).toEqual({ method: 'GET', url: 'https://api.example.com/order' })
+    expect(parseCurl('curl -sI https://api.example.com/health')).toEqual({ method: 'HEAD', url: 'https://api.example.com/health' })
+    expect(parseCurl('curl -T photo.jpg https://api.example.com/upload')).toEqual({ method: 'PUT', url: 'https://api.example.com/upload' })
     expect(() => parseCurl('wget https://example.com')).toThrow('starts with curl')
     expect(() => parseCurl("curl 'https://example.com")).toThrow('unclosed quote')
     expect(() => parseCurl('curl -H "a: b"')).toThrow('no URL')
@@ -34,9 +45,17 @@ describe('mocked responses', () => {
   it('reads mocks from a test file as matching expects them', () => {
     const mocks = normalizedMocks([
       { method: 'get', url: 'https://api.example.com/stock#x', status: 200, headers: [], body: '' },
-      { method: 'GET', url: 'not a url', status: 200, headers: [], body: '' }
+      { method: 'GET', url: 'not a url', status: 200, headers: [], body: '' },
+      // no headers, body or valid status; and a header the browser would refuse
+      { method: 'POST', url: 'https://api.example.com/x', status: 101 } as unknown as MockResponse,
+      { method: 'GET', url: 'https://api.example.com/y', status: 503, headers: [{ name: 'bad name', value: 'x' }, { name: 'X-Ok', value: '1' }], body: 'down', delayMs: '250' } as unknown as MockResponse
     ])
-    expect(mocks).toEqual([{ method: 'GET', url: 'https://api.example.com/stock', status: 200, headers: [], body: '' }])
+    expect(mocks).toEqual([
+      { method: 'GET', url: 'https://api.example.com/stock', status: 200, headers: [], body: '' },
+      { method: 'POST', url: 'https://api.example.com/x', status: 200, headers: [], body: '' },
+      { method: 'GET', url: 'https://api.example.com/y', status: 503, headers: [{ name: 'X-Ok', value: '1' }], body: 'down', delayMs: 250 }
+    ])
+    expect(normalizedMocks({ not: 'a list' })).toEqual([])
   })
 
   it('reads responses from a HAR file', () => {
@@ -53,6 +72,8 @@ describe('mocked responses', () => {
                 { name: 'Content-Encoding', value: 'gzip' },
                 { name: ':status', value: '200' },
                 { name: 'Set-Cookie', value: 'session=s3cr3t' },
+                { name: 'Access-Control-Allow-Origin', value: 'https://www.shop.example' },
+                { name: 'Access-Control-Allow-Credentials', value: 'true' },
                 { name: 'X-Split', value: 'a\r\nb' }
               ],
               content: { text: '{"inStock":true}' }
@@ -68,7 +89,7 @@ describe('mocked responses', () => {
     expect(parseHar(har)).toEqual([
       {
         resourceType: 'fetch',
-        // its cookie isn't kept, and a value that spans lines is joined onto one
+        // its cookie and its CORS headers for the site it was saved on aren't kept, and a value that spans lines is joined onto one
         mock: {
           method: 'GET',
           url: 'https://api.example.com/stock',
@@ -106,7 +127,8 @@ describe('mocked responses', () => {
     )
     expect(() => validateMocks([{ ...ok, method: '' }])).toThrow('Mocked response 1: enter a method')
     expect(() => validateMocks([{ ...ok, url: 'ftp://a.example' }])).toThrow('http or https')
-    expect(() => validateMocks([{ ...ok, status: 99 }])).toThrow('100 to 599')
+    expect(() => validateMocks([{ ...ok, status: 99 }])).toThrow('200 to 599')
+    expect(() => validateMocks([{ ...ok, status: 101 }])).toThrow('200 to 599') // an interim answer the browser won't take
     expect(() => validateMocks([{ ...ok, delayMs: -1 }])).toThrow('delay')
     expect(() => validateMocks([ok, { ...ok, method: 'get' }])).toThrow('Mocked response 2: another mocked response already answers GET')
     expect(() => validateMocks([{ ...ok, headers: [{ name: 'bad name', value: '' }] }])).toThrow('isn’t a header name')

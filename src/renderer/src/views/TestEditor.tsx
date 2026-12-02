@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
 import { isStateMatch, PAGE, PAGE_URL, unknownRandomText } from '../../../shared/checks'
 import { GENERATED_NAMES, generatedKind, isUnknownRandom } from '../../../shared/generated'
@@ -78,6 +78,8 @@ export function TestEditor(props: {
   const { name, startUrl, browser, screen, noConsoleErrors, startState, data, rows, mocks } = history.present
   /** The saved mocks as the editor shows them, to tell whether they changed. */
   const [savedMocks] = useState(() => draftsKey((test.mocks ?? []).map(toDraft)))
+  // Kept between renders: bodies can be large, and the editor renders on each keystroke.
+  const mocksKey = useMemo(() => draftsKey(mocks), [mocks])
   /** Applies an edit. Edits in a row with the same `group` (typing into one field) undo together. */
   const change = (fn: (d: Draft) => Draft, group?: string): void => setHistory((h) => record(h, fn(h.present), group))
   const section = useRef<HTMLElement>(null)
@@ -100,7 +102,7 @@ export function TestEditor(props: {
       noConsoleErrors: !!test.noConsoleErrors,
       startState: test.startState ?? '',
       ...(test.data ? { data: test.data } : {})
-    }) || draftsKey(mocks) !== savedMocks
+    }) || mocksKey !== savedMocks
   useEffect(() => {
     onState({ dirty, saving: saving || copying > 0 })
   }, [dirty, saving, copying, onState])

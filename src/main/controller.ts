@@ -23,7 +23,7 @@ import { validateScreen } from '../shared/screens'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, MAX_WAIT_MS, runsInTab, stepList } from '../shared/steps'
 import { generatedForRun, namesUsed, queryNames, quotedNamesProblem, queryStepNames, type SqlDialect } from '../shared/queries'
 import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, requestMatches, windowStart } from '../shared/requests'
-import { mockUrl, validateMocks } from '../shared/mocks'
+import { mockUrl, normalizedMocks, validateMocks } from '../shared/mocks'
 import type {
   BrowserKind,
   CaptureOptions,
@@ -924,7 +924,9 @@ export class Controller {
       }
       const suite = await this.suiteOf(saved)
       const environment = environmentId ? findEnvironment(saved, suite, environmentId) : undefined
-      const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl, saved.mocks) } : saved
+      // Mocks as replay reads them, so a hand-written one with a bad URL is left out rather than stop the move.
+      const mocks = saved.mocks && normalizedMocks(saved.mocks)
+      const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl, mocks) } : saved
       const retry = suite?.retryFailedSteps === true
       // The suite's variables at their values for the environment, or the recorded site.
       const vars = suiteValues(suite?.variables, environment?.id)

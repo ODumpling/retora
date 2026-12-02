@@ -43,61 +43,84 @@ export class ResponseMocks {
       }
       await handle.page.context().route(mocked, (route) => this.route(route))
       this.routed = true
-      return
+      return this.add(handle.session)
     }
     // A popup's session as it opens, before its first request.
     handle.onPopupSession?.((s) => void this.add(s).catch(() => undefined))
     await this.add(handle.session)
   }
 
-  /** Answers the requests of a tab (and its cross-site iframes, now and later). Does nothing where Playwright answers. */
+  /**
+   * Answers the requests of a tab (and its cross-site iframes, now and later), unless Playwright answers for the
+   * browser. Either way the tab's requests skip the site's service worker, whose own fetches neither would see.
+   */
   async add(session: CdpSession): Promise<void> {
-    if (!this.mocks.length || this.routed || this.sessions.has(session)) return
+    if (!this.mocks.length || this.sessions.has(session)) return
     this.sessions.add(session)
+    // Sent at once, before anything else: a popup is added as it opens, and its first request mustn't get past.
+    let fetching: Promise<unknown> = Promise.resolve()
+    if (!this.routed) {
+      session.on('Fetch.requestPaused', (p: Paused) => void this.answer(session, p))
+      // Only mocked URLs pause; the method is checked when they do.
+      const patterns = [...new Set(this.mocks.map((m) => m.url))].map((url) => ({ urlPattern: urlPattern(url), requestStage: 'Request' }))
+      fetching = session.send('Fetch.enable', { patterns })
+    }
     session.onFrameSession?.((frame) => void this.add(frame).catch(() => undefined))
-    session.on('Fetch.requestPaused', (p: Paused) => void this.answer(session, p))
-    // Only mocked URLs pause; the method is checked when they do.
-    const patterns = [...new Set(this.mocks.map((m) => m.url))].map((url) => ({ urlPattern: urlPattern(url), requestStage: 'Request' }))
-    await session.send('Fetch.enable', { patterns })
+    const bypass = session
+      .send('Network.enable')
+      .then(() => session.send('Network.setBypassServiceWorker', { bypass: true }))
+      .catch(() => undefined)
+    await Promise.all([fetching, bypass])
   }
 
-  /** The mock for a request, noted as answered; undefined if none answers it. */
-  private hit(method: string, url: string): MockResponse | undefined {
+  /**
+   * The mock for a request, noted as answered, with how to note that the browser refused its answer; undefined if
+   * none answers it.
+   */
+  private hit(method: string, url: string): { mock: MockResponse; refused: () => void } | undefined {
     const mock = findMock(this.mocks, method, url)
+    if (!mock) return undefined
     // Kept before any delay, so a report made while the request still waits lists it.
-    if (mock) {
-      this.hits.push({
-        method: mock.method,
-        url: mock.url,
-        at: Date.now(),
-        ...(mock.fail ? { failed: true } : { status: mock.status }),
-        ...(mock.delayMs ? { delayMs: mock.delayMs } : {})
-      })
+    const hit: MockedRequest = {
+      method: mock.method,
+      url: mock.url,
+      at: Date.now(),
+      ...(mock.fail ? { failed: true } : { status: mock.status }),
+      ...(mock.delayMs ? { delayMs: mock.delayMs } : {})
     }
-    return mock
+    this.hits.push(hit)
+    return {
+      mock,
+      refused: () => {
+        delete hit.status
+        hit.failed = true
+      }
+    }
   }
 
   private async route(route: Route): Promise<void> {
     const req = route.request()
+    const hit = this.hit(req.method(), req.url())
     try {
-      const mock = this.hit(req.method(), req.url())
-      if (!mock) return await route.fallback()
+      if (!hit) return await route.fallback()
+      const { mock } = hit
       if (mock.delayMs) await sleep(mock.delayMs)
       if (mock.fail) return await route.abort('failed')
       // Playwright adds the CORS headers a cross-site request needs, unless the mock sets its own.
       await route.fulfill({ status: mock.status, headers: headerObject(mock.headers), body: Buffer.from(mock.body, mock.base64 ? 'base64' : 'utf8') })
     } catch {
       // The page or browser went away while the request waited, or the browser refused the answer: fail the
-      // request rather than leave it waiting.
+      // request rather than leave it waiting, and don't report it as answered.
+      hit?.refused()
       await route.abort('failed').catch(() => undefined)
     }
   }
 
   private async answer(s: CdpSession, p: Paused): Promise<void> {
     const { method, url, headers = {} } = p.request
+    const hit = this.hit(method, url)
     try {
-      const mock = this.hit(method, url)
-      if (!mock) {
+      if (!hit) {
         const preflight = method === 'OPTIONS' && header(headers, 'access-control-request-method')
         // A cross-site request the page sends with a preflight: the mock answers it, not the site, which may be down.
         if (preflight && findMock(this.mocks, preflight, url)) {
@@ -105,6 +128,7 @@ export class ResponseMocks {
         }
         return await s.send('Fetch.continueRequest', { requestId: p.requestId })
       }
+      const { mock } = hit
       if (mock.delayMs) await sleep(mock.delayMs)
       if (mock.fail) return await s.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' })
       await s.send('Fetch.fulfillRequest', {
@@ -115,6 +139,7 @@ export class ResponseMocks {
       })
     } catch {
       // As for Playwright's routes: a request the browser won't take this answer for fails rather than waits.
+      hit?.refused()
       await s.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' }).catch(() => undefined)
     }
   }
@@ -133,10 +158,11 @@ function header(headers: Record<string, string>, name: string): string | undefin
 
 /** Headers as Playwright takes them: repeats joined, cookies one per line. */
 function headerObject(headers: MockHeader[]): Record<string, string> {
-  const out: Record<string, string> = {}
+  // Without a prototype, so a header called constructor or __proto__ is just a header.
+  const out: Record<string, string> = Object.create(null)
   for (const { name, value } of headers) {
     const key = Object.keys(out).find((k) => k.toLowerCase() === name.toLowerCase()) ?? name
-    out[key] = key in out ? `${out[key]}${key.toLowerCase() === 'set-cookie' ? '\n' : ', '}${value}` : value
+    out[key] = Object.hasOwn(out, key) ?`${out[key]}${key.toLowerCase() === 'set-cookie' ? '\n' : ', '}${value}` : value
   }
   return out
 }

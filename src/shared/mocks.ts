@@ -22,16 +22,46 @@ export function mockUrl(input: string): string {
   return url.toString()
 }
 
-/** Mocks as matching expects them, also when a test file was written by hand: uppercase methods, URLs without a #fragment. */
-export function normalizedMocks(mocks: MockResponse[]): MockResponse[] {
-  return mocks.flatMap((m) => {
+/**
+ * Mocks as replay expects them, also when a test file was written by hand: uppercase methods, URLs without a
+ * #fragment, and headers and a body even if it left them out.
+ */
+export function normalizedMocks(mocks: unknown): MockResponse[] {
+  if (!Array.isArray(mocks)) return []
+  return mocks.flatMap((m: any): MockResponse[] => {
     try {
-      return [{ ...m, method: String(m.method).trim().toUpperCase(), url: mockUrl(String(m.url)) }]
+      const method = String(m?.method ?? '').trim().toUpperCase()
+      if (!/^[A-Z]+$/.test(method)) return []
+      // Headers the browser would refuse are left out, rather than fail the answer.
+      const headers = (Array.isArray(m.headers) ? m.headers : [])
+        .map((h: any) => ({ name: String(h?.name ?? '').trim(), value: String(h?.value ?? '') }))
+        .filter((h: MockHeader) => HEADER_NAME.test(h.name) && !/[\r\n\0]/.test(h.value))
+      const base64 = !!m.base64
+      const body = typeof m.body === 'string' ? (base64 ? m.body.replace(/\s+/g, '') : m.body) : ''
+      const status = isMockStatus(m.status) ? m.status : 200
+      const delayMs = Number(m.delayMs)
+      return [
+        {
+          method,
+          url: mockUrl(String(m.url)),
+          status,
+          headers,
+          body,
+          ...(base64 ? { base64: true } : {}),
+          ...(Number.isInteger(delayMs) && delayMs > 0 ? { delayMs: Math.min(delayMs, MAX_MOCK_DELAY_MS) } : {}),
+          ...(m.fail ? { fail: true } : {})
+        }
+      ]
     } catch {
       return [] // not an http(s) URL: it can't answer anything
     }
   })
 }
+
+const HEADER_NAME = /^[!#$%&'*+.^_`|~\w-]+$/
+
+/** A status a mock can answer with: 1xx are interim answers a browser won't take as the response. */
+const isMockStatus = (status: unknown): status is number => Number.isInteger(status) && (status as number) >= 200 && (status as number) <= 599
 
 /** The mock that answers a request, if any. */
 export function findMock(mocks: MockResponse[], method: string, url: string): MockResponse | undefined {
@@ -48,7 +78,17 @@ export function findMock(mocks: MockResponse[], method: string, url: string): Mo
  * Headers the browser works out itself, or that no longer describe a body taken out of a HAR file; and cookies the
  * site set, which would keep a signed-in session in the test file and replace the browser's own on replay.
  */
-const DROPPED_HEADERS = new Set(['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'keep-alive', 'set-cookie'])
+const DROPPED_HEADERS = new Set([
+  'content-encoding',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'set-cookie',
+  // For the site the HAR file was saved on: replay adds its own for the page the test runs on.
+  'access-control-allow-origin',
+  'access-control-allow-credentials'
+])
 
 /** A request in a HAR file, as a mock, with what kind of request it was for picking. */
 export interface HarRequest {
@@ -85,7 +125,7 @@ export function parseHar(text: string): HarRequest[] {
     const mock: MockResponse = {
       method,
       url,
-      status: status >= 100 && status <= 599 ? status : 200,
+      status: isMockStatus(status) ? status : 200,
       headers: (Array.isArray(res.headers) ? res.headers : [])
         // A header can't span lines; a value that does would split into another header in the editor.
         .map((h: any): MockHeader => ({ name: String(h?.name ?? ''), value: String(h?.value ?? '').replace(/[\r\n\0]+/g, ' ') }))
@@ -114,27 +154,64 @@ export function parseCurl(command: string): { method: string; url: string } {
   // Copy as cURL (cmd), on Windows, escapes with ^ and wraps values in ^"…^".
   const args = /\^"|\^\r?\n/.test(command) ? cmdWords(command) : shellWords(command)
   if (args[0] !== 'curl' && args[0] !== 'curl.exe') throw new Error('Paste a command that starts with curl.')
-  let method: string | undefined
-  let url: string | undefined
-  let data = false
-  let head = false
-  let get = false
+  // Each option with its value, if it takes one: from --request=POST, the next word, or the rest of a short option's
+  // word (-XPOST, -d'{…}'). Short options can share a word (-sX POST, -sI).
+  const opts: [string, string | undefined][] = []
+  const urls: string[] = []
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]
-    // -XPOST, -d'{…}' and --request=POST carry their value in the same word.
-    const short = /^(-[A-Za-z])(.+)$/.exec(arg)
-    const glued = (short && VALUE_OPTIONS.has(short[1]) ? short : null) ?? /^(--[a-z-]+)=(.*)$/.exec(arg)
-    const [opt, value] = glued ? [glued[1], glued[2]] : [arg, VALUE_OPTIONS.has(arg) ? args[++i] : undefined]
+    const long = /^(--[a-z][a-z-]*)(?:=(.*))?$/s.exec(arg)
+    if (long) opts.push([long[1], long[2] ?? (VALUE_OPTIONS.has(long[1]) ? args[++i] : undefined)])
+    else if (/^-[A-Za-z]/.test(arg)) {
+      for (let j = 1; j < arg.length; j++) {
+        const opt = `-${arg[j]}`
+        if (!VALUE_OPTIONS.has(opt)) {
+          opts.push([opt, undefined])
+          continue
+        }
+        opts.push([opt, j + 1 < arg.length ? arg.slice(j + 1) : args[++i]])
+        break
+      }
+    } else urls.push(arg)
+  }
+  let method: string | undefined
+  let url = urls[0]
+  let head = false
+  let get = false
+  let upload = false
+  /** What -d and the like send, as -G adds it to the query. */
+  const data: string[] = []
+  let sends = false
+  for (const [opt, value = ''] of opts) {
     if (opt === '-X' || opt === '--request') method = value
     else if (opt === '--url') url = value
-    else if (DATA_OPTIONS.has(opt)) data = true
     else if (opt === '-I' || opt === '--head') head = true
     else if (opt === '-G' || opt === '--get') get = true
-    else if (!opt.startsWith('-') && url === undefined) url = opt
+    else if (opt === '-T' || opt === '--upload-file') upload = true
+    else if (DATA_OPTIONS.has(opt)) {
+      sends = true
+      if (opt === '--data-urlencode') data.push(urlEncoded(value))
+      else if (!['-F', '--form', '--form-string', '--json'].includes(opt) && !value.startsWith('@')) data.push(value)
+    }
   }
   if (!url) throw new Error('That curl command has no URL.')
   const scheme = /^[a-z][a-z\d+.-]*:\/\//i.test(url) ? url : `http://${url}` // curl's own default
-  return { method: (method ?? (head ? 'HEAD' : data && !get ? 'POST' : 'GET')).toUpperCase(), url: mockUrl(scheme) }
+  let full = mockUrl(scheme)
+  // With -G, curl sends the data in the query instead of a body.
+  if (get && data.length) {
+    const u = new URL(full)
+    u.search = [u.search.slice(1), ...data].filter(Boolean).join('&')
+    full = u.toString()
+  }
+  const fallback = head ? 'HEAD' : upload ? 'PUT' : sends && !get ? 'POST' : 'GET'
+  return { method: (method || fallback).toUpperCase(), url: full }
+}
+
+/** A --data-urlencode value as curl sends it: `name=content` or `content`, with the content URL-encoded. */
+function urlEncoded(value: string): string {
+  const eq = value.indexOf('=')
+  if (eq === -1) return encodeURIComponent(value)
+  return `${value.slice(0, eq)}${eq > 0 ? '=' : ''}${encodeURIComponent(value.slice(eq + 1))}`
 }
 
 /** Splits a POSIX shell command into words: quotes, $'…', backslashes and line continuations. */
@@ -257,7 +334,7 @@ export function validateMocks(raw: unknown): MockResponse[] {
     seen.add(`${method} ${url}`)
     const fail = !!m.fail
     const status = Number(m.status)
-    if (!fail && !(Number.isInteger(status) && status >= 100 && status <= 599)) throw new Error(`${n}: the status must be from 100 to 599.`)
+    if (!fail && !isMockStatus(status)) throw new Error(`${n}: the status must be from 200 to 599.`)
     const delayMs = m.delayMs === undefined || m.delayMs === '' ? 0 : Number(m.delayMs)
     if (!(Number.isInteger(delayMs) && delayMs >= 0 && delayMs <= MAX_MOCK_DELAY_MS)) {
       throw new Error(`${n}: the delay must be a whole number of milliseconds up to ${MAX_MOCK_DELAY_MS}.`)
@@ -279,7 +356,7 @@ export function validateMocks(raw: unknown): MockResponse[] {
     return {
       method,
       url,
-      status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : 200,
+      status: isMockStatus(status) ? status : 200,
       headers,
       body,
       ...(base64 ? { base64: true } : {}),
