@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { CircleDot, FileText, Folder, List, Plus } from 'lucide-react'
+import { CircleDot, FileText, Folder, Layers, List, Plus } from 'lucide-react'
 import icon from '../icon.svg'
-import type { RecordStartRequest, ReportSummary, Step, SuiteRunState, TestCase, TestSuite } from '../../shared/types'
+import type { RecordStartRequest, ReportSummary, SharedSteps, Step, SuiteRunState, TestCase, TestSuite } from '../../shared/types'
 import { api, findPlace, type FoundPlace } from '@/lib/app'
 import { cn } from '@/lib/utils'
 import { FormDialog, Field } from '@/components/common'
@@ -10,9 +10,10 @@ import { Input } from '@/components/ui/input'
 import { NewRecordingDialog } from '@/views/NewRecording'
 import { RecordingView } from '@/views/Recording'
 import { ReportsView } from '@/views/Reports'
+import { SharedView } from '@/views/Shared'
 import { TestsView, type Scope } from '@/views/Tests'
 
-type View = 'tests' | 'recording' | 'reports'
+type View = 'tests' | 'recording' | 'reports' | 'shared'
 
 export function App() {
   const [view, setView] = useState<View>('tests')
@@ -22,6 +23,9 @@ export function App() {
   const [tests, setTests] = useState<TestCase[]>([])
   const [reports, setReports] = useState<ReportSummary[]>([])
   const [suites, setSuites] = useState<TestSuite[]>([])
+  const [shared, setShared] = useState<SharedSteps[]>([])
+  /** Shared steps files that can't be read, by path. */
+  const [damaged, setDamaged] = useState<string[]>([])
   const [newRecording, setNewRecording] = useState(false)
   const [newSuite, setNewSuite] = useState<string | null>(null)
 
@@ -37,6 +41,9 @@ export function App() {
   const refresh = useCallback(async (): Promise<TestSuite[]> => {
     const s = await api.invoke<TestSuite[]>('suites:list')
     setSuites(s)
+    // Shared steps that can't be read don't keep the tests from listing.
+    setShared(await api.invoke<SharedSteps[]>('shared:list').catch(() => []))
+    setDamaged(await api.invoke<string[]>('shared:damaged').catch(() => []))
     setTests(await api.invoke<TestCase[]>('tests:list'))
     setReports(await api.invoke<ReportSummary[]>('reports:list'))
     return s
@@ -146,6 +153,9 @@ export function App() {
               Recording
             </NavItem>
           )}
+          <NavItem icon={<Layers />} active={view === 'shared'} onClick={() => setView('shared')} aside={<Count n={shared.length} />}>
+            Shared steps
+          </NavItem>
           <NavItem icon={<FileText />} active={view === 'reports'} onClick={() => setView('reports')} aside={<Count n={reports.length} />}>
             Reports
           </NavItem>
@@ -219,7 +229,10 @@ export function App() {
           )}
         </div>
         <div hidden={view !== 'tests'}>
-          <TestsView suites={suites} tests={tests} reports={reports} scope={scope} setScope={setScope} leaveEditor={leaveEditor} scheduledRun={scheduledRun} onChange={refresh} />
+          <TestsView suites={suites} tests={tests} reports={reports} scope={scope} setScope={setScope} leaveEditor={leaveEditor} scheduledRun={scheduledRun} shared={shared} onChange={refresh} />
+        </div>
+        <div hidden={view !== 'shared'}>
+          <SharedView shared={shared} damaged={damaged} tests={tests} onChange={refresh} />
         </div>
         <div hidden={view !== 'reports'}>
           <ReportsView reports={reports} onChange={refresh} />

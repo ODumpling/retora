@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { isCriterion } from '../../../shared/requests'
-import type { SavedStateSummary, Step, TestSuite } from '../../../shared/types'
+import type { SavedStateSummary, TestStep, TestSuite } from '../../../shared/types'
 import { allPlaces, api, errorText, NO_SUITE, placePath, placeValueOf } from '@/lib/app'
 import { cn } from '@/lib/utils'
 import {
@@ -140,9 +140,11 @@ export function Tokens({ text }: { text: string }) {
 }
 
 /** The step's type, coloured by what it does and, for a check, how it went. */
-export function StepTag({ step }: { step: Step }) {
+export function StepTag({ step }: { step: TestStep }) {
   const variant =
-    step.type === 'capture'
+    step.type === 'shared'
+      ? 'outline'
+      : step.type === 'capture'
       ? 'capture'
       : isCriterion(step)
         ? step.result

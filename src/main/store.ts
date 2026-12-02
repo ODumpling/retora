@@ -13,8 +13,10 @@ import {
   type ReportSummary,
   type SavedState,
   type SavedStateSummary,
+  type SharedSteps,
   type SlackAlerts,
   type Step,
+  type TestStep,
   type SuiteSchedule,
   type SuiteVariable,
   type TestCase,
@@ -28,6 +30,7 @@ import {
 import { selectorUpdates } from '../shared/locators'
 import { formatBytes, MAX_UPLOAD_BYTES, safeFileName } from '../shared/uploads'
 import { oneLine } from '../shared/steps'
+import { expandSteps, sharedIds, usesAnyShared, usesShared } from '../shared/sharedSteps'
 import { addReplay } from '../shared/replays'
 import { keptReplay, MAX_DATA_BYTES, parseCsv } from '../shared/data'
 import { renderReportHtml, requestsByStep } from './report'
@@ -124,7 +127,7 @@ export class Store {
       const test = await this.loadTest(report.testId).catch(() => undefined)
       if (!test) throw new Error('The test was deleted.')
       // The same check, of the same element: an edit may have pointed it at another since.
-      const same = (s: Step): boolean =>
+      const same = (s: TestStep): boolean =>
         s.type === 'screenshot' && s.baseline === step.baseline && s.selector === step.selector && JSON.stringify(s.frame ?? []) === JSON.stringify(step.frame ?? [])
       if (!test.steps.some(same)) {
         const moved = test.steps.some((s) => s.type === 'screenshot' && s.baseline === step.baseline)
@@ -182,18 +185,29 @@ export class Store {
 
   private async writeTest(test: TestCase): Promise<void> {
     const before = await this.readStored(test.id).catch(() => undefined)
+    await this.writeSecured(test.id, this.testsDir, this.testFile(test.id), before, test, (stored) => ({
+      ...stored,
+      templates: Math.max(test.templates ?? 0, TEMPLATES)
+    }))
+  }
+
+  /**
+   * Writes `item`'s new or changed secrets to the keychain under `owner`, each under a new slot, then `file` as `content`
+   * makes it from `item` without them, then drops slots the file no longer names. `before`: the file as it was.
+   */
+  private async writeSecured(owner: string, dir: string, file: string, before: StoredTest | undefined, item: TestCase, content: (stored: StoredTest) => object): Promise<void> {
     // A secret saved before keeps its slot, so saving a test as it is (say, with its last replay) writes nothing to the keychain.
     // By kind and value: a slot is named for its kind.
     const slotOf = new Map<string, string>()
     const key = (kind: string, value: string): string => `${kind}\n${value}`
     for (const slot of before ? slotsOf(before) : []) {
-      const value = await this.vault.get(account(test.id, slot)).catch(() => undefined)
+      const value = await this.vault.get(account(owner, slot)).catch(() => undefined)
       const kind = slot.startsWith('database') ? 'database' : 'fill'
       if (value !== undefined && !slotOf.has(key(kind, value))) slotOf.set(key(kind, value), slot)
     }
     const written: string[] = []
     const fresh = new Map<string, string>()
-    const stored = splitSecrets(test, (kind, value) => {
+    const stored = splitSecrets(item, (kind, value) => {
       const slot = slotOf.get(key(kind, value)) ?? `${kind}-${randomUUID().replaceAll('-', '').slice(0, 12)}`
       if (!slotOf.has(key(kind, value))) fresh.set(slot, value)
       slotOf.set(key(kind, value), slot)
@@ -201,20 +215,168 @@ export class Store {
     })
     try {
       for (const [slot, value] of fresh) {
-        await this.vault.set(account(test.id, slot), value).catch((err: Error) => {
+        await this.vault.set(account(owner, slot), value).catch((err: Error) => {
           throw new KeychainError(`Couldn't save a password or connection string to the keychain: ${err.message}`)
         })
         written.push(slot)
       }
-      await mkdir(this.testsDir, { recursive: true })
-      await writeWhole(this.testFile(test.id), JSON.stringify({ ...stored, templates: Math.max(test.templates ?? 0, TEMPLATES) }, null, 2))
+      await mkdir(dir, { recursive: true })
+      await writeWhole(file, JSON.stringify(content(stored), null, 2))
     } catch (err) {
-      await Promise.all(written.map((slot) => this.vault.delete(account(test.id, slot)).catch(() => undefined)))
+      await Promise.all(written.map((slot) => this.vault.delete(account(owner, slot)).catch(() => undefined)))
       throw err
     }
     const kept = new Set(slotsOf(stored))
     const unused = before ? slotsOf(before).filter((slot) => !kept.has(slot)) : []
-    await Promise.all(unused.map((slot) => this.vault.delete(account(test.id, slot)).catch(() => undefined)))
+    await Promise.all(unused.map((slot) => this.vault.delete(account(owner, slot)).catch(() => undefined)))
+  }
+
+  private get sharedDir(): string {
+    return join(this.root, 'shared')
+  }
+
+  private sharedFile(id: string): string {
+    return join(this.sharedDir, `${safeId(id)}.json`)
+  }
+
+  /**
+   * Every set of shared steps, by name, with their passwords from the keychain. One the keychain can't give is listed
+   * without them, and a damaged file is left out (see damagedShared), unless `strict`: then either fails, rather than
+   * run, export or save them without their passwords or steps.
+   * `only`: just these, by id, such as the ones a test uses, so others' trouble doesn't stop it.
+   */
+  async listShared(strict = false, only?: string[]): Promise<SharedSteps[]> {
+    const files = await readdir(this.sharedDir).catch(() => [] as string[])
+    // An id that can't name a file (from an edit) names none, so a step using it reads as using shared steps that are gone.
+    const wanted = only && new Set(only.map((id) => `${id}.json`))
+    const all = await Promise.all(
+      files
+        .filter((f) => f.endsWith('.json') && (!wanted || wanted.has(f)))
+        .map(async (f): Promise<SharedSteps | undefined> => {
+          const path = join(this.sharedDir, f)
+          let stored: StoredShared
+          try {
+            stored = JSON.parse(await readFile(path, 'utf8'))
+          } catch (err) {
+            // Deleted since it was listed.
+            if ((err as NodeJS.ErrnoException).code === 'ENOENT' || !strict) return undefined
+            // Named, so it can be fixed: the tests that use its steps can't run until it is.
+            throw new Error(`The shared steps file ${path} is damaged and can’t be read. Fix it, or restore it from a backup.`)
+          }
+          return this.openShared(stored).catch((err) => {
+            if (strict || !(err instanceof KeychainError)) throw err
+            return this.openShared(stored, async () => undefined)
+          })
+        })
+    )
+    return all.filter((s) => s !== undefined).sort((a, b) => a.name.localeCompare(b.name) || a.createdAt - b.createdAt)
+  }
+
+  /** Files in shared/ that can't be read as shared steps, by path, so the Shared steps tab can name them. */
+  async damagedShared(): Promise<string[]> {
+    const files = (await readdir(this.sharedDir).catch(() => [] as string[])).filter((f) => f.endsWith('.json'))
+    const damaged = await Promise.all(
+      files.map(async (f) => {
+        const path = join(this.sharedDir, f)
+        const text = await readFile(path, 'utf8').catch(() => undefined)
+        if (text === undefined) return undefined // deleted since it was listed
+        try {
+          JSON.parse(text)
+          return undefined
+        } catch {
+          return path
+        }
+      })
+    )
+    return damaged.filter((p) => p !== undefined)
+  }
+
+  /** Shared steps as stored, with their passwords; read as this version reads `{{name}}`s. */
+  private async openShared(stored: StoredShared, read?: (slot: string) => Promise<string | undefined>): Promise<SharedSteps> {
+    const owner = sharedOwner(stored.id)
+    const fromVault =
+      read ??
+      ((slot: string): Promise<string | undefined> =>
+        this.vault.get(account(owner, slot)).catch((err: Error) => {
+          throw new KeychainError(`Couldn't read a password from the keychain: ${err.message}`)
+        }))
+    const joined = await joinSecrets({ ...(stored as unknown as StoredTest), capture: { network: false, database: null } }, fromVault)
+    const { steps } = currentTemplates({ ...joined, templates: stored.templates })
+    return { id: stored.id, name: stored.name, steps: steps as Step[], createdAt: stored.createdAt }
+  }
+
+  /**
+   * Creates shared steps, or changes them, and so every test that uses them. `check` sees those tests and every set of shared
+   * steps as they'd be, and throws to refuse a change that would break one of the tests. A change to the steps clears those
+   * tests' replays, as they were of the old steps; a rename keeps them.
+   */
+  saveShared(
+    edit: { id?: string; name: string; steps: Step[] },
+    check: (users: TestCase[], all: SharedSteps[], before: SharedSteps[]) => void = () => undefined
+  ): Promise<SharedSteps> {
+    return this.serial(async () => {
+      // Others' trouble (a damaged file, say) doesn't stop it. The edited ones are read strictly: saving without a
+      // password the keychain couldn't give would drop it.
+      const all = await this.listShared()
+      const was = edit.id === undefined ? undefined : (await this.listShared(true, [edit.id]))[0]
+      if (edit.id !== undefined && !was) throw new Error('Those shared steps no longer exist.')
+      const others = all.filter((s) => s.id !== edit.id)
+      const name = uniqueName(oneLine(String(edit.name ?? '')), others, (n) => `Shared steps are already called “${n}”.`)
+      // A password this computer's keychain doesn't have, left empty in the editor, keeps naming the slot it's in elsewhere.
+      if (was) {
+        const secretFills = was.steps.filter((s) => s.type === 'fill' && s.secret)
+        edit.steps.forEach((s, i) => {
+          if (s.type !== 'fill' || !s.secret || s.value) return
+          const sameTime = secretFills.filter((w) => w.at === s.at)
+          const inPlace = was.steps[i]
+          const prior = sameTime.length === 1 ? sameTime[0] : inPlace?.type === 'fill' && inPlace.secret && inPlace.selector === s.selector ? inPlace : undefined
+          if (prior) keepUnresolved(prior, s)
+        })
+      }
+      const saved: SharedSteps = { id: was?.id ?? Store.newId(), name, steps: edit.steps, createdAt: was?.createdAt ?? Date.now() }
+      const users = was ? await this.sharedUsers(saved.id) : []
+      check(users, [...others, saved], all)
+      const owner = sharedOwner(saved.id)
+      const before = await readFile(this.sharedFile(saved.id), 'utf8')
+        .then((text) => ({ ...(JSON.parse(text) as StoredTest), capture: { network: false, database: null } }) as StoredTest)
+        .catch(() => undefined)
+      const asTest = { ...saved, capture: { network: false, database: null } } as unknown as TestCase
+      await this.writeSecured(owner, this.sharedDir, this.sharedFile(saved.id), before, asTest, (stored) => ({
+        id: saved.id,
+        name: saved.name,
+        steps: stored.steps,
+        createdAt: saved.createdAt,
+        templates: TEMPLATES
+      }))
+      if (was && sortedJson(was.steps) !== sortedJson(saved.steps)) {
+        for (const { replays, ...test } of users) if (replays) await this.writeTest(test)
+      }
+      return saved
+    })
+  }
+
+  /** Deletes shared steps no test uses. Ones in use stay, so no test is broken by accident. */
+  deleteShared(id: string): Promise<void> {
+    return this.serial(async () => {
+      const users = (await this.listStored()).filter((t) => usesShared(t.steps, id))
+      if (users.length) {
+        const names = users.map((t) => `“${t.name}”`).join(', ')
+        throw new Error(
+          `${users.length === 1 ? 'A test uses' : `${users.length} tests use`} these shared steps: ${names}. Remove them from ${users.length === 1 ? 'it' : 'those tests'} first.`
+        )
+      }
+      const stored = await readFile(this.sharedFile(id), 'utf8')
+        .then((text) => ({ ...(JSON.parse(text) as StoredTest), capture: { network: false, database: null } }) as StoredTest)
+        .catch(() => undefined)
+      await rm(this.sharedFile(id), { force: true })
+      if (stored) await Promise.all(slotsOf(stored).map((slot) => this.vault.delete(account(sharedOwner(id), slot)).catch(() => undefined)))
+    })
+  }
+
+  /** The tests that use the shared steps, with their secrets; for use inside the queue. */
+  private async sharedUsers(id: string): Promise<TestCase[]> {
+    const stored = (await this.listStored()).filter((t) => usesShared(t.steps, id))
+    return Promise.all(stored.map((t) => this.loadTest(t.id, t)))
   }
 
   /**
@@ -308,9 +470,16 @@ export class Store {
    * Saves changes from the editor. If they change what a replay runs, its replays were of the old test, so they go.
    * Copies of files no step uploads any more go too.
    */
-  editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'screen' | 'steps' | 'noConsoleErrors' | 'startState' | 'data' | 'mocks'>): Promise<TestCase> {
-    // Queued, so a replay finishing as the edit is saved can't write the old steps back.
+  editTest(
+    id: string,
+    fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'screen' | 'steps' | 'noConsoleErrors' | 'startState' | 'data' | 'mocks'>,
+    /** Throws to refuse the edit, given the shared steps as they are when it's saved, for a test that uses some. */
+    checkShared?: (shared: SharedSteps[]) => void
+  ): Promise<TestCase> {
+    // Queued, so a replay finishing as the edit is saved can't write the old steps back,
+    // and shared steps it uses can't change or go between its check and its save.
     return this.serial(async () => {
+      if (checkShared) checkShared(await this.listShared(true, sharedIds(fields.steps)))
       // The edit says whether the test checks for console errors, which state it starts from, its screen, its data and its mocks; leaving one out drops it.
       const saved = await this.loadTest(id)
       const { replays, noConsoleErrors: _check, startState: _state, screen: _screen, data: _data, mocks: _mocks, ...test } = saved
@@ -416,13 +585,22 @@ export class Store {
   }
 
   /**
-   * Adds how a replay of `ran` went to the test's history. Skipped if the test was deleted or its steps, browser,
-   * screen, console check, start state, data or mocks changed while it ran, as the result would describe a test it no longer is.
+   * Adds how a replay of `ran` (with the shared steps it uses in place, the test's own steps being `own`) went to the test's history. Skipped if the test
+   * was deleted or its steps, the shared steps it uses, browser, screen, console check, start state, data or mocks changed while
+   * it ran, as the result would describe a test it no longer is.
    */
-  saveReplay(id: string, ran: RunFields, replay: PastReplay): Promise<void> {
+  saveReplay(id: string, ran: RunFields, replay: PastReplay, own?: TestStep[]): Promise<void> {
     return this.serial(async () => {
       const test = await this.loadTest(id).catch(() => undefined)
-      if (!test || !sameRun(test, ran)) return
+      if (!test) return
+      const steps = usesAnyShared(test.steps)
+        ? await this.listShared(false, sharedIds(test.steps))
+            .then((shared) => expandSteps(test.steps, shared).steps)
+            .catch(() => undefined)
+        : test.steps
+      if (!steps || !sameRun({ ...test, steps }, ran)) return
+      // Its result numbers the test's own steps, so they must be the same too, not only what they run.
+      if (own && sortedJson(own) !== sortedJson(test.steps)) return
       await this.writeTest({ ...test, replays: addReplay(test.replays, keptReplay(replay)) })
     })
   }
@@ -805,6 +983,18 @@ function replacements(r: Report): number[] {
   if (r.source !== 'replay' || !r.testId) return []
   return r.steps.flatMap((s, i) => (s.type === 'screenshot' && s.result?.ok === false && r.shots?.[i]?.actual && r.comparedWith?.[i] ? [i] : []))
 }
+/** A file in shared/: shared steps with their passwords replaced by keychain slots, as in a test file. */
+interface StoredShared {
+  id: string
+  name: string
+  steps: StoredTest['steps']
+  createdAt: number
+  templates?: number
+}
+
+/** Whose keychain entries a set of shared steps' passwords are, apart from any test's. */
+const sharedOwner = (id: string): string => `shared-${safeId(id)}`
+
 
 /**
  * A CSV file chosen in the editor, read as a test's data (see parseCsv). It must be UTF-8 text, as spreadsheet apps
@@ -985,7 +1175,7 @@ export function currentTemplates(test: TestCase): TestCase {
   const before = test.templates ?? 1
   const escapePlain = (t: string): string => t.replace(new RegExp(String.raw`(\\*)${PLAIN_NAME}`, 'g'), (whole, slashes: string) => `${slashes}\\${whole}`)
   const literalBackslashes = (t: string): string => t.replace(new RegExp(String.raw`(\\+)(?=${PLAIN_NAME})`, 'g'), (s) => s + s)
-  const steps = test.steps.map((s): Step => {
+  const steps = test.steps.map((s): TestStep => {
     if (s.type === 'fill' && !s.secret) return { ...s, value: escapeRandomNames(before < 2 ? escapePlain(s.value) : s.value) }
     if (s.type === 'check' || s.type === 'query') return { ...s, expected: escapeRandomNames(before < 2 ? literalBackslashes(s.expected) : s.expected) }
     return s

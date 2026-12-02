@@ -1,4 +1,4 @@
-import type { DbConfig, Step, TestCase } from '../shared/types'
+import type { DbConfig, RunnableTest, Step, TestCase, TestStep } from '../shared/types'
 
 /** Where a test's passwords and connection string live, out of its file: the OS keychain, or memory in tests. */
 export interface SecretVault {
@@ -53,7 +53,7 @@ export class MemoryVault implements SecretVault {
 type Slot = string
 
 /** A test as written to its file: secret values are replaced by the slot that holds them. */
-export type StoredStep = Step | (Omit<Extract<Step, { type: 'fill' }>, 'value'> & { value?: undefined; keychain: Slot })
+export type StoredStep = TestStep | (Omit<Extract<Step, { type: 'fill' }>, 'value'> & { value?: undefined; keychain: Slot })
 export type StoredDb = DbConfig | (Omit<DbConfig, 'connectionString'> & { connectionString?: undefined; keychain: Slot })
 export type StoredTest = Omit<TestCase, 'steps' | 'capture'> & {
   steps: StoredStep[]
@@ -114,7 +114,7 @@ export function hasPlainSecrets(stored: StoredTest): boolean {
 /** A stored test with its secrets read back. One missing from this computer's keychain is empty, and marked as missing. */
 export async function joinSecrets(stored: StoredTest, read: (slot: Slot) => Promise<string | undefined>): Promise<TestCase> {
   const steps = await Promise.all(
-    stored.steps.map(async (s): Promise<Step> => {
+    stored.steps.map(async (s): Promise<TestStep> => {
       if (!('keychain' in s)) return s
       const { keychain, ...rest } = s
       const value = await read(keychain)
@@ -135,7 +135,7 @@ export async function joinSecrets(stored: StoredTest, read: (slot: Slot) => Prom
 }
 
 /** What of the test was opened without its secret, as this computer's keychain doesn't have it, such as "the password typed in step 3". */
-export function missingSecrets(test: TestCase): string[] {
+export function missingSecrets(test: TestCase | RunnableTest): string[] {
   const missing = test.steps.flatMap((s, i) => (unresolved.has(s) ? [`the password typed in step ${i + 1}`] : []))
   if (test.capture.database && unresolved.has(test.capture.database)) missing.push('the database connection string')
   return missing

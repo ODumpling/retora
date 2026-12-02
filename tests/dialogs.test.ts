@@ -7,7 +7,7 @@ import { Controller, validateEdit } from '../src/main/controller'
 import type { CdpSession } from '../src/main/cdp'
 import { answerDialogs, replay } from '../src/main/replayer'
 import { describeStep, nextDialogStep } from '../src/shared/steps'
-import type { Step, TestCase } from '../src/shared/types'
+import type { RunnableTest, Step, TestCase } from '../src/shared/types'
 import { MemoryVault } from '../src/main/secrets'
 import { Store } from '../src/main/store'
 import { startFixture } from './fixture'
@@ -114,7 +114,7 @@ describe('record and replay dialogs in Chrome', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
-  async function record(): Promise<TestCase> {
+  async function record(): Promise<RunnableTest> {
     const c = controller()
     await c.startRecording({ name: 'Rename the mug', startUrl: site.url + 'dialogs', browser: 'chrome', capture: { network: false, database: null } })
     const page = lastHandle!.page!

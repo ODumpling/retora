@@ -192,6 +192,28 @@ export interface ShotImages {
   diff?: string
 }
 
+/**
+ * A run of steps saved once under a name, such as "Log in", for many tests to use. Tests refer to it rather than
+ * copy it, so a change to it applies to every test that uses it; replays and exports run its steps in place.
+ */
+export interface SharedSteps {
+  id: string
+  name: string
+  /** Plain steps: shared steps don't use other shared steps. */
+  steps: Step[]
+  createdAt: number
+}
+
+/** In a saved test, runs a set of shared steps in its place. */
+export interface UseSharedStep {
+  type: 'shared'
+  sharedId: string
+  at: number
+}
+
+/** A step of a saved test: a step, or shared steps run in its place. */
+export type TestStep = Step | UseSharedStep
+
 /** A point in an element's box, as fractions of its width and height from its top left: { x: 0.5, y: 0.5 } is its centre. */
 export interface BoxPoint {
   x: number
@@ -452,7 +474,8 @@ export interface TestCase {
   browser: BrowserKind
   /** Screen size or device the test records and replays at. Missing: the browser's own window size. */
   screen?: ScreenSize
-  steps: Step[]
+  /** May use shared steps; replays and exports run their steps in place (see RunnableTest). */
+  steps: TestStep[]
   capture: CaptureOptions
   /**
    * Name of a saved browser state to start from, such as a signed-in user, instead of logging in.
@@ -476,6 +499,9 @@ export interface TestCase {
   /** Responses a replay serves in place of the real ones. Missing: none, as in tests saved before mocks existed. */
   mocks?: MockResponse[]
 }
+
+/** A test with the shared steps it uses in place, as replays and exports run it. */
+export type RunnableTest = Omit<TestCase, 'steps'> & { steps: Step[] }
 
 /**
  * Rows of values a test replays once per row of, from a CSV file whose header row names the columns. Each column is
@@ -667,7 +693,8 @@ export interface RecordFinishRequest {
   saveTest?: boolean
 }
 
-export type RecordFinishResult = { kind: 'test'; test: TestCase } | { kind: 'report'; report: ReportSummary; test?: TestCase }
+/** A recording's steps are plain steps: it can't run shared steps until it's edited. */
+export type RecordFinishResult = { kind: 'test'; test: RunnableTest } | { kind: 'report'; report: ReportSummary; test?: RunnableTest }
 
 /** A saved test as changed in the editor. The first step always opens `startUrl`. */
 export interface TestEdit {
@@ -676,7 +703,7 @@ export interface TestEdit {
   browser: BrowserKind
   /** Missing or null: the browser's own size. */
   screen?: ScreenSize | null
-  steps: Step[]
+  steps: TestStep[]
   noConsoleErrors?: boolean
   /** Saved state to start from; missing to start from an empty browser. */
   startState?: string
@@ -684,6 +711,13 @@ export interface TestEdit {
   data?: TestData
   /** Responses a replay serves in place of the real ones; missing for none. */
   mocks?: MockResponse[]
+}
+
+/** Shared steps as saved from their editor, or from a test's steps; no id for new ones. */
+export interface SharedStepsEdit {
+  id?: string
+  name: string
+  steps: Step[]
 }
 
 export interface ReplayRequest {

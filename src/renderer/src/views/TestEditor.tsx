@@ -3,15 +3,16 @@ import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
 import { isStateMatch, PAGE, PAGE_URL, unknownRandomText } from '../../../shared/checks'
 import { GENERATED_NAMES, generatedKind, isUnknownRandom } from '../../../shared/generated'
 import { namesUsed } from '../../../shared/queries'
-import { frameName, runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
-import type { BrowserKind, CheckMatch, ScreenSize, ShotRegion, Step, TestCase, TestData, TestEdit, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
+import { describeStep, frameName, runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
+import { typedSteps } from '../../../shared/sharedSteps'
+import type { BrowserKind, CheckMatch, ScreenSize, SharedSteps, ShotRegion, Step, TestCase, TestData, TestEdit, TestStep, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
 import { regionCount, shotTarget, type ShotStep } from '../../../shared/screenshots'
 import { RegionEditor, RegionList } from '@/components/RegionEditor'
 import { validateScreen } from '../../../shared/screens'
 import { formatBytes } from '../../../shared/uploads'
 import { api, errorText } from '@/lib/app'
 import { endGroup, historyKey, record, redo, startHistory, undo } from '@/lib/history'
-import { ErrorText, Field, StatePicker, StepTag, useSavedStates } from '@/components/common'
+import { ErrorText, Field, FormDialog, StatePicker, StepTag, useSavedStates } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -45,7 +46,7 @@ interface Draft {
   /** Rows of a CSV file the test replays once per row of; null for none. */
   data: TestData | null
   /** Rows keep their key when moved, so inputs keep focus. */
-  rows: { key: number; step: Step }[]
+  rows: { key: number; step: TestStep }[]
   /** Responses a replay serves in place of the site's, as typed. */
   mocks: MockDraft[]
 }
@@ -57,12 +58,16 @@ export function TestEditor(props: {
   variables: string[]
   /** For naming the environments a saved state is kept for. */
   suites: TestSuite[]
+  /** Every set of shared steps, to show the ones the test uses and add others. */
+  shared: SharedSteps[]
+  /** Reloads the shared steps, after some are saved from this test's steps. */
+  onSharedChange: () => Promise<unknown>
   onClose: () => void
   onSaved: (t: TestCase) => Promise<void>
   /** Reports unsaved changes, and a save under way, so navigation can ask or wait. */
   onState: (s: { dirty: boolean; saving: boolean }) => void
 }) {
-  const { test, variables, onClose, onSaved, onState } = props
+  const { test, variables, shared, onClose, onSaved, onState } = props
   // Every edit goes on an undo history, which lasts until the editor closes (on save, too).
   const [history, setHistory] = useState(() =>
     startHistory<Draft>({
@@ -87,7 +92,9 @@ export function TestEditor(props: {
   const section = useRef<HTMLElement>(null)
   const states = useSavedStates()
   const steps = rows.map((r) => r.step)
-  const tabs = usesTabs(steps)
+  const tabs = usesTabs(typedSteps(steps, shared))
+  /** Steps being saved as shared steps, by row index, and the name for them. */
+  const [sharing, setSharing] = useState<{ name: string; from: number; to: number } | null>(null)
   const [saving, setSaving] = useState(false)
   /** Files being copied for upload steps; saving waits for them, or the edit would save without them and drop the copies. */
   const [copying, setCopying] = useState(0)
@@ -114,9 +121,13 @@ export function TestEditor(props: {
    * the data, captured by an earlier step, nor generated; `random` lists `{{random.…}}` names Retora doesn't generate.
    */
   const captured = new Set<string>([...variables, ...(data?.columns ?? [])])
-  const unknown = steps.map((s) => {
+  const unknownIn = (s: Step): string[] => {
     if (s.type === 'capture') captured.add(s.name)
-    const names = namesUsed(s, test.capture.database?.kind).filter((n) => !captured.has(n) && !generatedKind(n))
+    return namesUsed(s, test.capture.database?.kind).filter((n) => !captured.has(n) && !generatedKind(n))
+  }
+  const unknown = steps.map((s) => {
+    // Shared steps run in place: their names are checked here as this test gives them, and their captures count for later steps.
+    const names = s.type === 'shared' ? [...new Set((shared.find((x) => x.id === s.sharedId)?.steps ?? []).flatMap(unknownIn))] : unknownIn(s)
     return { random: names.filter(isUnknownRandom), uncaptured: names.filter((n) => !isUnknownRandom(n)) }
   })
   const uncaptured = unknown.map((u) => u.uncaptured)
@@ -127,7 +138,7 @@ export function TestEditor(props: {
     change(
       (d) =>
         d.rows.some((r) => r.key === key)
-          ? { ...d, rows: d.rows.map((r) => (r.key === key ? { ...r, step: { ...r.step, ...patch, ...('selector' in patch ? { fallbacks: undefined } : {}), ...('target' in patch ? { targetFallbacks: undefined } : {}) } as Step } : r)) }
+          ? { ...d, rows: d.rows.map((r) => (r.key === key ? { ...r, step: { ...r.step, ...patch, ...('selector' in patch ? { fallbacks: undefined } : {}), ...('target' in patch ? { targetFallbacks: undefined } : {}) } as TestStep } : r)) }
           : d,
       // Picking a match, files or a dialog's answer, or drawing or removing an ignored region, is one edit; typing into a
       // field is one edit until something else changes.
@@ -140,6 +151,24 @@ export function TestEditor(props: {
       return { ...d, rows: next }
     })
   const remove = (i: number): void => change((d) => ({ ...d, rows: d.rows.filter((_, j) => j !== i) }))
+  /** A key no row has, for a row added. */
+  const newKey = (d: Draft): number => Math.max(-1, ...d.rows.map((r) => r.key)) + 1
+  const addShared = (sharedId: string): void =>
+    change((d) => ({ ...d, rows: [...d.rows, { key: newKey(d), step: { type: 'shared', sharedId, at: 0 } }] }))
+  /** Saves the picked steps as shared steps, and uses them in their place. The test itself is saved with Save changes. */
+  const saveShared = async (): Promise<void> => {
+    const { name: sharedName, from, to } = sharing!
+    const picked = steps.slice(from, to + 1)
+    if (picked.some((s) => s.type === 'shared')) throw new Error('Pick steps that don’t already run shared steps.')
+    const created = await api.invoke<SharedSteps>('shared:save', { name: sharedName, steps: picked })
+    await props.onSharedChange()
+    change((d) => ({
+      ...d,
+      rows: [...d.rows.slice(0, from), { key: newKey(d), step: { type: 'shared', sharedId: created.id, at: picked[0].at } }, ...d.rows.slice(to + 1)]
+    }))
+    setSharing(null)
+  }
+  const stepNumbers = (from: number): number[] => rows.slice(from).map((_, i) => from + i)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -259,10 +288,14 @@ export function TestEditor(props: {
                 <span className="w-5 shrink-0 pt-1.5 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>
                 <span className="flex flex-col items-center gap-1 pt-1">
                   <StepTag step={s} />
-                  {tabs && runsInTab(s) && <span className="text-[11px] text-muted-foreground">Tab {(s.tab ?? 0) + 1}</span>}
+                  {tabs && s.type !== 'shared' && runsInTab(s) && <span className="text-[11px] text-muted-foreground">Tab {(s.tab ?? 0) + 1}</span>}
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
-                  <StepFields first={i === 0} testId={test.id} step={s} onChange={(p) => update(key, p)} onCopying={(by) => setCopying((n) => n + by)} />
+                  {s.type === 'shared' ? (
+                    <SharedSummary shared={shared.find((x) => x.id === s.sharedId)} tabs={tabs} />
+                  ) : (
+                    <StepFields first={i === 0} testId={test.id} step={s} onChange={(p) => update(key, p)} onCopying={(by) => setCopying((n) => n + by)} />
+                  )}
                   {uncaptured[i].length > 0 && (
                     <p className="text-[12.5px] text-destructive" role="status">
                       {uncaptured[i].map((n) => `{{${n}}}`).join(', ')}{' '}
@@ -271,6 +304,7 @@ export function TestEditor(props: {
                         : `aren’t suite variables${data ? ' or columns of the data' : ''}, and no earlier step captures them`}
                       .
                       {s.type === 'fill' && ` To type it as it is, write \\{{${uncaptured[i][0]}}}.`}
+                      {s.type === 'shared' && ' The shared steps use it; move this step after a step that captures it.'}
                     </p>
                   )}
                   {unknown[i].random.length > 0 && (
@@ -310,10 +344,96 @@ export function TestEditor(props: {
               </li>
             ))}
           </ol>
+          <div className="flex flex-wrap items-center gap-2 border-t bg-muted px-4 py-3">
+            {shared.length > 0 && (
+              <Select value="" onValueChange={addShared}>
+                <SelectTrigger size="sm" className="w-60 bg-card" aria-label="Add shared steps">
+                  <SelectValue placeholder="Add shared steps…" />
+                </SelectTrigger>
+                <SelectContent>
+                  {shared.map((x) => (
+                    <SelectItem key={x.id} value={x.id}>
+                      {x.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={saving || rows.length < 2}
+              onClick={() => setSharing({ name: '', from: 1, to: rows.length - 1 })}
+            >
+              Save steps as shared…
+            </Button>
+          </div>
         </Panel>
         <MocksEditor drafts={mocks} disabled={saving} onChange={(fn, group) => change((d) => ({ ...d, mocks: fn(d.mocks) }), group)} />
       </form>
+      <FormDialog
+        open={sharing !== null}
+        onOpenChange={(o) => !o && setSharing(null)}
+        title="Save steps as shared"
+        description="Other tests can then run them too. Tests run the shared steps as they are when they run, so a change to them applies to every test that uses them. They’re saved now; this test runs them in place of the steps you pick once you save it."
+        submit="Save shared steps"
+        canSubmit={!!sharing?.name.trim()}
+        onSubmit={saveShared}
+      >
+        <Field label="Name">
+          <Input autoFocus required value={sharing?.name ?? ''} onChange={(e) => setSharing({ ...sharing!, name: e.target.value })} placeholder="Log in" />
+        </Field>
+        <div className="flex gap-3">
+          <StepNumberSelect
+            label="From step"
+            value={sharing?.from ?? 1}
+            options={stepNumbers(1)}
+            onChange={(from) => setSharing({ ...sharing!, from, to: Math.max(from, sharing!.to) })}
+          />
+          <StepNumberSelect label="To step" value={sharing?.to ?? 1} options={stepNumbers(sharing?.from ?? 1)} onChange={(to) => setSharing({ ...sharing!, to })} />
+        </div>
+        <p className="text-xs text-muted-foreground">They can’t include steps that upload files, screenshot checks, or steps that already run shared steps.</p>
+      </FormDialog>
     </section>
+  )
+}
+
+function StepNumberSelect(props: { label: string; value: number; options: number[]; onChange: (index: number) => void }) {
+  const id = useId()
+  return (
+    <Field label={props.label} htmlFor={id} className="flex-1">
+      <Select value={String(props.value)} onValueChange={(v) => props.onChange(Number(v))}>
+        <SelectTrigger id={id} className="w-full">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {props.options.map((i) => (
+            <SelectItem key={i} value={String(i)}>
+              {i + 1}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+}
+
+/** Shared steps a test runs: their name and what they do. They're changed on the Shared steps tab. */
+function SharedSummary({ shared, tabs }: { shared: SharedSteps | undefined; tabs: boolean }) {
+  if (!shared) return <span className="pt-1 text-destructive">These shared steps can’t be found: they were deleted, or their file can’t be read. If they were deleted, remove this step.</span>
+  return (
+    <div className="flex flex-col gap-1 pt-1">
+      <span className="font-semibold">Runs the shared steps “{shared.name}”</span>
+      <ol className="list-decimal pl-5 text-[12.5px] text-muted-foreground">
+        {shared.steps.map((x, j) => (
+          <li key={j} className="break-all">
+            {describeStep(x, tabs)}
+          </li>
+        ))}
+      </ol>
+      <span className="text-xs text-muted-foreground">Change them on the Shared steps tab; a change applies to every test that runs them.</span>
+    </div>
   )
 }
 
@@ -361,7 +481,7 @@ function WaitField({ step, onChange }: { step: Step; onChange: (waitMs: number |
 const DIALOG_LABEL = { alert: 'Alert', confirm: 'Confirm', prompt: 'Prompt' } as const
 
 /** The editable fields of one step. The first step opens the start URL, so only its wait can change. */
-function StepFields({
+export function StepFields({
   first,
   testId,
   step,

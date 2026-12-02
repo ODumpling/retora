@@ -7,7 +7,7 @@ import { MemoryVault } from '../src/main/secrets'
 import { validateEdit } from '../src/main/controller'
 import { Store } from '../src/main/store'
 import { HISTORY_LIMIT } from '../src/shared/replays'
-import type { PastReplay, NetworkEntry, Report, Step, TestCase } from '../src/shared/types'
+import type { PastReplay, NetworkEntry, Report, Step, TestCase, TestStep } from '../src/shared/types'
 
 let dir: string
 let store: Store
@@ -85,7 +85,7 @@ describe('replay history', () => {
 
   it('drops it when an edit changes what a replay runs', async () => {
     await store.saveReplay(test.id, test, last)
-    const steps: Step[] = [...test.steps, { type: 'click', selector: '#buy', at: 1 }]
+    const steps: TestStep[] = [...test.steps, { type: 'click', selector: '#buy', at: 1 }]
     expect((await store.editTest(test.id, { name: 'Renamed', startUrl: test.startUrl, browser: test.browser, steps })).replays).toBeUndefined()
     expect((await store.getTest(test.id)).replays).toBeUndefined()
     await store.saveReplay(test.id, { ...test, steps }, last)
@@ -123,7 +123,7 @@ describe('replay history', () => {
   })
 
   it('skips a result for steps or a browser the test no longer has, or a deleted test', async () => {
-    const steps: Step[] = [...test.steps, { type: 'click', selector: '#buy', at: 1 }]
+    const steps: TestStep[] = [...test.steps, { type: 'click', selector: '#buy', at: 1 }]
     await store.editTest(test.id, { name: test.name, startUrl: test.startUrl, browser: test.browser, steps })
     await store.saveReplay(test.id, test, last)
     expect((await store.getTest(test.id)).replays).toBeUndefined()
@@ -247,8 +247,8 @@ describe('updating selectors after a backup found the element', () => {
 })
 
 describe('copies of uploaded files', () => {
-  const uploading = (files: Extract<Step, { type: 'upload' }>['files']): Step[] => [test.steps[0], { type: 'upload', selector: '#docs', files, at: 1 }]
-  const edit = (steps: Step[]) => store.editTest(test.id, { name: test.name, startUrl: test.startUrl, browser: test.browser, steps })
+  const uploading = (files: Extract<Step, { type: 'upload' }>['files']): TestStep[] => [test.steps[0], { type: 'upload', selector: '#docs', files, at: 1 }]
+  const edit = (steps: TestStep[]) => store.editTest(test.id, { name: test.name, startUrl: test.startUrl, browser: test.browser, steps })
 
   it('keeps names differing only in case apart, as macOS and Windows disks don’t', async () => {
     const content = Buffer.from('Q3 numbers')

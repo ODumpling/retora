@@ -4,7 +4,8 @@ import { generatedSummary } from '../shared/generated'
 import { findPlace, placePath, type FoundPlace } from '../shared/places'
 import { passedOnRetry, stepList } from '../shared/steps'
 import { suiteRunResult, suiteTests } from '../shared/suiteRun'
-import type { ReplayResult, RowResult, SuiteRunDone, TestCase, TestEnvironment, TestSuite } from '../shared/types'
+import { typedSteps } from '../shared/sharedSteps'
+import type { ReplayResult, RowResult, SharedSteps, SuiteRunDone, TestCase, TestEnvironment, TestSuite } from '../shared/types'
 import { rowList, rowsOutcome, rowSummary, valuesOf } from '../shared/data'
 import { maskTypedPasswords } from './controller'
 
@@ -158,6 +159,8 @@ export function planRun(test: string, options: RunOptions, tests: TestCase[], su
 
 export interface CliDeps {
   listTests(): Promise<TestCase[]>
+  /** Shared steps tests use, to mask the passwords typed in them. */
+  listShared?(): Promise<SharedSteps[]>
   listSuites(): Promise<TestSuite[]>
   replayTest(id: string, environmentId?: string): Promise<ReplayResult>
   /** Posts a suite run to the suite's Slack webhook, if it has one; resolves with whether it posted. */
@@ -204,7 +207,7 @@ const status = (r: TestRun): 'passed' | 'failed' | 'error' => (!r.result ? 'erro
 const count = (runs: TestRun[], s: ReturnType<typeof status>): number => runs.filter((r) => status(r) === s).length
 
 /** What a replay's result says, as printed: passed, failed at a step, or couldn't run; for a test with data, in how many rows. */
-function describeResult(result: ReplayResult, test: TestCase): string {
+function describeResult(result: ReplayResult, test: TestCase, shared: SharedSteps[]): string {
   if (result.rows) {
     const failed = result.rows.filter((r) => !r.ok).map((r) => r.row)
     return `${failed.length ? 'Failed' : 'Passed'}${rowsOutcome(result.rows)}${failed.length ? `: ${rowList(failed)}` : ''}.`
@@ -214,7 +217,7 @@ function describeResult(result: ReplayResult, test: TestCase): string {
   if (result.ok) return `Passed${result.retried?.length ? ` after retrying ${stepList(result.retried)}` : ''}${checks}.`
   const failed = result.failedStepIndex
   // An error can quote a typed password, e.g. a check that read the password field; CI logs keep output.
-  const error = maskTypedPasswords(result.error ?? 'unknown error', test.steps)
+  const error = maskTypedPasswords(result.error ?? 'unknown error', typedSteps(test.steps, shared))
   if (failed === undefined) return `Could not run: ${error}`
   const afterRetry = result.retried?.includes(failed) ? ' after a retry' : ''
   return `Failed at step ${failed + 1}${afterRetry}${checks}: ${error}${passedOnRetry(result.retried, failed)}`
@@ -256,9 +259,11 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
   }
   let plan: RunPlan
   let suites: TestSuite[]
+  let shared: SharedSteps[] = []
   try {
     const tests = await deps.listTests()
     suites = await deps.listSuites()
+    shared = (await deps.listShared?.().catch(() => [])) ?? []
     plan = planRun(query, options, tests, suites)
   } catch (err) {
     deps.err((err as Error).message)
@@ -287,7 +292,7 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     }
     // Each row of the test's data, with its values, then how the rows went.
     const rows = result.rows?.map((row): RowRun => {
-      const message = `Row ${row.row} of ${result.rows!.length} (${rowSummary(valuesOf(row, test.data))}): ${describeResult(row, test)}`
+      const message = `Row ${row.row} of ${result.rows!.length} (${rowSummary(valuesOf(row, test.data))}): ${describeResult(row, test, shared)}`
       const report = row.reportId ? deps.reportPath(row.reportId) : undefined
       deps.out(message)
       if (row.generated?.length) deps.out(`  Generated ${generatedSummary(row.generated)}.`)
@@ -295,7 +300,7 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
       else if (!row.ok) deps.err(`  Row ${row.row}’s report could not be saved.`)
       return { result: row, message, ...(report ? { report } : {}) }
     })
-    const message = describeResult(result, test)
+    const message = describeResult(result, test, shared)
     const report = result.reportId ? deps.reportPath(result.reportId) : undefined
     deps.out(message)
     // Which steps' selectors missed, so they can be updated.

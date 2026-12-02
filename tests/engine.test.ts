@@ -2219,7 +2219,7 @@ describe('record → judge → replay in Chrome', () => {
           { type: 'check', selector: '#status', expected: 'Paid', match: 'contains', at: 2, frame } as unknown as Step,
           { type: 'request', method: 'POST', url: '/api/pay', status: 200, at: 3, frame } as unknown as Step
         ]
-      }).steps.map((s) => s.frame)
+      }).steps.map((s) => (s as Step).frame)
     expect(edited(['#card', 'iframe[title="Security code"]'])).toEqual([undefined, ['#card', 'iframe[title="Security code"]'], ['#card', 'iframe[title="Security code"]'], undefined])
     for (const bad of ['#card', [], ['#card', ''], ['#card', 3]]) expect(edited(bad)).toEqual([undefined, undefined, undefined, undefined])
   })
