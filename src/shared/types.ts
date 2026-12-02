@@ -261,6 +261,8 @@ export interface TestSuite {
   variables?: SuiteVariable[]
   /** When the suite runs by itself while Retora is open. Missing: only when asked. */
   schedule?: SuiteSchedule
+  /** Where to post when a run of the suite, or of one of its groups, has failures. Missing: no alerts. */
+  slack?: SlackAlerts
 }
 
 /** When a suite runs by itself, such as weekdays at 07:00 against Staging. Times are the computer's local time. */
@@ -282,8 +284,6 @@ export interface SuiteRunState {
   total: number
   /** How many run at once. */
   atOnce: number
-  /** Where to post when a run of the suite, or of one of its groups, has failures. Missing: no alerts. */
-  slack?: SlackAlerts
 }
 
 /** A Slack incoming webhook a suite posts to after a run. */

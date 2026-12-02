@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { findTest, junitXml, parseCliArgs, planRun, runCli, samePath, USAGE, type CliDeps, type RunOptions } from '../src/main/cli'
-import type { ReplayResult, TestCase, TestSuite } from '../src/shared/types'
+import type { ReplayResult, SuiteRunDone, TestCase, TestSuite } from '../src/shared/types'
 
 const test = (id: string, name: string): TestCase => ({
   id,
@@ -245,7 +245,7 @@ describe('planRun', () => {
 })
 
 describe('runCli with a suite', () => {
-  const runSuite = async (options: RunOptions, results: Record<string, ReplayResult | Error>, query = '') => {
+  const runSuite = async (options: RunOptions, results: Record<string, ReplayResult | Error>, query = '', alertSuiteRun?: CliDeps['alertSuiteRun']) => {
     const out: string[] = []
     const err: string[] = []
     const replayed: [string, string | undefined][] = []
@@ -269,7 +269,8 @@ describe('runCli with a suite', () => {
       },
       out: (l) => out.push(l),
       err: (l) => err.push(l),
-      now: () => clock
+      now: () => clock,
+      ...(alertSuiteRun ? { alertSuiteRun } : {})
     }
     const code = await runCli({ command: 'run', test: query, options }, deps)
     return { code, out, err, replayed, files }
@@ -378,6 +379,76 @@ describe('runCli with a suite', () => {
     const failed: ReplayResult = { ok: false, error: 'Gone', failedStepIndex: 0, reportId: 'r1' }
     expect((await runSuite({ suite: 'Farm House' }, { t3: failed, t1: new Error('EACCES') })).code).toBe(1)
     expect((await runSuite({ suite: 'Farm House', junit: '/locked/j.xml' }, { t3: failed })).code).toBe(1)
+  })
+})
+
+describe('runCli Slack alerts', () => {
+  const failed: ReplayResult = { ok: false, error: 'Expected “£1” but saw “£2”', failedStepIndex: 2, reportId: 'r1', checks: { passed: 0, total: 1 } }
+  const run = async (options: RunOptions, results: Record<string, ReplayResult | Error>, alert: (run: SuiteRunDone) => Promise<boolean>, query = '') => {
+    const out: string[] = []
+    const err: string[] = []
+    const deps: CliDeps = {
+      listTests: async () => saved,
+      listSuites: async () => [farm],
+      replayTest: async (id) => {
+        const r = results[id] ?? { ok: true }
+        if (r instanceof Error) throw r
+        return r
+      },
+      alertSuiteRun: alert,
+      reportPath: (id) => `/data/reports/${id}/report.html`,
+      writeFile: async (f) => f,
+      out: (l) => out.push(l),
+      err: (l) => err.push(l)
+    }
+    return { code: await runCli({ command: 'run', test: query, options }, deps), out, err }
+  }
+
+  it('sends a suite run’s results, in order, with the group and environment, and says it posted', async () => {
+    const sent: SuiteRunDone[] = []
+    const r = await run({ suite: 'Farm House', group: 'Eggs', env: 'Staging' }, { t2: failed, t4: new Error('EACCES: permission denied') }, async (s) => {
+      sent.push(s)
+      return true
+    })
+    expect(r.code).toBe(1)
+    expect(sent).toEqual([
+      {
+        suiteId: 's1',
+        groupId: 'g1',
+        environmentId: 'e1',
+        total: 2,
+        results: [
+          { testId: 't2', ok: false, error: 'Expected “£1” but saw “£2”', failedStepIndex: 2, reportId: 'r1' },
+          { testId: 't4', ok: false, error: 'EACCES: permission denied' }
+        ]
+      }
+    ])
+    expect(r.out.at(-1)).toBe('Posted the results to Slack.')
+  })
+
+  it('says nothing when the suite has no alerts or the run passed', async () => {
+    const r = await run({ suite: 'Farm House' }, {}, async () => false)
+    expect(r.code).toBe(0)
+    expect(r.out.at(-1)).toBe('4 of 4 passed.')
+  })
+
+  it('reports a Slack error on stderr without changing the exit code', async () => {
+    const pass = await run({ suite: 'Farm House' }, {}, async () => {
+      throw new Error('Slack refused the alert (HTTP 404: no_service).')
+    })
+    expect(pass.code).toBe(0)
+    expect(pass.err).toEqual(['The Slack alert wasn’t sent. Slack refused the alert (HTTP 404: no_service).'])
+    const fail = await run({ suite: 'Farm House' }, { t3: failed }, async () => {
+      throw new Error('Couldn’t reach Slack (ENOTFOUND).')
+    })
+    expect(fail.code).toBe(1)
+  })
+
+  it('doesn’t alert for a single test', async () => {
+    let calls = 0
+    const r = await run({}, { t1: failed }, async () => ++calls > 0, 'Buy milk')
+    expect(r.code).toBe(1)
+    expect(calls).toBe(0)
   })
 })
 

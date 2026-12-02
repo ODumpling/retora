@@ -209,11 +209,12 @@ describe('the scheduler', () => {
 describe('failure notices', () => {
   const ok = { ok: true }
   it('names the first failure and opens its report', () => {
-    expect(failureNotice({ suite: 'Farm', results: [{ testId: 'a', testName: 'A', result: ok }], stopped: false })).toBeUndefined()
+    expect(failureNotice({ suite: 'Farm', results: [{ testId: 'a', testName: 'A', result: ok }], total: 1, stopped: false })).toBeUndefined()
     expect(
       failureNotice({
         suite: 'Farm',
         env: 'Staging',
+        total: 3,
         stopped: false,
         results: [
           { testId: 'a', testName: 'Log in', result: ok },

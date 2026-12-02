@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Controller } from '../src/main/controller'
+import { suiteRunResult } from '../src/shared/suiteRun'
 import { normalizeSlackWebhook, postToSlack, slackMessages, type Fetch, type SuiteRunAlert } from '../src/main/slack'
+import { MemoryVault } from '../src/main/secrets'
 import { Store } from '../src/main/store'
 import type { Report, TestCase } from '../src/shared/types'
 
@@ -94,6 +96,19 @@ describe('Slack message', () => {
   })
 })
 
+describe('suite run results', () => {
+  it('keep only what the alert shows', () => {
+    expect(suiteRunResult('t1', { ok: true, checks: { passed: 1, total: 1 }, generated: [{ name: 'random.email', value: 'a@b.c' }] })).toEqual({ testId: 't1', ok: true })
+    expect(suiteRunResult('t2', { ok: false, error: 'Gone', failedStepIndex: 0, reportId: 'r1', retried: [0] })).toEqual({
+      testId: 't2',
+      ok: false,
+      error: 'Gone',
+      failedStepIndex: 0,
+      reportId: 'r1'
+    })
+  })
+})
+
 describe('posting', () => {
   const answer = (status: number, body = ''): Fetch => async () => ({ ok: status < 300, status, text: async () => body })
 
@@ -138,7 +153,7 @@ describe('suite run alerts', () => {
   let controller: Controller
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'retora-slack-'))
-    store = new Store(dir)
+    store = new Store(dir, new MemoryVault())
     posted = []
     controller = new Controller(
       store,
@@ -146,6 +161,7 @@ describe('suite run alerts', () => {
         throw new Error('no browser in this test')
       },
       () => undefined,
+      undefined,
       async (url, message) => void posted.push({ url, text: message.text })
     )
   })
@@ -228,7 +244,7 @@ describe('suite run alerts', () => {
     await store.setSlackAlerts(farm.id, { webhookUrl: HOOK, notifyOnPass: false })
     const tests = await Promise.all(Array.from({ length: 20 }, (_, i) => saveTest(`Test ${i}`, farm.id)))
     const times: number[] = []
-    const c = new Controller(store, async () => ({}) as never, () => undefined, async (_url, message) => {
+    const c = new Controller(store, async () => ({}) as never, () => undefined, undefined, async (_url, message) => {
       times.push(Date.now())
       posted.push({ url: _url, text: message.text })
     })
@@ -254,5 +270,23 @@ describe('suite run alerts', () => {
     await store.setSlackAlerts(farm.id, { webhookUrl: HOOK, notifyOnPass: true })
     expect(await controller.alertSuiteRun({ suiteId: farm.id, total: 1, results: [{ testId: t.id, ok: true }] })).toBe(true)
     expect(posted.map((p) => p.text)).toEqual([':white_check_mark: *Farm House*: 1 test passed on the recorded site.'])
+  })
+  it('masks a typed password quoted in an error', async () => {
+    const farm = await store.createSuite('Farm House')
+    await store.setSlackAlerts(farm.id, { webhookUrl: HOOK, notifyOnPass: false })
+    const t: TestCase = {
+      id: Store.newId(),
+      name: 'Log in',
+      suiteId: farm.id,
+      startUrl: 'https://farm.example/',
+      browser: 'chrome',
+      steps: [{ type: 'fill', selector: '#pw', value: 'hunter2', secret: true, at: 0 }],
+      capture: { network: false, database: null },
+      createdAt: Date.now()
+    }
+    await store.saveTest(t)
+    await controller.alertSuiteRun({ suiteId: farm.id, total: 1, results: [{ testId: t.id, ok: false, error: 'Expected #pw to be empty, but it showed “hunter2”.' }] })
+    expect(posted[0].text).toContain('failed: Expected #pw to be empty, but it showed “••••••”.')
+    expect(posted[0].text).not.toContain('hunter2')
   })
 })
