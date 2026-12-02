@@ -76,6 +76,15 @@ describe('acceptance checks', () => {
     expect(attr(' a \n sale ', 'a sale')).toMatchObject({ ok: true, actual: 'a sale' })
     expect(attr('as', 'a s')).toMatchObject({ ok: false, failure: 'Expected #menu to have aria-expanded “a s”, but it was “as”.' })
     expect(judge(null, { match: 'hidden', attribute: '', expected: '', target: '#toast' })).toMatchObject({ ok: true, actual: NOT_FOUND })
+    // disabled: a disabled control, or anything inside aria-disabled="true"
+    const control = (disabled: boolean, ariaDisabled: boolean) => ({
+      matches: (s: string) => s === ':disabled' && disabled,
+      closest: (s: string) => (s === '[aria-disabled="true"]' && ariaDisabled ? {} : null)
+    })
+    const enabled = (el: unknown) => judge(el, { match: 'enabled', attribute: '', expected: '', target: '#save' })
+    expect(enabled(control(false, false))).toMatchObject({ ok: true, actual: 'enabled' })
+    expect(enabled(control(true, false))).toMatchObject({ ok: false, actual: 'disabled', failure: 'Expected #save to be enabled, but it was disabled.' })
+    expect(enabled(control(false, true))).toMatchObject({ ok: false, actual: 'disabled' })
   })
 
   it('suggests unused names', () => {

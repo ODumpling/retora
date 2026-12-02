@@ -425,13 +425,14 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
   useEffect(() => {
     setProbe(null)
     setProbeError('')
-    if (!stateCheck || !selector.trim()) return
+    // Nothing to read until there's a selector, and for an attribute check, an attribute to read.
+    if (!stateCheck || !selector.trim() || (match === 'attribute' && !attribute.trim())) return
     let live = true
     let timer: ReturnType<typeof setTimeout>
     // A page mid-load can't be read; it's read again a moment later.
     const read = (): void => {
       api
-        .invoke<{ ok: boolean; actual: string }>('record:probe', { selector, match, attribute, expected })
+        .invoke<{ ok: boolean; actual: string }>('record:probe', { selector, match, attribute: attribute.trim(), expected })
         .then((r) => {
           if (!live) return
           setProbeError('')
@@ -496,7 +497,7 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
       picked.mode === 'capture'
         ? { type: 'capture', selector: picked.el.selector, name, value: text, rect, fallbacks }
         : isStateMatch(match)
-          ? { type: 'check', selector, expected, match, attribute: match === 'attribute' ? attribute : undefined, actual: probe?.actual ?? '', rect, fallbacks }
+          ? { type: 'check', selector, expected, match, attribute: match === 'attribute' ? attribute.trim() : undefined, actual: probe?.actual ?? '', rect, fallbacks }
           : { type: 'check', selector: picked.el.selector, expected, match, actual: text, rect, fallbacks }
     setSaving(true)
     onError('')
@@ -620,7 +621,9 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
     const matches = state
       ? probe?.ok === true
       : !filled.missing.length && expected.trim() !== '' && textMatches(url ? comparedUrl(picked.el.text, filled.text) : picked.el.text, filled.text, match as TextMatch)
-    const ready = state ? probe !== null && !filled.missing.length && (match !== 'count' || /^\d+$/.test(expected.trim())) : !!expected.trim() && !filled.missing.length
+    /** Why a check on the element's state can't be read yet, if it can't. */
+    const unset = !state ? '' : !selector.trim() ? 'Enter a selector to count.' : match === 'attribute' && !attribute.trim() ? 'Name the attribute to check.' : ''
+    const ready = state ? !unset && probe !== null && !filled.missing.length && (match !== 'count' || /^\d+$/.test(expected.trim())) : !!expected.trim() && !filled.missing.length
     const expectedInput = (label: string, placeholder?: string) => (
       <Field label={label}>
         <Input
@@ -769,7 +772,7 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
           {filled.missing.length
             ? `Nothing is captured as ${filled.missing.map((n) => `{{${n}}}`).join(', ')}.`
             : state
-              ? probeText(match as StateMatch, probe, probeError, filled.text, attribute)
+              ? unset || probeText(match as StateMatch, probe, probeError, filled.text, attribute.trim())
               : matches
                 ? `Matches the page now${filled.text !== expected.trim() ? ` (“${filled.text}”)` : ''}.`
                 : match === 'excludes'

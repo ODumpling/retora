@@ -266,7 +266,8 @@ export class Controller {
     let { text } = fillTemplate(normalizeText(String(check.expected ?? '')), capturedValues(a.recorder.steps))
     // As addStep saves a count, so 03 is judged as 3 here too.
     if (check.match === 'count' && /^\d+$/.test(text)) text = String(Number(text))
-    const now = await probeState(a.handle.session, { ...check, expected: text })
+    // The attribute's name as addStep saves it.
+    const now = await probeState(a.handle.session, { ...check, attribute: String(check.attribute ?? '').trim(), expected: text })
     if (!now) throw new Error('Couldn’t read the page: it’s loading, or the selector isn’t valid CSS.')
     return now
   }
