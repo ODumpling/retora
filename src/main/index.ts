@@ -65,7 +65,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
-  const store = new Store(process.env.RETORA_DATA_DIR ?? join(app.getPath('userData'), 'data'), new KeychainVault(process.env.RETORA_KEYCHAIN_SERVICE))
+  const store = new Store(process.env.RETORA_DATA_DIR ?? join(app.getPath('userData'), 'data'), new KeychainVault(process.env.RETORA_KEYCHAIN_SERVICE || undefined))
   controller = new Controller(store, (kind, opts) => launchBrowser(kind, launchInApp, opts), emit)
   registerInAppBrowserIpc()
   if (cli) return runFromCommandLine(cli, store)

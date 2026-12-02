@@ -61,7 +61,7 @@ import { DIALOG_OPEN, Recorder, tabField } from './recorder'
 import { redactHeaders } from './report'
 import { probeState, readTextNow, replay, runQueryCheck, StepError, type QueryRunner, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
-import { missingSecrets } from './secrets'
+import { KeychainError, missingSecrets } from './secrets'
 import { hasVideo, placeFields, reportSummary, Store } from './store'
 import { normalizeUrl, retarget } from './urls'
 
@@ -611,7 +611,11 @@ export class Controller {
   /** Saves changes made to a test in the editor. */
   async updateTest(id: string, edit: TestEdit): Promise<TestCase> {
     // A database check's query is read as its database's SQL.
-    const saved = await this.store.getTest(id).catch(() => undefined)
+    // A keychain that can't be read fails the edit with that, not with a misleading check of its steps.
+    const saved = await this.store.getTest(id).catch((err) => {
+      if (err instanceof KeychainError) throw err
+      return undefined
+    })
     const dialect = saved?.capture.database?.kind
     // Typed text and checks may use the suite's variables.
     const variables = (saved && (await this.suiteOf(saved))?.variables) ?? []

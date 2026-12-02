@@ -55,7 +55,12 @@ export class Store {
    * `{{name}}`s read as this version reads them), then drops slots the file no longer names. A save that fails part way
    * leaves the old file's slots as they were, and drops the new ones it wrote.
    */
-  async saveTest(test: TestCase): Promise<void> {
+  saveTest(test: TestCase): Promise<void> {
+    // Queued with edits, moves and deletes, so it can't drop a slot another save still names.
+    return this.serial(() => this.writeTest(test))
+  }
+
+  private async writeTest(test: TestCase): Promise<void> {
     const before = await this.readStored(test.id).catch(() => undefined)
     // A secret saved before keeps its slot, so saving a test as it is (say, with its last replay) writes nothing to the keychain.
     const slotOf = new Map<string, string>()
@@ -146,7 +151,7 @@ export class Store {
     const test = await this.loadTest(id, stored)
     // If the keychain can't take them, the test still opens; the next save tries again.
     if (hasPlainSecrets(stored)) {
-      await this.saveTest(test).catch((err: Error) => console.warn(`Couldn't move the secrets of test ${id} out of its file: ${err.message}`))
+      await this.writeTest(test).catch((err: Error) => console.warn(`Couldn't move the secrets of test ${id} out of its file: ${err.message}`))
     }
     return test
   }
@@ -157,7 +162,7 @@ export class Store {
     // Queued with moves and deletes, so a rename can't undo a move or write a deleted test back.
     return this.serial(async () => {
       const test = { ...(await this.loadTest(id)), name: trimmed }
-      await this.saveTest(test)
+      await this.writeTest(test)
       return test
     })
   }
@@ -178,7 +183,7 @@ export class Store {
         if (s.type === 'fill' && s.secret && !s.value && was?.type === 'fill' && was.secret && was.selector === s.selector) keepUnresolved(was, s)
       })
       const edited: TestCase = { ...test, ...fields, id: test.id }
-      await this.saveTest(edited)
+      await this.writeTest(edited)
       await this.pruneUploads(edited).catch(() => undefined)
       return edited
     })
@@ -249,7 +254,7 @@ export class Store {
     return this.serial(async () => {
       const test = await this.loadTest(id).catch(() => undefined)
       if (!test || test.browser !== ran.browser || !!test.noConsoleErrors !== !!ran.noConsoleErrors || JSON.stringify(test.steps) !== JSON.stringify(ran.steps)) return
-      await this.saveTest({ ...test, lastReplay })
+      await this.writeTest({ ...test, lastReplay })
     })
   }
 
@@ -275,7 +280,7 @@ export class Store {
       const { foundBy, ...last } = test.lastReplay
       const left = (foundBy ?? []).filter((f) => !fixes.has(f.stepIndex))
       const updated: TestCase = { ...test, steps, lastReplay: { ...last, ...(left.length ? { foundBy: left } : {}) } }
-      await this.saveTest(updated)
+      await this.writeTest(updated)
       return updated
     })
   }
@@ -447,7 +452,7 @@ export class Store {
       if (place) await this.requirePlace(place)
       const { suiteId: _suite, groupId: _group, ...test } = await this.loadTest(testId)
       const moved: TestCase = { ...test, ...placeFields(place) }
-      await this.saveTest(moved)
+      await this.writeTest(moved)
       return moved
     })
   }
