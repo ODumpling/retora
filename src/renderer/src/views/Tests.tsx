@@ -428,28 +428,32 @@ export function TestsView(props: {
             </div>
           )}
           {match && stepsShown && stepsShown.length > 0 && (
-            <ul className="step-matches mt-1 flex flex-col gap-0.5 text-xs" aria-label={`Matching steps in ${t.name}`}>
-              {stepsShown.map((s) => (
-                // Wraps, so a match at the end of a long step still shows.
-                <li key={s.index} id={`step-match-${t.id}-${s.index}`} tabIndex={-1} className="[overflow-wrap:anywhere] outline-none">
-                  <span className="text-muted-foreground">Step {s.index + 1}:</span> {marked(s.text)}
-                  {s.also && <span className="text-muted-foreground"> · matches {marked(s.also)}</span>}
-                </li>
-              ))}
+            <>
+              <ul className="step-matches mt-1 flex flex-col gap-0.5 text-xs" aria-label={`Matching steps in ${t.name}`}>
+                {stepsShown.map((s) => (
+                  // Wraps, so a match at the end of a long step still shows.
+                  <li key={s.index} id={`step-match-${t.id}-${s.index}`} tabIndex={-1} className="[overflow-wrap:anywhere] outline-none">
+                    <span className="text-muted-foreground">Step {s.index + 1}:</span> {marked(s.text)}
+                    {s.also && <span className="text-muted-foreground"> · matches {marked(s.also)}</span>}
+                  </li>
+                ))}
+              </ul>
               {match.steps.length > stepsShown.length && (
-                <li>
-                  <Button variant="link" size="xs" className="h-auto p-0" onClick={() => {
-                      // The button goes, so focus moves to the first step it showed.
-                      const first = match.steps[stepsShown.length]
-                      setAllStepMatches((prev) => new Set(prev).add(t.id))
-                      requestAnimationFrame(() => document.getElementById(`step-match-${t.id}-${first.index}`)?.focus())
-                    }}
-                  >
-                    Show {plural(match.steps.length - stepsShown.length, 'more matching step')}
-                  </Button>
-                </li>
+                <Button
+                  variant="link"
+                  size="xs"
+                  className="h-auto p-0 text-xs"
+                  onClick={() => {
+                    // The button goes, so focus moves to the first step it showed.
+                    const first = match.steps[stepsShown.length]
+                    setAllStepMatches((prev) => new Set(prev).add(t.id))
+                    requestAnimationFrame(() => document.getElementById(`step-match-${t.id}-${first.index}`)?.focus())
+                  }}
+                >
+                  Show {plural(match.steps.length - stepsShown.length, 'more matching step')}
+                </Button>
               )}
-            </ul>
+            </>
           )}
           {running.has(t.id) && progress[t.id] && (
             <div className="text-xs text-muted-foreground" aria-live="polite">
@@ -686,6 +690,7 @@ export function TestsView(props: {
       // as tests from different suites may share data.
       onRun={() => runMany(tagRunId, tagged(pageTests), found ? atOnceFor(found.suite) : 1, found ? envFor(found.suite) : undefined)}
       onStop={() => (stopSuite.current = true)}
+      searching={searching}
     />
   )
   const hits = searching
@@ -878,7 +883,7 @@ export function TestsView(props: {
       <>
         <PageHead title="All tests" sub="Passed recordings you can replay. Replays run headless; watch one to see the browser." />
         <ErrorText>{error}</ErrorText>
-        {tests.length === 0 && (
+        {tests.length === 0 && !searching && (
           <p className="py-8 text-muted-foreground">No tests yet. Record a run and mark it passed to save it here. Create a suite in the sidebar to group your tests.</p>
         )}
         {filters && <div className="mb-5">{filters}</div>}
@@ -1392,6 +1397,8 @@ function TagBar(props: {
   result?: SuiteResult
   onRun: () => void
   onStop: () => void
+  /** Whether a search narrows the list, while Run tagged still runs every test with the tag. */
+  searching: boolean
 }) {
   const r = props.result
   return (
@@ -1438,7 +1445,8 @@ function TagBar(props: {
               )}
               <Button size="sm" disabled={props.busy || props.count === 0} title={`Replay the ${plural(props.count, 'test')} here tagged “${props.tag}”`} onClick={props.onRun}>
                 <Play />
-                Run tagged
+                {/* While a search hides some, says it runs them all. */}
+                {props.searching ? `Run all ${props.count} tagged` : 'Run tagged'}
               </Button>
             </>
           )}

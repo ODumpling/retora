@@ -1163,6 +1163,8 @@ it('tags tests, filters the list by tag, and runs every test with a tag', async 
   const results = ui.getByRole('region', { name: 'Search results' })
   await search.fill('egg')
   await results.getByText('1 test tagged “smoke” matches “egg”', { exact: true }).waitFor()
+  // Run tagged says it runs both, not just the one shown
+  await ui.getByRole('button', { name: 'Run all 2 tagged' }).waitFor()
   await pickTag('checkout')
   await results.getByText('No tests tagged “checkout” match “egg”.', { exact: false }).waitFor()
   await search.fill('grace')
