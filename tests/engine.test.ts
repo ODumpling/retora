@@ -799,7 +799,7 @@ describe('record → judge → replay in Chrome', () => {
     // a query that fails isn't added; nor is one that uses a value not captured, or one inside quotes
     await expect(c.addQueryCheck({ query: 'select status from nope', expected: 'paid', match: 'equals' })).rejects.toThrow('nope does not exist')
     await expect(c.addQueryCheck({ query: `${QUERY} and id = {{orderId}}`, expected: 'paid', match: 'equals' })).rejects.toThrow(
-      'No value is captured as {{orderId}}.'
+      '{{orderId}} isn’t a suite variable or a value captured before this step.'
     )
     await expect(c.addQueryCheck({ query: "select status from orders where note like '%{{price}}%'", expected: 'paid', match: 'equals' })).rejects.toThrow(
       'Put {{price}} outside quotes'
@@ -924,7 +924,9 @@ describe('record → judge → replay in Chrome', () => {
       at: 3,
       waitMs: 8000
     })
-    expect(() => validateEdit({ ...base, steps: [steps[0], steps[2], steps[1]] })).toThrow('Step 2 checks {{orderId}}, which isn’t captured before it.')
+    expect(() => validateEdit({ ...base, steps: [steps[0], steps[2], steps[1]] })).toThrow('Step 2 checks {{orderId}}, which isn’t a suite variable or captured before it.')
+    // a suite variable needs no capture
+    expect(validateEdit({ ...base, steps: [steps[0], steps[2]] }, 'postgres', ['orderId']).steps).toHaveLength(2)
     // a name only in a comment needs no capture; one inside quotes can't be sent
     expect(validateEdit({ ...base, steps: [steps[0], { ...steps[2], query: 'select 1 -- {{orderId}}' } as Step] }).steps).toHaveLength(2)
     expect(() => validateEdit({ ...base, steps: [steps[0], steps[1], { ...steps[2], query: "select '#{{orderId}}'" } as Step] })).toThrow(
@@ -1294,7 +1296,7 @@ describe('record → judge → replay in Chrome', () => {
     // a check can't come before the capture it uses
     const swapped = [...updated.steps]
     ;[swapped[4], swapped[6]] = [swapped[6], swapped[4]]
-    await expect(c.updateTest(test.id, { ...edit, steps: swapped })).rejects.toThrow('Step 5 checks {{price}}, which isn’t captured before it.')
+    await expect(c.updateTest(test.id, { ...edit, steps: swapped })).rejects.toThrow('Step 5 checks {{price}}, which isn’t a suite variable or captured before it.')
     await expect(c.updateTest(test.id, { ...edit, steps: updated.steps.slice(1) })).rejects.toThrow('first step')
     await expect(c.updateTest(test.id, { ...edit, name: ' ' })).rejects.toThrow('name')
     expect((await store.getTest(test.id)).lastReplay).toMatchObject({ ok: true })
@@ -2204,5 +2206,116 @@ describe('record → judge → replay in Chrome', () => {
     const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
     expect(report.steps[2].retried).toContain('••••••')
     expect(report.steps[2].retried).not.toMatch(/s3 +cret/) // also as the check read it back, spaces collapsed
+  })
+
+  it('types and checks the suite’s variables, with the value for the environment', async () => {
+    const staging = await startFixture()
+    try {
+      const c = controller()
+      const suite = await store.createSuite('Variables')
+      await store.setRetryFailedSteps(suite.id, true)
+      const env = await store.createEnvironment(suite.id, { name: 'Staging', baseUrl: staging.url })
+      await store.createVariable(suite.id, { name: 'customer', value: 'Ada', byEnv: { [env.id]: 'Bea' } })
+      const steps = (customer: string): Step[] => [
+        { type: 'navigate', url: site.url, at: 0 },
+        { type: 'fill', selector: 'input[name=customer]', value: customer, at: 0 },
+        { type: 'check', selector: 'input[name=customer]', expected: 'Customer {{customer}}', match: 'equals', at: 0 },
+        { type: 'check', selector: 'input[name=customer]', match: 'attribute', attribute: 'name', expected: '{{customer}}', at: 0 },
+        { type: 'click', selector: 'button[type=submit]', at: 0 }
+      ]
+      const test = {
+        id: Store.newId(),
+        name: 'Order as a customer',
+        suiteId: suite.id,
+        startUrl: site.url,
+        browser: 'chrome' as const,
+        capture: { network: false, database: null },
+        createdAt: Date.now(),
+        steps: steps('Customer {{customer}}').filter((s) => s.type !== 'check' || s.match !== 'attribute')
+      }
+      await store.saveTest(test)
+
+      // on the recorded site, the value for it; against an environment, the environment's
+      expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+      expect(site.orders.at(-1)).toContain('customer=Customer+Ada')
+      expect(await c.replayTest(test.id, { environmentId: env.id })).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+      expect(staging.orders.at(-1)).toContain('customer=Customer+Bea')
+      // the saved test keeps the variable
+      expect((await store.getTest(test.id)).steps[1]).toMatchObject({ value: 'Customer {{customer}}' })
+
+      // a state check fills it in too: the field's name attribute isn't “Ada”
+      await store.saveTest({ ...test, steps: steps('Customer {{customer}}') })
+      const state = await c.replayTest(test.id)
+      expect(state).toMatchObject({ ok: false, failedStepIndex: 3 })
+      expect(state.error).toContain('“Ada”')
+
+      // a name the suite doesn't have fails the replay at that step, at once: a retry can't give it a value
+      await store.saveTest({ ...test, steps: steps('{{nobody}}') })
+      const r = await c.replayTest(test.id)
+      expect(r).toMatchObject({ ok: false, failedStepIndex: 1, error: '{{nobody}} isn’t a suite variable or a value captured before this step.' })
+      expect(r.retried).toBeUndefined()
+
+      // the editor takes typed text that uses the suite's variables, and refuses names it doesn't have
+      const edit = { name: test.name, startUrl: test.startUrl, browser: test.browser, steps: steps('Customer {{customer}}') }
+      expect((await c.updateTest(test.id, edit)).steps[1]).toMatchObject({ value: 'Customer {{customer}}' })
+      await expect(c.updateTest(test.id, { ...edit, steps: steps('{{nobody}}') })).rejects.toThrow(
+        'Step 2 types {{nobody}}, which isn’t a suite variable or captured before it.'
+      )
+    } finally {
+      await staging.close()
+    }
+  })
+
+  it('lets checks added while recording use the suite’s variables, as they stand', async () => {
+    site.price = '£100.00'
+    site.checkoutTotal = undefined
+    const suite = await store.createSuite('Recorded variables')
+    const price = await store.createVariable(suite.id, { name: 'price', value: '£100.00' })
+    const c = controller()
+    await c.startRecording({ name: 'Buy', place: { suiteId: suite.id }, startUrl: site.url + 'shop', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#price')
+    await page.click('#buy')
+    await page.waitForSelector('#total:has-text("Total")')
+    const total = await pick(c, 'check', '#total')
+    expect(c.addStep({ type: 'check', selector: total.selector, expected: 'Total: {{price}}', match: 'equals', actual: total.text })).toMatchObject({
+      result: { ok: true, expected: 'Total: £100.00' }
+    })
+    // a change made while recording counts for the checks added after it
+    await store.updateVariable(suite.id, price.id, { name: 'price', value: '£1' })
+    await c.reloadSuiteVariables()
+    expect(c.addStep({ type: 'check', selector: total.selector, expected: 'Total: {{price}}', match: 'equals', actual: total.text })).toMatchObject({
+      result: { ok: false, expected: 'Total: £1' }
+    })
+    expect(() => c.addStep({ type: 'check', selector: total.selector, expected: '{{nobody}}', match: 'equals', actual: total.text })).toThrow(
+      '{{nobody}} isn’t a suite variable or a value captured before this step.'
+    )
+    await c.finishRecording({ verdict: 'fail', qaNote: 'The price changed.' })
+  })
+
+  it('binds suite variables in a database check’s query', async () => {
+    const db = fakeDatabase()
+    const c = controller(db.queries)
+    const suite = await store.createSuite('Database variables')
+    const env = await store.createEnvironment(suite.id, { name: 'Staging', baseUrl: site.url })
+    await store.createVariable(suite.id, { name: 'price', value: '£100.00', byEnv: { [env.id]: '£120.00' } })
+    const test = {
+      id: Store.newId(),
+      name: 'Paid order',
+      suiteId: suite.id,
+      startUrl: site.url,
+      browser: 'chrome' as const,
+      capture: { network: false, database: DB },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate', url: site.url, at: 0 },
+        { type: 'query', query: QUERY, expected: 'paid', match: 'equals', at: 0 }
+      ] satisfies Step[]
+    }
+    await store.saveTest(test)
+    expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+    expect(db.seen.at(-1)!.params).toEqual(['£100.00'])
+    expect(await c.replayTest(test.id, { environmentId: env.id })).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+    expect(db.seen.at(-1)!.params).toEqual(['£120.00'])
   })
 })

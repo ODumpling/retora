@@ -155,7 +155,7 @@ export function bindQuery(
   const quoted = new Set<string>()
   /** The placeholder for `name`, given the characters either side of it. */
   const param = (whole: string, name: string, before = '', after = ''): string => {
-    if (!(name in vars)) {
+    if (!Object.hasOwn(vars, name)) {
       missing.add(name)
       return whole
     }
@@ -207,8 +207,12 @@ export function queryResultText(match: Match, r: QueryResult): string {
   return `Expected the query ${want} “${r.expected}”, but it returned ${got}`
 }
 
-/** Captured names a step uses: a check's expected text, or a database check's query and expected value. */
+/**
+ * Names a step uses as `{{name}}`, suite variables or captured values: typed text (not a typed password),
+ * a check's expected text, or a database check's query and expected value.
+ */
 export function namesUsed(step: Step, dialect?: SqlDialect): string[] {
   if (step.type === 'check') return referencedNames(step.expected)
+  if (step.type === 'fill') return step.secret ? [] : referencedNames(step.value)
   return step.type === 'query' ? queryStepNames(step, dialect) : []
 }

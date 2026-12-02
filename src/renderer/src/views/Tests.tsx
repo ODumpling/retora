@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
-import { Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
+import { Braces, Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { passedOnRetry, stepList } from '../../../shared/steps'
-import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
+import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
 import { foundBySummary, selectorUpdates } from '../../../shared/locators'
 import {
   allPlaces,
@@ -90,6 +90,8 @@ export function TestsView(props: {
   const [envChoice, setEnvChoice] = useState<Record<string, string>>({})
   /** Suites whose environment list is open. */
   const [showEnvs, setShowEnvs] = useState<Record<string, boolean>>({})
+  /** Suites whose variable list is open. */
+  const [showVars, setShowVars] = useState<Record<string, boolean>>({})
   /** The suite or group being run, by its id; `started` counts tests begun, `done` those finished. */
   const [suiteRun, setSuiteRun] = useState<SuiteRun | null>(null)
   /** The last run of each suite or group, by its id. */
@@ -124,6 +126,7 @@ export function TestsView(props: {
   // Dialogs
   const [newGroup, setNewGroup] = useState<{ suiteId: string; name: string } | null>(null)
   const [envForm, setEnvForm] = useState<{ suiteId: string; env?: TestEnvironment; name: string; baseUrl: string } | null>(null)
+  const [varForm, setVarForm] = useState<{ suiteId: string; variable?: SuiteVariable; name: string; value: string; byEnv: Record<string, string> } | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
 
   useEffect(
@@ -237,6 +240,7 @@ export function TestsView(props: {
         <TestEditor
           key={editing.id}
           test={editing}
+          variables={(findPlace(suites, editing)?.suite.variables ?? []).map((v) => v.name)}
           onState={(s) => void (editorState.current = s)}
           onClose={() => void leaveEditor()}
           onSaved={async (t) => {
@@ -510,6 +514,15 @@ export function TestsView(props: {
             if (await confirm({ title: `Delete the “${env.name}” environment?`, action: 'Delete environment', returnFocus: toggle }))
               await act(() => api.invoke('environments:delete', { suiteId: suite.id, id: env.id }))
           }}
+          showVars={!!showVars[suite.id]}
+          onToggleVars={() => setShowVars((prev) => ({ ...prev, [suite.id]: !prev[suite.id] }))}
+          onAddVar={() => setVarForm({ suiteId: suite.id, name: '', value: '', byEnv: {} })}
+          onEditVar={(v) => setVarForm({ suiteId: suite.id, variable: v, name: v.name, value: v.value, byEnv: { ...v.byEnv } })}
+          onDeleteVar={async (v) => {
+            const toggle = document.getElementById(`vars-${suite.id}`)
+            if (await confirm({ title: `Delete the {{${v.name}}} variable?`, description: 'Steps that use it will fail on replay.', action: 'Delete variable', returnFocus: toggle }))
+              await act(() => api.invoke('variables:delete', { suiteId: suite.id, id: v.id }))
+          }}
         />
         <div className="mt-5 flex flex-col gap-6">
           {group ? (
@@ -612,6 +625,51 @@ export function TestsView(props: {
         </Field>
       </FormDialog>
       <FormDialog
+        open={varForm !== null}
+        onOpenChange={(o) => !o && setVarForm(null)}
+        title={varForm?.variable ? 'Edit variable' : 'New variable'}
+        description="Typed text and checks in the suite’s tests can use it as {{name}}. A replay takes its value for the environment it runs against."
+        submit={varForm?.variable ? 'Save variable' : 'Add variable'}
+        canSubmit={!!varForm?.name.trim()}
+        onSubmit={async () => {
+          const f = varForm!
+          const req = { suiteId: f.suiteId, name: f.name, value: f.value, byEnv: f.byEnv }
+          if (f.variable) await api.invoke('variables:update', { ...req, id: f.variable.id })
+          else {
+            await api.invoke('variables:create', req)
+            setShowVars((prev) => ({ ...prev, [f.suiteId]: true }))
+          }
+          setVarForm(null)
+          await onChange()
+        }}
+      >
+        <Field label="Name">
+          <Input
+            autoFocus
+            required
+            className="font-mono text-[13px]"
+            value={varForm?.name ?? ''}
+            onChange={(e) => setVarForm({ ...varForm!, name: e.target.value })}
+            placeholder="email"
+          />
+          {varForm?.variable && varForm.name.trim() !== varForm.variable.name && (
+            <p className="text-xs text-muted-foreground">Steps that use {`{{${varForm.variable.name}}}`} won’t find it after the rename. Edit them to use the new name.</p>
+          )}
+        </Field>
+        <Field label="Value on the recorded site">
+          <Input value={varForm?.value ?? ''} onChange={(e) => setVarForm({ ...varForm!, value: e.target.value })} placeholder="qa@farm.example" />
+        </Field>
+        {(suites.find((x) => x.id === varForm?.suiteId)?.environments ?? []).map((env) => (
+          <Field key={env.id} label={`Value on ${env.name}`}>
+            <Input
+              value={varForm?.byEnv[env.id] ?? ''}
+              onChange={(e) => setVarForm({ ...varForm!, byEnv: { ...varForm!.byEnv, [env.id]: e.target.value } })}
+              placeholder="Same as the recorded site"
+            />
+          </Field>
+        ))}
+      </FormDialog>
+      <FormDialog
         open={renaming !== null}
         onOpenChange={(o) => !o && setRenaming(null)}
         title="Rename test"
@@ -656,8 +714,14 @@ function SuiteRunBar(props: {
   onEditEnv: (env: TestEnvironment) => void
   onDeleteEnv: (env: TestEnvironment) => void
   onRetryChange: (on: boolean) => void
+  showVars: boolean
+  onToggleVars: () => void
+  onAddVar: () => void
+  onEditVar: (v: SuiteVariable) => void
+  onDeleteVar: (v: SuiteVariable) => void
 }) {
   const envs = props.suite.environments ?? []
+  const vars = props.suite.variables ?? []
   const r = props.result
   const pickId = `run-against-${props.suite.id}`
   const parallelId = `parallel-${props.suite.id}`
@@ -705,6 +769,10 @@ function SuiteRunBar(props: {
         <Button id={`envs-${props.suite.id}`} variant="ghost" size="sm" aria-expanded={envs.length ? props.showEnvs : undefined} onClick={envs.length ? props.onToggleEnvs : props.onAddEnv}>
           <Globe />
           {envs.length ? `Environments (${envs.length})` : 'Add environment'}
+        </Button>
+        <Button id={`vars-${props.suite.id}`} variant="ghost" size="sm" aria-expanded={vars.length ? props.showVars : undefined} onClick={vars.length ? props.onToggleVars : props.onAddVar}>
+          <Braces />
+          {vars.length ? `Variables (${vars.length})` : 'Add variable'}
         </Button>
         <Label
           className="text-[13px] font-normal"
@@ -768,6 +836,36 @@ function SuiteRunBar(props: {
                 </Button>
               </li>
             ))}
+          </ul>
+        </div>
+      )}
+      {props.showVars && vars.length > 0 && (
+        <div className="border-t bg-muted px-4 py-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">Typed text and checks can use a variable as {'{{name}}'}, with its value for the environment a replay runs against.</p>
+            <Button variant="outline" size="xs" onClick={props.onAddVar}>
+              <Plus />
+              Add variable
+            </Button>
+          </div>
+          <ul className="flex flex-col gap-1.5" aria-label={`Variables of ${props.suite.name}`}>
+            {vars.map((v) => {
+              const values = [v.value || '(empty)', ...envs.flatMap((e) => (v.byEnv[e.id] ? [`${e.name}: ${v.byEnv[e.id]}`] : []))].join(' · ')
+              return (
+                <li key={v.id} className="flex items-center gap-3 rounded-lg border bg-card px-3 py-1.5">
+                  <code className="font-mono text-xs font-semibold">{`{{${v.name}}}`}</code>
+                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={values}>
+                    {values}
+                  </span>
+                  <Button variant="ghost" size="icon-xs" aria-label={`Edit variable ${v.name}`} onClick={() => props.onEditVar(v)}>
+                    <Pencil />
+                  </Button>
+                  <Button variant="ghost" size="icon-xs" aria-label={`Delete variable ${v.name}`} disabled={props.busy} onClick={() => props.onDeleteVar(v)}>
+                    <Trash2 />
+                  </Button>
+                </li>
+              )
+            })}
           </ul>
         </div>
       )}

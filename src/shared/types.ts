@@ -43,6 +43,7 @@ export interface Located {
 export type Step = (
   | { type: 'navigate'; url: string; at: number }
   | { type: 'click'; selector: string; text?: string; at: number }
+  /** `value` may use suite variables and captured values as `{{name}}`, filled in on replay (not in secret fills). */
   | { type: 'fill'; selector: string; value: string; secret?: boolean; at: number }
   | { type: 'select'; selector: string; value: string; at: number }
   | { type: 'press'; selector: string; key: 'Enter'; at: number }
@@ -231,6 +232,21 @@ export interface TestSuite {
   retryFailedSteps?: boolean
   /** How many of its tests Run suite replays at once, each in its own headless browser. Missing: 1. */
   parallel?: number
+  /** Values typed text and checks can use as `{{name}}`. Missing in suites saved before variables existed. */
+  variables?: SuiteVariable[]
+}
+
+/**
+ * A value the suite's tests can use as `{{name}}` in typed text and checks, such as `email`,
+ * with its own value in each environment.
+ */
+export interface SuiteVariable {
+  id: string
+  name: string
+  /** Used on the recorded site, and in environments without a value of their own. */
+  value: string
+  /** Values for environments, by environment id. */
+  byEnv: Record<string, string>
 }
 
 /** The most tests a suite can run at once. */

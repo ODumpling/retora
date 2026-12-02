@@ -10,8 +10,11 @@ import {
   PAGE_URL,
   referencedNames,
   stateMatches,
+  suiteValues,
   TEXT_MATCHES,
-  textMatches
+  textMatches,
+  unknownNamesText,
+  type Vars
 } from '../shared/checks'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, MAX_WAIT_MS, runsInTab, stepList } from '../shared/steps'
 import { namesUsed, queryNames, quotedNamesProblem, queryStepNames, type SqlDialect } from '../shared/queries'
@@ -79,6 +82,8 @@ interface ActiveRecording {
   closed: boolean
   /** Id of the test this recording saves as, kept so a retried save overwrites rather than duplicates it. */
   testId?: string
+  /** The variables of the suite the test saves into, at their values on the recorded site, for checks to use as `{{name}}`. */
+  suiteVars: Vars
 }
 
 export { normalizeUrl } from './urls'
@@ -135,7 +140,7 @@ export class Controller {
     }
     const recorder = new Recorder(handle.session)
     const screencast = new Screencast(handle.session)
-    const active: ActiveRecording = { req, handle, recorder, requests: new RequestLog(handle.session), pauses: [], screencast, closed: false }
+    const active: ActiveRecording = { req, handle, recorder, requests: new RequestLog(handle.session), pauses: [], screencast, closed: false, suiteVars: {} }
     this.active = active
     handle.onClosed(() => {
       active.closed = true
@@ -171,12 +176,23 @@ export class Controller {
         active.requests.add(tab.session).catch(() => undefined)
         active.network?.add(tab.session).catch(() => undefined)
       })
+      await this.loadSuiteVariables(active)
       await recorder.start(req.startUrl)
     } catch (err) {
       this.active = undefined
       await handle.close()
       throw err
     }
+  }
+
+  /** Reloads the recording's suite variables after the user changed them, so checks added from now on use the new values. */
+  async reloadSuiteVariables(): Promise<void> {
+    if (this.active) await this.loadSuiteVariables(this.active)
+  }
+
+  private async loadSuiteVariables(a: ActiveRecording): Promise<void> {
+    const suite = a.req.place && (await this.store.listSuites()).find((s) => s.id === a.req.place!.suiteId)
+    a.suiteVars = suiteValues(suite?.variables)
   }
 
   /** Deletes an empty suite, unless a recording will save into it or one of its groups. */
@@ -296,7 +312,7 @@ export class Controller {
     // Read in the tab the element was picked in.
     const session = a.recorder.tabSession(validTab(check.tab) ?? 0)
     if (!session) throw new Error('The tab the element was picked in has closed.')
-    let { text } = fillTemplate(normalizeText(String(check.expected ?? '')), capturedValues(a.recorder.steps))
+    let { text } = fillTemplate(normalizeText(String(check.expected ?? '')), recordingValues(a))
     // As addStep saves a count, so 03 is judged as 3 here too.
     if (check.match === 'count' && /^\d+$/.test(text)) text = String(Number(text))
     // The attribute's name as addStep saves it.
@@ -327,9 +343,9 @@ export class Controller {
     await a.recorder.flushToRead() // typing comes before the check
     const steps = a.recorder.steps
     const [count, last] = [steps.length, steps.at(-1)]
-    const vars = capturedValues(steps)
-    const missing = queryStepNames(fields, db.kind).filter((n) => !(n in vars))
-    if (missing.length) throw new Error(`No value is captured as ${missing.map((n) => `{{${n}}}`).join(', ')}.`)
+    const vars = recordingValues(a)
+    const missing = queryStepNames(fields, db.kind).filter((n) => !Object.hasOwn(vars, n))
+    if (missing.length) throw new Error(unknownNamesText(missing))
     const result = await runQueryCheck({ type: 'query', ...fields, at: 0 }, vars, this.queries(db), DEFAULT_CHECK_WAIT_MS)
     if (this.requireLiveRecording() !== a) throw new Error('No recording in progress.')
     // A step recorded or removed meanwhile would put the check somewhere else, after other actions or captures.
@@ -347,19 +363,20 @@ export class Controller {
    */
   addStep(input: Exclude<NewCheckStep, { type: 'request' | 'query' }>): Step {
     const a = this.requireLiveRecording()
-    const vars = capturedValues(a.recorder.steps)
+    const vars = recordingValues(a)
     let step: Step
     if (input.type === 'capture') {
       const name = input.name.trim()
       if (!isValidName(name)) throw new Error('Name the value with letters, digits, _ or -, starting with a letter.')
-      if (name in vars) throw new Error(`A value is already captured as {{${name}}}.`)
+      // A capture may share a suite variable's name; from then on, the test uses what it captured.
+      if (Object.hasOwn(capturedValues(a.recorder.steps), name)) throw new Error(`A value is already captured as {{${name}}}.`)
       if (!normalizeText(input.value)) throw new Error('That element shows no text to capture.')
       step = { type: 'capture', selector: input.selector, name, value: normalizeText(input.value), at: Date.now(), rect: input.rect, ...located(input), ...tabField(validTab(input.tab)) }
     } else if (isStateMatch(input.match)) {
       if (input.selector === PAGE_URL) throw new Error('Pick an element to check its state.')
       const fields = stateCheckFields(input.match, input.expected, input.attribute)
       const { text, missing } = fillTemplate(fields.expected, vars)
-      if (missing.length) throw new Error(`No value is captured as ${missing.map((n) => `{{${n}}}`).join(', ')}.`)
+      if (missing.length) throw new Error(unknownNamesText(missing))
       const actual = String(input.actual ?? '')
       step = {
         type: 'check',
@@ -377,7 +394,7 @@ export class Controller {
       const expected = normalizeText(input.expected)
       if (!expected) throw new Error('Enter what the page must show.')
       const { text, missing } = fillTemplate(expected, vars)
-      if (missing.length) throw new Error(`No value is captured as ${missing.map((n) => `{{${n}}}`).join(', ')}.`)
+      if (missing.length) throw new Error(unknownNamesText(missing))
       const read = normalizeText(input.actual)
       const actual = input.selector === PAGE_URL ? comparedUrl(read, text) : read
       step = {
@@ -408,9 +425,13 @@ export class Controller {
     if (step.type !== 'capture' && !isCriterion(step) && index !== steps.length - 1) {
       throw new Error('Only the last step, captures and checks can be removed.')
     }
-    if (step.type === 'capture') {
+    // Without the capture, a suite variable of the same name still gives the steps a value.
+    if (step.type === 'capture' && !Object.hasOwn(a.suiteVars, step.name)) {
       const user = steps.findIndex((s, i) => i > index && namesUsed(s, a.req.capture.database?.kind).includes(step.name))
-      if (user !== -1) throw new Error(`Step ${user + 1} checks {{${step.name}}}; remove that check first.`)
+      if (user !== -1) {
+        const what = steps[user].type === 'fill' ? 'types' : 'checks'
+        throw new Error(`Step ${user + 1} ${what} {{${step.name}}}; remove that ${what === 'types' ? 'step' : 'check'} first.`)
+      }
     }
     a.recorder.remove(index)
   }
@@ -560,8 +581,11 @@ export class Controller {
   /** Saves changes made to a test in the editor. */
   async updateTest(id: string, edit: TestEdit): Promise<TestCase> {
     // A database check's query is read as its database's SQL.
-    const dialect = (await this.store.getTest(id).catch(() => undefined))?.capture.database?.kind
-    return this.store.editTest(id, validateEdit(edit, dialect))
+    const saved = await this.store.getTest(id).catch(() => undefined)
+    const dialect = saved?.capture.database?.kind
+    // Typed text and checks may use the suite's variables.
+    const variables = (saved && (await this.suiteOf(saved))?.variables) ?? []
+    return this.store.editTest(id, validateEdit(edit, dialect, variables.map((v) => v.name)))
   }
 
   /**
@@ -574,10 +598,12 @@ export class Controller {
     this.watching = visible
     try {
       const saved = await this.store.getTest(id)
-      const environment = environmentId ? await this.findEnvironment(saved, environmentId) : undefined
+      const suite = await this.suiteOf(saved)
+      const environment = environmentId ? findEnvironment(saved, suite, environmentId) : undefined
       const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl) } : saved
-      const retry = (await this.suiteOf(saved))?.retryFailedSteps === true
-      const result = await this.runReplay(test, environment, visible, retry)
+      const retry = suite?.retryFailedSteps === true
+      // The suite's variables at their values for the environment, or the recorded site.
+      const result = await this.runReplay(test, environment, visible, retry, suiteValues(suite?.variables, environment?.id))
       const lastReplay: LastReplay = { ...result, ...(environment ? { env: environment.name } : {}), at: Date.now() }
       // A result that can't be kept still shows until the app restarts.
       await this.store.saveLastReplay(id, saved, lastReplay).catch(() => undefined)
@@ -589,7 +615,13 @@ export class Controller {
   }
 
   /** Replays the test, already pointed at the environment if any. A pass that needed retries also gets a report. */
-  private async runReplay(test: TestCase, environment: TestEnvironment | undefined, visible: boolean, retryFailedSteps: boolean): Promise<ReplayResult> {
+  private async runReplay(
+    test: TestCase,
+    environment: TestEnvironment | undefined,
+    visible: boolean,
+    retryFailedSteps: boolean,
+    vars: Vars
+  ): Promise<ReplayResult> {
     const id = test.id
     let handle: BrowserHandle | undefined
     let network: NetworkCapture | undefined
@@ -662,6 +694,7 @@ export class Controller {
       })
       await replay(tabs, test.steps, {
         retryFailedSteps,
+        vars,
         consoleErrors,
         onTab: (index, session) => {
           tab = { index, session }
@@ -719,7 +752,7 @@ export class Controller {
 
   /**
    * A saved test as a script to run from the command line, with a file name for it.
-   * Its header lists the environments of the test's suite.
+   * Its header lists the environments of the test's suite, and it gives the suite's variables their values.
    */
   async exportTest(id: string, lang: ScriptLanguage): Promise<{ fileName: string; content: string }> {
     if (!isScriptLanguage(lang)) throw new Error('Pick Node.js, Python or .NET.')
@@ -736,7 +769,10 @@ export class Controller {
     }
     return {
       fileName: scriptFileName(test.name, lang),
-      content: exportScript(test, lang, { files, ...(suite ? { suite: { name: suite.name, environments: suite.environments ?? [] } } : {}) })
+      content: exportScript(test, lang, {
+        files,
+        ...(suite ? { suite: { name: suite.name, environments: suite.environments ?? [], variables: suite.variables ?? [] } } : {})
+      })
     }
   }
 
@@ -746,14 +782,6 @@ export class Controller {
     return (await this.store.listSuites()).find((s) =>
       test.suiteId !== undefined ? s.id === test.suiteId : s.groups.some((g) => g.id === test.groupId)
     )
-  }
-
-  /** An environment of the suite the test is in. */
-  private async findEnvironment(test: TestCase, environmentId: string): Promise<TestEnvironment> {
-    const suite = await this.suiteOf(test)
-    const env = suite?.environments?.find((e) => e.id === environmentId)
-    if (!env) throw new Error(`That environment no longer exists, or “${test.name}” isn’t in its suite.`)
-    return env
   }
 
   private async buildReport(o: {
@@ -881,10 +909,14 @@ function stateCheckFields(match: StateMatch, rawExpected: unknown, rawAttribute:
 const DIALOG_KINDS = ['alert', 'confirm', 'prompt'] as const
 
 /**
- * Checks an edited test and keeps only the fields each step type has. The first step opens
- * the start URL; captures must come before the checks that use them.
+ * Checks an edited test and keeps only the fields each step type has. The first step opens the start URL;
+ * typed text and checks use only the suite's `variables` and values captured before them.
  */
-export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors'> {
+export function validateEdit(
+  edit: TestEdit,
+  dialect: SqlDialect = 'postgres',
+  variables: string[] = []
+): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors'> {
   const name = String(edit.name ?? '').trim()
   if (!name) throw new Error('Give the test a name.')
   const startUrl = normalizeUrl(String(edit.startUrl ?? ''))
@@ -903,6 +935,14 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
     }
     const wait = stepWait(raw.waitMs, n)
     const fallbacks = located(raw)
+    /** Throws if the step uses a `{{name}}` that's neither a suite variable nor captured before it. */
+    const requireKnown = (names: string[], verb: 'types' | 'checks'): void => {
+      const missing = names.filter((v) => !captured.has(v) && !variables.includes(v))
+      if (missing.length) {
+        const what = missing.length === 1 ? 'which isn’t a suite variable or captured before it' : 'which aren’t suite variables or captured before it'
+        throw new Error(`Step ${n} ${verb} ${missing.map((v) => `{{${v}}}`).join(', ')}, ${what}.`)
+      }
+    }
     const fields = ((): Step => {
       switch (raw.type) {
         case 'navigate':
@@ -916,8 +956,12 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
           const text = typeof raw.text === 'string' && raw.text ? { text: raw.text } : {}
           return { type: 'click', selector: selector(), ...text, at, ...fallbacks }
         }
-        case 'fill':
-          return { type: 'fill', selector: selector(), value: String(raw.value ?? ''), ...(raw.secret ? { secret: true } : {}), at, ...fallbacks }
+        case 'fill': {
+          const value = String(raw.value ?? '')
+          // A typed password is typed as it is.
+          if (!raw.secret) requireKnown(referencedNames(value), 'types')
+          return { type: 'fill', selector: selector(), value, ...(raw.secret ? { secret: true } : {}), at, ...fallbacks }
+        }
         case 'select':
           return { type: 'select', selector: selector(), value: String(raw.value ?? ''), at, ...fallbacks }
         case 'press':
@@ -968,12 +1012,7 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
           return { type: 'capture', selector: selector(), name, value: String(raw.value ?? ''), at, ...fallbacks }
         }
         case 'check': {
-          const uncaptured = (expected: string): void => {
-            const missing = referencedNames(expected).filter((v) => !captured.has(v))
-            if (missing.length) {
-              throw new Error(`Step ${n} checks ${missing.map((v) => `{{${v}}}`).join(', ')}, which isn’t captured before it.`)
-            }
-          }
+          const uncaptured = (expected: string): void => requireKnown(referencedNames(expected), 'checks')
           if (isStateMatch(raw.match)) {
             if (selector() === PAGE_URL) throw new Error(`Step ${n}: the URL has no state to check; check its text instead.`)
             let state: ReturnType<typeof stateCheckFields>
@@ -1005,10 +1044,7 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
           } catch (err) {
             throw new Error(`Step ${n}: ${(err as Error).message}`)
           }
-          const missing = queryStepNames(fields, dialect).filter((v) => !captured.has(v))
-          if (missing.length) {
-            throw new Error(`Step ${n} checks ${missing.map((v) => `{{${v}}}`).join(', ')}, which isn’t captured before it.`)
-          }
+          requireKnown(queryStepNames(fields, dialect), 'checks')
           return { type: 'query', ...fields, at }
         }
         case 'dialog': {
@@ -1072,6 +1108,18 @@ function queryFields(raw: { query?: unknown; expected?: unknown; match?: unknown
 /** A step's tab number, if it is a valid one other than the first. */
 function validTab(tab: unknown): number | undefined {
   return Number.isSafeInteger(tab) && (tab as number) > 0 ? (tab as number) : undefined
+}
+
+/** An environment of the suite the test is in. */
+function findEnvironment(test: TestCase, suite: TestSuite | undefined, environmentId: string): TestEnvironment {
+  const env = suite?.environments?.find((e) => e.id === environmentId)
+  if (!env) throw new Error(`That environment no longer exists, or “${test.name}” isn’t in its suite.`)
+  return env
+}
+
+/** What a check added while recording can use as `{{name}}`: the suite's variables, and values captured so far, which replace them. */
+function recordingValues(a: ActiveRecording): Vars {
+  return { ...a.suiteVars, ...capturedValues(a.recorder.steps) }
 }
 
 /** Values captured so far, by name. */

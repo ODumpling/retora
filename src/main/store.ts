@@ -1,8 +1,9 @@
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { isValidName, variableEnvName } from '../shared/checks'
 import { isUnmet } from '../shared/requests'
-import { MAX_PARALLEL, type LastReplay, type Report, type ReportSummary, type TestCase, type TestEnvironment, type TestGroup, type TestPlace, type TestSuite, type UploadFile } from '../shared/types'
+import { MAX_PARALLEL, type LastReplay, type Report, type ReportSummary, type SuiteVariable, type TestCase, type TestEnvironment, type TestGroup, type TestPlace, type TestSuite, type UploadFile } from '../shared/types'
 import { selectorUpdates } from '../shared/locators'
 import { formatBytes, MAX_UPLOAD_BYTES, safeFileName } from '../shared/uploads'
 import { renderReportHtml, requestsByStep } from './report'
@@ -293,6 +294,36 @@ export class Store {
     return this.changeSuites((suites) => {
       const suite = suites.find((s) => s.id === suiteId)
       if (suite?.environments) suite.environments = suite.environments.filter((e) => e.id !== envId)
+      for (const v of suite?.variables ?? []) delete v.byEnv[envId]
+    })
+  }
+
+  /** Adds a value the suite's tests can use as `{{name}}`, with a value per environment. */
+  createVariable(suiteId: string, input: VariableInput): Promise<SuiteVariable> {
+    return this.changeSuites((suites) => {
+      const suite = findSuite(suites, suiteId)
+      const vars = (suite.variables ??= [])
+      const created: SuiteVariable = { id: Store.newId(), ...variableFields(suite, input, vars) }
+      vars.push(created)
+      return created
+    })
+  }
+
+  updateVariable(suiteId: string, id: string, input: VariableInput): Promise<SuiteVariable> {
+    return this.changeSuites((suites) => {
+      const suite = findSuite(suites, suiteId)
+      const vars = suite.variables ?? []
+      const i = vars.findIndex((v) => v.id === id)
+      if (i === -1) throw new Error('That variable no longer exists.')
+      vars[i] = { id, ...variableFields(suite, input, vars.filter((v) => v.id !== id)) }
+      return vars[i]
+    })
+  }
+
+  deleteVariable(suiteId: string, id: string): Promise<void> {
+    return this.changeSuites((suites) => {
+      const suite = suites.find((s) => s.id === suiteId)
+      if (suite?.variables) suite.variables = suite.variables.filter((v) => v.id !== id)
     })
   }
 
@@ -455,6 +486,27 @@ function findSuite(suites: TestSuite[], id: string): TestSuite {
   const suite = suites.find((s) => s.id === id)
   if (!suite) throw new Error('That suite no longer exists.')
   return suite
+}
+
+export interface VariableInput {
+  name: string
+  value: string
+  byEnv?: Record<string, string>
+}
+
+/** A variable's checked fields: a free name, and values only for the suite's environments, blanks dropped. */
+function variableFields(suite: TestSuite, input: VariableInput, others: SuiteVariable[]): Omit<SuiteVariable, 'id'> {
+  const name = String(input.name ?? '').trim()
+  if (!isValidName(name)) throw new Error('Name the variable with letters, digits, _ or -, starting with a letter.')
+  // Exported scripts read a variable from RETORA_VAR_<NAME>, so names that share one would clash.
+  const clash = others.find((v) => variableEnvName(v.name) === variableEnvName(name))
+  if (clash) throw new Error(`“${suite.name}” already has a variable called {{${clash.name}}}.`)
+  const byEnv: Record<string, string> = {}
+  for (const env of suite.environments ?? []) {
+    const v = input.byEnv?.[env.id]
+    if (typeof v === 'string' && v !== '') byEnv[env.id] = v
+  }
+  return { name, value: String(input.value ?? ''), byEnv }
 }
 
 /** A trimmed name that no sibling has yet (ignoring case). */

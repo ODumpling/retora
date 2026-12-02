@@ -9,7 +9,7 @@ import { Controller } from './controller'
 import { testDatabase } from './db'
 import { SCRIPT_LANGUAGES, type ScriptLanguage } from './exportScript'
 import { launchInApp, registerInAppBrowserIpc } from './inAppBrowser'
-import { Store } from './store'
+import { Store, type VariableInput } from './store'
 
 let mainWindow: BrowserWindow | null = null
 let controller: Controller
@@ -116,6 +116,19 @@ app.whenReady().then(() => {
     store.updateEnvironment(req.suiteId, req.id, { name: req.name, baseUrl: req.baseUrl })
   )
   ipcMain.handle('environments:delete', (_e, req: { suiteId: string; id: string }) => store.deleteEnvironment(req.suiteId, req.id))
+  /** A recording in progress picks up the change, for checks added from now on. */
+  const variablesChanged = async <T>(change: Promise<T>): Promise<T> => {
+    const result = await change
+    await controller.reloadSuiteVariables()
+    return result
+  }
+  ipcMain.handle('variables:create', (_e, req: { suiteId: string } & VariableInput) =>
+    variablesChanged(store.createVariable(req.suiteId, { name: req.name, value: req.value, byEnv: req.byEnv }))
+  )
+  ipcMain.handle('variables:update', (_e, req: { suiteId: string; id: string } & VariableInput) =>
+    variablesChanged(store.updateVariable(req.suiteId, req.id, { name: req.name, value: req.value, byEnv: req.byEnv }))
+  )
+  ipcMain.handle('variables:delete', (_e, req: { suiteId: string; id: string }) => variablesChanged(store.deleteVariable(req.suiteId, req.id)))
   ipcMain.handle('reports:list', () => store.listReports())
   ipcMain.handle('reports:delete', (_e, id: string) => store.deleteReport(id))
   ipcMain.handle('reports:open', (_e, id: string) => shell.openPath(store.reportHtmlPath(id)))

@@ -1,6 +1,20 @@
 import { useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { ArrowLeft, ArrowRight, ArrowLeftRight, Check, CircleAlert, Database, FileText, Link, ScanLine, X } from 'lucide-react'
-import { comparedUrl, fillTemplate, isStateMatch, linkValues, nextName, NO_ATTRIBUTE, NOT_FOUND, PAGE, PAGE_URL, resultText, textMatches } from '../../../shared/checks'
+import {
+  comparedUrl,
+  fillTemplate,
+  isStateMatch,
+  linkValues,
+  nextName,
+  NO_ATTRIBUTE,
+  NOT_FOUND,
+  PAGE,
+  PAGE_URL,
+  resultText,
+  suiteValues,
+  textMatches,
+  unknownNamesText
+} from '../../../shared/checks'
 import { queryResultText, queryVerb } from '../../../shared/queries'
 import {
   describeRequest,
@@ -27,6 +41,7 @@ import type {
   SeenRequest,
   StateMatch,
   Step,
+  SuiteVariable,
   TestSuite,
   TextMatch
 } from '../../../shared/types'
@@ -266,7 +281,13 @@ export function RecordingView(props: {
             </StepsCard>
             <div className="flex flex-col gap-4">
               <CapturedValues steps={steps} />
-              <CheckTools steps={steps} database={!!session.capture.database} disabled={busy || browserClosed || paused} onError={setError} />
+              <CheckTools
+                steps={steps}
+                variables={place?.suite.variables}
+                database={!!session.capture.database}
+                disabled={busy || browserClosed || paused}
+                onError={setError}
+              />
             </div>
           </div>
         )}
@@ -407,7 +428,20 @@ function urlPath(href: string): string {
  * Lets the user pick an element in the recorded page to capture as a value or check, or check the page's text,
  * its URL, a request, or (with a database connection) what a query returns.
  */
-function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; database: boolean; disabled: boolean; onError: (e: string) => void }) {
+function CheckTools({
+  steps,
+  variables,
+  database,
+  disabled,
+  onError
+}: {
+  steps: Step[]
+  /** The variables of the suite the test saves into. */
+  variables: SuiteVariable[] | undefined
+  database: boolean
+  disabled: boolean
+  onError: (e: string) => void
+}) {
   const [picking, setPicking] = useState<'capture' | 'check' | null>(null)
   const [picked, setPicked] = useState<{ mode: 'capture' | 'check'; el: PickedElement } | null>(null)
   const [name, setName] = useState('')
@@ -425,7 +459,10 @@ function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; dat
   /** The database check form is open. */
   const [queryForm, setQueryForm] = useState(false)
   const expectedRef = useRef<HTMLInputElement>(null)
-  const vars = useMemo(() => capturedVars(steps), [steps])
+  const captured = useMemo(() => capturedVars(steps), [steps])
+  /** What checks can use: the suite's variables, and captured values, which replace them. */
+  // The suite's variables at their values on the recorded site.
+  const vars = useMemo(() => ({ ...suiteValues(variables), ...captured }), [variables, captured])
 
   // Reads a state check from the page as it's set up, so the form says whether it's met now.
   const stateCheck = picked?.mode === 'check' && isStateMatch(match)
@@ -467,13 +504,13 @@ function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; dat
     setSelector(picked.el.selector)
     if (kind === 'text') {
       setMatch('contains')
-      setExpected(linkValues(picked.el.text, vars))
+      setExpected(linkValues(picked.el.text, captured))
     } else if (kind === 'attribute') {
       const attrs = Object.entries(picked.el.attributes ?? {})
       const [name, value] = attrs.find(([n]) => n !== 'class' && n !== 'style') ?? attrs[0] ?? ['', '']
       setMatch('attribute')
       setAttribute(name)
-      setExpected(linkValues(value, vars))
+      setExpected(linkValues(value, captured))
     } else {
       setMatch(kind === 'visibility' ? 'visible' : kind)
       setExpected(kind === 'count' ? '1' : '')
@@ -489,7 +526,7 @@ function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; dat
       if (!el) return
       if (mode === 'capture') setName(nextName(Object.keys(vars)))
       else {
-        setExpected(linkValues(el.text, vars))
+        setExpected(linkValues(el.text, captured))
         setMatch('contains')
         setSelector(el.selector)
       }
@@ -541,7 +578,7 @@ function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; dat
     onError('')
     try {
       const el = await api.invoke<PickedElement>('record:page-url')
-      setExpected(linkValues(urlPath(el.text), vars))
+      setExpected(linkValues(urlPath(el.text), captured))
       setMatch('contains')
       setSelector(el.selector)
       setPicked({ mode: 'check', el })
@@ -753,7 +790,7 @@ function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; dat
                 onChange={(e) => {
                   setAttribute(e.target.value)
                   const current = picked.el.attributes?.[e.target.value]
-                  if (current !== undefined) setExpected(linkValues(current, vars))
+                  if (current !== undefined) setExpected(linkValues(current, captured))
                 }}
                 placeholder="aria-expanded"
               />
@@ -781,7 +818,7 @@ function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; dat
           <p className="text-xs text-muted-foreground">On replay, the element must stay hidden for 1.5 seconds, so one that appears late still fails the check.</p>
         )}
         {(kind === 'text' || kind === 'attribute') && names.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5" aria-label="Insert a captured value">
+          <div className="flex flex-wrap items-center gap-1.5" aria-label="Insert a variable or captured value">
             <span className="text-xs text-muted-foreground">Insert:</span>
             {names.map((n) => (
               <button
@@ -798,7 +835,7 @@ function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; dat
         )}
         <p className={cn('text-[13px]', filled.missing.length || (ready && !matches) ? 'text-destructive' : ready ? 'text-success' : 'text-muted-foreground')} aria-live="polite">
           {filled.missing.length
-            ? `Nothing is captured as ${filled.missing.map((n) => `{{${n}}}`).join(', ')}.`
+            ? unknownNamesText(filled.missing)
             : state
               ? unset ||
                 probeText(
@@ -1084,7 +1121,7 @@ function QueryCheckForm(props: {
         />
       </Field>
       {names.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5" aria-label="Insert a captured value">
+        <div className="flex flex-wrap items-center gap-1.5" aria-label="Insert a variable or captured value">
           <span className="text-xs text-muted-foreground">Insert:</span>
           {names.map((n) => (
             <button

@@ -4,9 +4,16 @@
  * `{{name}}`. On replay the values are read again, so checks follow the data the run sees.
  */
 
-import type { CheckMatch, StateMatch, TextMatch } from './types'
+import type { CheckMatch, StateMatch, SuiteVariable, TextMatch } from './types'
 
 export type Vars = Record<string, string>
+
+/** A suite's variables as values for a run against the environment, or the recorded site without one. */
+export function suiteValues(variables: SuiteVariable[] | undefined, envId?: string): Vars {
+  const vars: Vars = {}
+  for (const v of variables ?? []) vars[v.name] = (envId !== undefined ? v.byEnv[envId] : undefined) || v.value
+  return vars
+}
 
 /** Collapses whitespace so layout differences don't fail a check. */
 export const normalizeText = (v: string): string => v.replace(/\s+/g, ' ').trim()
@@ -16,16 +23,29 @@ export const TOKEN = /\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
 
 export const isValidName = (name: string): boolean => /^[A-Za-z_][\w-]*$/.test(name)
 
-/** Names referenced by a check's expected text. */
+/** The environment variable an exported script reads a suite variable from, such as RETORA_VAR_LOGIN_EMAIL for login-email. */
+export const variableEnvName = (name: string): string => `RETORA_VAR_${name.replace(/-/g, '_').toUpperCase()}`
+
+/**
+ * Why `{{name}}`s have no value: each is neither one of the suite's variables nor a value captured before the
+ * step, such as "{{email}} isn’t a suite variable or a value captured before this step."
+ */
+export function unknownNamesText(names: string[]): string {
+  const unique = [...new Set(names)]
+  const what = unique.length === 1 ? 'isn’t a suite variable or a value' : 'aren’t suite variables or values'
+  return `${unique.map((n) => `{{${n}}}`).join(', ')} ${what} captured before this step.`
+}
+
+/** Names referenced by typed text or a check's expected text. */
 export function referencedNames(template: string): string[] {
   return [...new Set([...template.matchAll(TOKEN)].map((m) => m[1]))]
 }
 
-/** Replaces `{{name}}` with captured values. Unknown names are listed in `missing`. */
+/** Replaces `{{name}}` with suite variables and captured values. Unknown names are listed in `missing`. */
 export function fillTemplate(template: string, vars: Vars): { text: string; missing: string[] } {
   const missing: string[] = []
   const text = template.replace(TOKEN, (whole, name: string) => {
-    if (name in vars) return vars[name]
+    if (Object.hasOwn(vars, name)) return vars[name]
     missing.push(name)
     return whole
   })

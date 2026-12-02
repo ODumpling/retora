@@ -1,9 +1,9 @@
-import { isStateMatch, PAGE_URL, STATE_PROBE, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
+import { isStateMatch, PAGE_URL, referencedNames, STATE_PROBE, TEXT_OF_SOURCE, URL_ORIGIN, variableEnvName } from '../shared/checks'
 import { isCriterion } from '../shared/requests'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, oneLine, readsOnly, stepList, usesTabs } from '../shared/steps'
 import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { startsWithOrigin } from './urls'
-import type { BoxPoint, BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment, UploadFile } from '../shared/types'
+import type { BoxPoint, BrowserKind, ScriptLanguage, Step, SuiteVariable, TestCase, TestEnvironment, UploadFile } from '../shared/types'
 import { SCROLL_GROWTH_WAIT_MS, SCROLL_TO_SOURCE, scrollOffset } from '../shared/scroll'
 
 export type { ScriptLanguage }
@@ -13,6 +13,8 @@ export type { ScriptLanguage }
  * in Node.js, Python or C# (.NET). The script replays the steps the way Retora does: it waits for
  * elements, settles after each action, reads captured values again and checks what the page shows.
  * Typed passwords stay out of the file; the script reads them from environment variables.
+ * Suite variables the test uses default to their value on the recorded site; an environment variable
+ * or --var replaces them.
  */
 
 export const SCRIPT_LANGUAGES: Record<ScriptLanguage, { label: string; ext: string }> = {
@@ -33,8 +35,8 @@ const RECORDED_IN: Record<BrowserKind, string> = {
 export const PLAYWRIGHT = { node: '1.65.1', python: '1.65', dotnet: '1.65.1' }
 
 export interface ExportContext {
-  /** The suite the test is in, to list its environments in the script's header. */
-  suite?: { name: string; environments: TestEnvironment[] }
+  /** The suite the test is in, to list its environments in the script's header and give its variables their values. */
+  suite?: { name: string; environments: TestEnvironment[]; variables?: SuiteVariable[] }
   /** The content of each file the test uploads, by SHA-256. The script carries them. */
   files?: Map<string, Buffer>
 }
@@ -54,13 +56,13 @@ export function scriptFileName(testName: string, lang: ScriptLanguage): string {
   return `${lang === 'dotnet' && /^\d/.test(slug) ? `test-${slug}` : slug}.${SCRIPT_LANGUAGES[lang].ext}`
 }
 
-/** A part of a check's expected text: literal text, or a value captured earlier. */
+/** A part of typed text or a check's expected text: literal text, a variable or value captured earlier, or the site's address. */
 type Part = { text: string } | { value: string } | { site: string }
 
 type Op =
   | { kind: 'goto'; url: string; onSite: boolean }
   | { kind: 'click' | 'press'; selector: string }
-  | { kind: 'fill'; selector: string; value: string; secret?: string }
+  | { kind: 'fill'; selector: string; value: Part[]; secret?: string }
   | { kind: 'select'; selector: string; value: string }
   /** Indexes into the plan's files. */
   | { kind: 'upload'; selector: string; files: number[] }
@@ -96,6 +98,11 @@ interface Plan {
   /** Numbers of the database checks left out. */
   skipped: number[]
   suite?: ExportContext['suite']
+  /**
+   * `{{name}}`s the steps use other than values the test captures: the suite's variables, with their value on
+   * the recorded site and in each environment that has its own, and names the suite doesn't have (no value).
+   */
+  vars: { name: string; env: string; value?: string; byEnv: { env: string; value: string }[] }[]
   /** Files the test uploads, base64-encoded; the script carries them. */
   files: { name: string; mimeType: string; data: string }[]
 }
@@ -177,8 +184,8 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
         return { kind: 'drag', selector: step.selector, target: step.target, from: cleanBoxPoint(step.sourceAt), to: cleanBoxPoint(step.targetAt) }
       case 'fill':
         return step.secret
-          ? { kind: 'fill', selector: step.selector, value: '', secret: secretFor(step.selector, step.value, n) }
-          : { kind: 'fill', selector: step.selector, value: step.value }
+          ? { kind: 'fill', selector: step.selector, value: [], secret: secretFor(step.selector, step.value, n) }
+          : { kind: 'fill', selector: step.selector, value: parts(step.value) }
       case 'select':
         return { kind: 'select', selector: step.selector, value: step.value }
       case 'upload': {
@@ -222,6 +229,21 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     if (s.type !== 'dialog') return
     dialogs.push({ n: i + 1, kind: s.dialog, message: oneLine(s.message), accept: s.accept, text: s.accept && s.dialog === 'prompt' ? (s.text ?? '') : null })
   })
+  const captured = new Set(test.steps.flatMap((s) => (s.type === 'capture' ? [s.name] : [])))
+  const suiteVars = ctx.suite?.variables ?? []
+  const envs = ctx.suite?.environments ?? []
+  // Database checks aren't exported, so only typed text and page checks count.
+  const used = [
+    ...new Set(
+      test.steps.flatMap((s) => (s.type === 'check' ? referencedNames(s.expected) : s.type === 'fill' && !s.secret ? referencedNames(s.value) : []))
+    )
+  ]
+  const vars = used.flatMap((name): Plan['vars'] => {
+    const v = suiteVars.find((x) => x.name === name)
+    if (!v && captured.has(name)) return []
+    const byEnv = v ? envs.flatMap((e) => (v.byEnv[e.id] ? [{ env: e.name, value: v.byEnv[e.id] }] : [])) : []
+    return [{ name, env: variableEnvName(name), ...(v ? { value: v.value } : {}), byEnv }]
+  })
   return {
     name: test.name,
     file: scriptFileName(test.name, lang),
@@ -234,6 +256,7 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     checks: test.steps.filter((s) => isCriterion(s) && s.type !== 'query').length,
     skipped: steps.filter((s) => s.op.kind === 'skip').map((s) => s.n),
     suite: ctx.suite,
+    vars,
     files
   }
 }
@@ -281,6 +304,7 @@ function optionLines(p: Plan): string[] {
     lines.push('  --base-url URL    Run against another copy of the site, such as a staging server.')
     lines.push(`                    Pages of ${p.site} open there instead, keeping their path.`)
   }
+  if (p.vars.length) lines.push(`  --var NAME=VALUE  Set a variable used as {{NAME}}, such as --var ${p.vars[0].name}=… Repeatable.`)
   return lines
 }
 
@@ -299,7 +323,23 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
   const envs = p.site ? (p.suite?.environments ?? []) : []
   if (envs.length) {
     const width = Math.max(...envs.map((e) => e.name.length))
-    lines.push('', `Environments of the ${p.suite!.name} suite:`, ...envs.map((e) => `  ${e.name.padEnd(width)}  --base-url ${e.baseUrl}`))
+    const varFlags = (env: string): string =>
+      p.vars.flatMap((v) => v.byEnv.filter((b) => b.env === env).map((b) => ` --var ${shellWord(`${v.name}=${b.value}`)}`)).join('')
+    lines.push(
+      '',
+      `Environments of the ${p.suite!.name} suite:`,
+      ...envs.map((e) => `  ${e.name.padEnd(width)}  --base-url ${e.baseUrl}${varFlags(e.name)}`)
+    )
+  }
+  if (p.vars.length) {
+    const width = Math.max(...p.vars.map((v) => v.env.length))
+    lines.push(
+      '',
+      'Variables the steps use as {{name}}. Set the environment variable or pass --var to change one:',
+      ...p.vars.map(
+        (v) => `  ${v.env.padEnd(width)}  {{${v.name}}}, ${v.value !== undefined ? `“${v.value}” on the recorded site` : 'not a suite variable: no value'}`
+      )
+    )
   }
   if (p.files.length) {
     lines.push('', `The ${p.files.length === 1 ? 'file' : `${p.files.length} files`} it uploads ${p.files.length === 1 ? 'is' : 'are'} kept at the end of this script.`)
@@ -323,6 +363,9 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
   )
   return lines
 }
+
+/** A word for a POSIX shell, quoted when it needs to be. */
+const shellWord = (s: string): string => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`)
 
 function usage(p: Plan, lang: ScriptLanguage): string {
   return [`Usage: ${RUN[lang](p.file).usage}`, '', 'Options:', ...optionLines(p)].join('\n')
@@ -371,7 +414,7 @@ function body(
   }
 ): string {
   const expr = (ps: Part[]): string =>
-    ps.map((x) => ('text' in x ? lit(x.text) : 'site' in x ? `${l.fn('site')}(${lit(x.site)})` : l.values(x.value))).join(' + ')
+    ps.map((x) => ('text' in x ? lit(x.text) : 'site' in x ? `${l.fn('site')}(${lit(x.site)})` : `${l.fn('value')}(${lit(x.value)})`)).join(' + ')
   const call = (op: Exclude<Op, { kind: 'skip' }>): string => {
     switch (op.kind) {
       case 'goto':
@@ -383,7 +426,7 @@ function body(
       case 'drag':
         return `${l.await}${l.fn('drag')}(${lit(op.selector)}, ${lit(op.target)}${op.from || op.to ? `, ${l.point(op.from)}, ${l.point(op.to)}` : ''})`
       case 'fill':
-        return `${l.await}${l.fn('fill')}(${lit(op.selector)}, ${op.secret ? l.secret(op.secret) : lit(op.value)})`
+        return `${l.await}${l.fn('fill')}(${lit(op.selector)}, ${op.secret ? l.secret(op.secret) : expr(op.value)})`
       case 'select':
         return `${l.await}${l.fn('select_option')}(${lit(op.selector)}, ${lit(op.value)})`
       case 'upload':
@@ -415,6 +458,9 @@ function body(
 const ms = (n: number): string => String(n).replace(/\B(?=(\d{3})+$)/g, '_')
 
 const camel = (name: string): string => name.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase())
+
+/** The VARIABLES table's comment, the same in each language. */
+const VARIABLES_DOC = 'Variables the steps use as {{name}}: the environment variable that sets each, and its value on the recorded site'
 const pascal = (name: string): string => camel(name).replace(/^[a-z]/, (c) => c.toUpperCase())
 
 function nodeScript(p: Plan, recordedIn: string): string {
@@ -442,6 +488,8 @@ const RECORDED_SITE = ${p.site ? lit(p.site) : 'null'}
 const DEFAULT_BROWSER = ${lit(p.browser)}
 /** Environment variables holding typed passwords. */
 const SECRETS = {${p.secrets.map((s) => `\n  ${lit(s.env)}: ${lit(s.field)}`).join(',')}${p.secrets.length ? '\n' : ''}}
+/** ${VARIABLES_DOC} (null: none). --var replaces both. */
+const VARIABLES = {${p.vars.map((v) => `\n  ${lit(v.name)}: { env: ${lit(v.env)}, value: ${v.value !== undefined ? lit(v.value) : 'null'} }`).join(',')}${p.vars.length ? '\n' : ''}}
 const PLAYWRIGHT_VERSION = ${lit(PLAYWRIGHT.node)}
 const FAILURE_SCREENSHOT = ${lit(p.file.replace(/\.\w+$/, '') + '-failure.png')}
 const USAGE = ${lit(usage(p, 'node'))}
@@ -481,8 +529,8 @@ page.on('requestfailed', (request) => {
   const e = requests.findLast((r) => r.request === request)
   if (e && e.status === undefined) e.failed = request.failure()?.errorText ?? 'failed'
 })
-/** Values captured so far, by name. */
-const values = {}
+/** Variables, and values captured so far, by name. */
+const values = readVariables()
 let currentStep = 0
 /** How long the current step waits for its element, and a check for its text. */
 let actionTimeout = ACTION_TIMEOUT
@@ -518,6 +566,14 @@ function step(n, title, wait) {
   checkTimeout = wait ?? CHECK_TIMEOUT
   page.setDefaultTimeout(actionTimeout)
   console.log(\`\${String(n).padStart(3)}. \${title}\`)
+}
+
+/** A variable, or a value captured earlier. */
+function value(name) {
+  if (!Object.hasOwn(values, name)) {
+    throw new Error(\`{{\${name}}} has no value: it isn’t a suite variable or captured before this step. Set it with --var \${name}=…\`)
+  }
+  return values[name]
 }
 
 /** An address on the site under test: the recorded site, or --base-url. */
@@ -832,13 +888,20 @@ function firstLine(err) {
 }
 
 function parseArgs(argv) {
-  const o = { headed: false, browser: DEFAULT_BROWSER, baseUrl: null }
+  const o = { headed: false, browser: DEFAULT_BROWSER, baseUrl: null, vars: {} }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--headed') o.headed = true
     else if (a === '--browser' && argv[i + 1]) o.browser = argv[++i]
     else if (a === '--base-url' && argv[i + 1]) o.baseUrl = argv[++i].replace(/\\/+$/, '')
-    else if (a === '--help' || a === '-h') {
+    else if (a === '--var' && argv[i + 1]) {
+      const [name, ...rest] = argv[++i].split('=')
+      if (!name || !rest.length) {
+        console.error(\`--var takes NAME=VALUE, such as --var email=ada@example.com.\\n\\n\${USAGE}\`)
+        process.exit(2)
+      }
+      o.vars[name] = rest.join('=')
+    } else if (a === '--help' || a === '-h') {
       console.log(USAGE)
       process.exit(0)
     } else {
@@ -865,6 +928,16 @@ function readSecrets() {
     process.exit(2)
   }
   return Object.fromEntries(Object.keys(SECRETS).map((name) => [name, process.env[name]]))
+}
+
+/** Each variable's value: from --var, its environment variable, or the recorded site. */
+function readVariables() {
+  const v = {}
+  for (const [name, { env, value }] of Object.entries(VARIABLES)) {
+    const set = process.env[env] ?? value
+    if (set !== null) v[name] = set
+  }
+  return Object.assign(v, options.vars)
 }
 
 /** Playwright from where the script is, or from ~/.cache/retora, installing it there on first run. */
@@ -964,6 +1037,8 @@ RECORDED_SITE = ${p.site ? lit(p.site) : 'None'}
 DEFAULT_BROWSER = ${lit(p.browser)}
 # Environment variables holding typed passwords.
 SECRETS = {${p.secrets.map((s) => `\n    ${lit(s.env)}: ${lit(s.field)},`).join('')}${p.secrets.length ? '\n' : ''}}
+# ${VARIABLES_DOC} (None: none). --var replaces both.
+VARIABLES = {${p.vars.map((v) => `\n    ${lit(v.name)}: (${lit(v.env)}, ${v.value !== undefined ? lit(v.value) : 'None'}),`).join('')}${p.vars.length ? '\n' : ''}}
 FAILURE_SCREENSHOT = ${lit(p.file.replace(/\.\w+$/, '') + '-failure.png')}
 CHECKS = ${p.checks}
 STEPS = ${p.steps.length}
@@ -977,7 +1052,7 @@ EXCLUDES_QUIET = 1.5  # seconds unwanted text must stay away
 
 page = None
 options = None
-values = {}  # values captured so far, by name
+values = {}  # variables, and values captured so far, by name
 current_step = 0
 # How long the current step waits for its element, and a check for its text, in seconds.
 action_timeout = ACTION_TIMEOUT
@@ -1000,6 +1075,7 @@ def main():
             stream.reconfigure(errors="replace")  # print any text, whatever the console's encoding
     options = parse_args()
     secrets = read_secrets()
+    values.update(read_variables())
     with sync_playwright() as pw:
         if options.browser == "chromium":
             if subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"]).returncode != 0:
@@ -1049,6 +1125,15 @@ def step(n, title, wait=None):
     check_timeout = CHECK_TIMEOUT if wait is None else wait
     page.set_default_timeout(action_timeout * 1000)
     print(f"{n:>3}. {title}", flush=True)
+
+
+def value(name):
+    """A variable, or a value captured earlier."""
+    if name not in values:
+        raise RuntimeError(
+            f"{{{{{name}}}}} has no value: it isn’t a suite variable or captured before this step. Set it with --var {name}=…"
+        )
+    return values[name]
 
 
 def site(path):
@@ -1446,7 +1531,14 @@ def parse_args():
         help=f"Defaults to {DEFAULT_BROWSER}. Chromium is downloaded on first use.",
     )
     parser.add_argument("--base-url", help="Run against another copy of the site, such as a staging server.")
+    parser.add_argument("--var", action="append", default=[], metavar="NAME=VALUE", help="Set a variable used as {{NAME}}. Repeatable.")
     args = parser.parse_args()
+    args.vars = {}
+    for pair in args.var:
+        name, sep, val = pair.partition("=")
+        if not name or not sep:
+            parser.error("--var takes NAME=VALUE, such as --var email=ada@example.com.")
+        args.vars[name] = val
     if args.base_url is not None:
         if not re.match(r"^https?://[^/]", args.base_url, re.I):
             parser.error("--base-url must be an http or https address, such as https://staging.example.com.")
@@ -1463,6 +1555,17 @@ def read_secrets():
         print(f"Set these environment variables first:\\n{lines}", file=sys.stderr)
         sys.exit(2)
     return {name: os.environ[name] for name in SECRETS}
+
+
+def read_variables():
+    """Each variable's value: from --var, its environment variable, or the recorded site."""
+    found = {}
+    for name, (env, default) in VARIABLES.items():
+        val = os.environ.get(env, default)
+        if val is not None:
+            found[name] = val
+    found.update(options.vars)
+    return found
 
 ${
   p.files.length
@@ -1528,6 +1631,9 @@ const string ScrollTo = """
 // Environment variables holding typed passwords.
 var secretFields = new Dictionary<string, string>
 {${p.secrets.map((s) => `\n    [${lit(s.env)}] = ${lit(s.field)},`).join('')}${p.secrets.length ? '\n' : ''}};
+// ${VARIABLES_DOC} (null: none). --var replaces both.
+var variables = new Dictionary<string, (string Env, string? Value)>
+{${p.vars.map((v) => `\n    [${lit(v.name)}] = (${lit(v.env)}, ${v.value !== undefined ? lit(v.value) : 'null'}),`).join('')}${p.vars.length ? '\n' : ''}};
 
 const int ActionTimeout = ${ms(DEFAULT_WAIT_MS)}; // ms to wait for an element, unless the step sets its own
 const int CheckTimeout = ${ms(DEFAULT_CHECK_WAIT_MS)}; // ms a check waits for the page to show the expected text, unless it sets its own
@@ -1539,6 +1645,7 @@ Console.OutputEncoding = System.Text.Encoding.UTF8;
 var headed = false;
 var browserName = DefaultBrowser;
 string? baseUrl = null;
+var varFlags = new Dictionary<string, string>();
 for (var i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -1551,6 +1658,16 @@ for (var i = 0; i < args.Length; i++)
             break;
         case "--base-url" when i + 1 < args.Length:
             baseUrl = args[++i].TrimEnd('/');
+            break;
+        case "--var" when i + 1 < args.Length:
+            var pair = args[++i];
+            var eq = pair.IndexOf('=');
+            if (eq < 1)
+            {
+                Console.Error.WriteLine($"--var takes NAME=VALUE, such as --var email=ada@example.com.\\n\\n{Usage}");
+                return 2;
+            }
+            varFlags[pair[..eq]] = pair[(eq + 1)..];
             break;
         case "--help":
         case "-h":
@@ -1636,7 +1753,14 @@ page.RequestFailed += (_, request) =>
         if (e is not null && e.Status is null) e.Failed = request.Failure ?? "failed";
     }
 };
-var values = new Dictionary<string, string>(); // values captured so far, by name
+// Variables, and values captured so far, by name. A variable comes from --var, its environment variable, or the recorded site.
+var values = new Dictionary<string, string>();
+foreach (var (varName, (envName, recorded)) in variables)
+{
+    var set = Environment.GetEnvironmentVariable(envName) ?? recorded;
+    if (set is not null) values[varName] = set;
+}
+foreach (var (varName, flagValue) in varFlags) values[varName] = flagValue;
 var currentStep = 0;
 // How long the current step waits for its element, and a check for its text.
 var actionTimeout = ActionTimeout;
@@ -1686,6 +1810,11 @@ void Step(int n, string title, int? wait = null)
     page.SetDefaultTimeout(actionTimeout);
     Console.WriteLine($"{n,3}. {title}");
 }
+
+// A variable, or a value captured earlier.
+string Value(string name) => values.TryGetValue(name, out var v)
+    ? v
+    : throw new Exception($"{{{{{name}}}}} has no value: it isn’t a suite variable or captured before this step. Set it with --var {name}=…");
 
 // An address on the site under test: the recorded site, or --base-url.
 string Site(string path) => (baseUrl ?? recordedSite) + path;

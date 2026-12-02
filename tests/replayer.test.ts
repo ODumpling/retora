@@ -256,7 +256,7 @@ describe('database checks', () => {
     }
     await expect(runQueryCheck(step('equals'), {}, failing, 5000)).rejects.toThrow('relation "orders" does not exist')
     await expect(runQueryCheck(step('equals'), {}, undefined, 5000)).rejects.toThrow('This test has no database connection to run the query on.')
-    await expect(runQueryCheck(step('equals', '{{status}}'), {}, db('paid').run, 5000)).rejects.toThrow('No value was captured as {{status}} before this check.')
+    await expect(runQueryCheck(step('equals', '{{status}}'), {}, db('paid').run, 5000)).rejects.toThrow('{{status}} isn’t a suite variable or a value captured before this step.')
   })
 
   it('fails a replay at the check, with the query’s value, and retries it when asked', async () => {

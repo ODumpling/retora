@@ -31,12 +31,14 @@ interface Draft {
 /** Edits a saved test: its name, start URL, browser and steps. */
 export function TestEditor(props: {
   test: TestCase
+  /** Names of the variables of the test's suite, which typed text and checks can use as `{{name}}`. */
+  variables: string[]
   onClose: () => void
   onSaved: (t: TestCase) => Promise<void>
   /** Reports unsaved changes, and a save under way, so navigation can ask or wait. */
   onState: (s: { dirty: boolean; saving: boolean }) => void
 }) {
-  const { test, onClose, onSaved, onState } = props
+  const { test, variables, onClose, onSaved, onState } = props
   // Every edit goes on an undo history, which lasts until the editor closes (on save, too).
   const [history, setHistory] = useState(() =>
     startHistory<Draft>({ name: test.name, startUrl: test.startUrl, browser: test.browser, noConsoleErrors: !!test.noConsoleErrors, rows: test.steps.map((step, key) => ({ key, step })) })
@@ -59,8 +61,8 @@ export function TestEditor(props: {
     onState({ dirty, saving: saving || copying > 0 })
   }, [dirty, saving, copying, onState])
 
-  /** For each check and database check, the names it uses that no earlier step captures. */
-  const captured = new Set<string>()
+  /** For each typed text, check and database check, the names it uses that are neither suite variables nor captured by an earlier step. */
+  const captured = new Set<string>(variables)
   const uncaptured = steps.map((s) => {
     if (s.type === 'capture') captured.add(s.name)
     return namesUsed(s, test.capture.database?.kind).filter((n) => !captured.has(n))
@@ -182,7 +184,7 @@ export function TestEditor(props: {
               Steps <span className="font-medium text-muted-foreground">({rows.length})</span>
             </>
           }
-          aside="Checks must come after the captures they use"
+          aside={variables.length ? 'Typed text and checks can use suite variables and earlier captures as {{name}}' : 'Checks must come after the captures they use'}
         >
           <ol className="steps">
             {rows.map(({ key, step: s }, i) => (
@@ -196,7 +198,8 @@ export function TestEditor(props: {
                   <StepFields first={i === 0} testId={test.id} step={s} onChange={(p) => update(key, p)} onCopying={(by) => setCopying((n) => n + by)} />
                   {uncaptured[i].length > 0 && (
                     <p className="text-[12.5px] text-destructive" role="status">
-                      No earlier step captures {uncaptured[i].map((n) => `{{${n}}}`).join(', ')}. Move this check after the capture.
+                      {uncaptured[i].map((n) => `{{${n}}}`).join(', ')}{' '}
+                      {uncaptured[i].length === 1 ? 'isn’t a suite variable, and no earlier step captures it' : 'aren’t suite variables, and no earlier step captures them'}.
                     </p>
                   )}
                 </div>
