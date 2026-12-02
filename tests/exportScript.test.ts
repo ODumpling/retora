@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { exportScript, scriptFileName, type ScriptLanguage } from '../src/main/exportScript'
+import { exportScript, scriptFileName, type ExportContext, type ScriptLanguage } from '../src/main/exportScript'
 import type { Step, TestCase } from '../src/shared/types'
 import { startFixture } from './fixture'
 
@@ -100,7 +100,7 @@ describe('exported scripts', () => {
   })
 
   it.each(LANGS)('fills captured values into checks in the %s script', (lang) => {
-    expect(exportScript(login, lang)).toContain('"Total: " + values["price"] + " \\"now\\""')
+    expect(exportScript(login, lang)).toMatch(/"Total: " \+ [vV]alue\("price"\) \+ " \\"now\\""/)
   })
 
   it('gives a step its own wait time in each script', () => {
@@ -133,7 +133,7 @@ describe('exported scripts', () => {
       ]),
       lang
     )
-    expect(script).toMatch(/[cC]heck_?[sS]tate\("#next", "attribute", "href", "\/item\/" \+ values\["id"\]\)/)
+    expect(script).toMatch(/[cC]heck_?[sS]tate\("#next", "attribute", "href", "\/item\/" \+ [vV]alue\("id"\)\)/)
     expect(script).toContain('document.querySelectorAll(selector)')
     // the page code keeps its regex escapes, as the script's string literal holds them as written
     expect(script).toContain(String.raw`const norm = (v) => v.replace(/\s+/g, ' ').trim();`)
@@ -214,6 +214,120 @@ describe('exported scripts', () => {
       suite: { name: 'Farm House', environments: [{ id: 'e1', name: 'Staging', baseUrl: 'https://staging.farm.example' }] }
     })
     expect(script).toContain('# Environments of the Farm House suite:\n#   Staging  --base-url https://staging.farm.example')
+  })
+
+  const signUp = testCase([
+    { type: 'navigate', url: 'https://shop.example/signup' },
+    { type: 'fill', selector: '#email', value: 'Mail: {{email}}' },
+    { type: 'fill', selector: '#pw', value: '{{not-filled}}', secret: true },
+    { type: 'check', selector: '#who', expected: '{{email}} {{ghost}}', match: 'contains' }
+  ])
+  const farm: ExportContext['suite'] = {
+    name: 'Farm House',
+    environments: [
+      { id: 'e1', name: 'Staging', baseUrl: 'https://staging.farm.example' },
+      { id: 'e2', name: 'Local', baseUrl: 'http://localhost:3000' }
+    ],
+    variables: [
+      { id: 'v1', name: 'email', value: 'qa@farm.example', byEnv: { e1: "o'neil @staging" } },
+      { id: 'v2', name: 'unused', value: 'x', byEnv: {} }
+    ]
+  }
+
+  it.each(LANGS)('fills variables into typed text in the %s script, with their values on the recorded site', (lang) => {
+    const script = exportScript(signUp, lang, { suite: farm })
+    expect(script).toMatch(/[fF]ill\("#email", "Mail: " \+ [vV]alue\("email"\)\)/)
+    expect(script).toMatch(/"RETORA_VAR_EMAIL",? (value: )?"qa@farm.example"/)
+    expect(script).toContain('--var NAME=VALUE')
+    // only variables the steps use; a password is typed as it is
+    expect(script).not.toContain('RETORA_VAR_UNUSED')
+    expect(script).not.toContain('RETORA_VAR_NOT_FILLED')
+  })
+
+  it.each(LANGS)('reads variables from --var, then the environment, in the %s script', (lang) => {
+    const script = exportScript(signUp, lang, { suite: farm })
+    if (lang === 'python') {
+      expect(script).toContain('parser.add_argument("--var", action="append"')
+      expect(script).toContain('val = os.environ.get(env, default)')
+      expect(script).toContain('values.update(read_variables())')
+    } else if (lang === 'dotnet') {
+      expect(script).toContain('case "--var" when i + 1 < args.Length:')
+      expect(script).toContain('var set = Environment.GetEnvironmentVariable(envName) ?? recorded;')
+      expect(script).toContain('    values[varName] = flagValue;')
+      expect(script).toContain('if (!variables.ContainsKey(varName)) Console.Error.WriteLine(')
+    } else {
+      expect(script).toContain("else if (a === '--var' && i + 1 < argv.length) {")
+      expect(script).toContain('const set = process.env[env] ?? value')
+    }
+  })
+
+  it('lists the variables and each environment’s values in the header', () => {
+    const script = exportScript(signUp, 'node', { suite: farm })
+    expect(script).toContain("//   Staging  --base-url https://staging.farm.example --var 'email=o'\\''neil @staging'\n//   Local    --base-url http://localhost:3000\n")
+    expect(script).toContain('//   RETORA_VAR_EMAIL  {{email}}, “qa@farm.example” on the recorded site')
+    expect(script).toContain('//   RETORA_VAR_GHOST  {{ghost}}, not a suite variable: no value')
+  })
+
+  it('says the environments’ --var values are quoted for a POSIX shell', () => {
+    expect(exportScript(signUp, 'python', { suite: farm })).toContain('# Values are quoted for a POSIX shell. In PowerShell or cmd, set the RETORA_VAR_ environment variable instead.')
+    const plain = { ...farm, variables: [{ ...farm.variables![0], byEnv: { e1: 'qa@staging' } }] }
+    expect(exportScript(signUp, 'python', { suite: plain })).not.toContain('quoted for a POSIX shell')
+  })
+
+  it.each(LANGS)('types an escaped \\{{name}} as it is in the %s script', (lang) => {
+    const script = exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }, { type: 'fill', selector: '#tpl', value: 'Hi \\{{name}}!' }]), lang)
+    expect(script).toMatch(/[fF]ill\("#tpl", "Hi \{\{name\}\}!"\)/)
+    expect(script).not.toContain('RETORA_VAR_NAME')
+  })
+
+  it('lists a name used before the capture that later gives it a value', () => {
+    const script = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'fill', selector: '#q', value: '{{order}}' },
+        { type: 'capture', selector: '#order', name: 'order', value: '7' },
+        { type: 'check', selector: '#done', expected: '{{order}} {{total}}', match: 'contains' },
+        { type: 'capture', selector: '#total', name: 'total', value: '£1' }
+      ]),
+      'node'
+    )
+    expect(script).toContain('//   RETORA_VAR_ORDER  {{order}}, not a suite variable: no value')
+    expect(script).toContain('//   RETORA_VAR_TOTAL  {{total}}, not a suite variable: no value')
+  })
+
+  it('keeps a password’s environment variable apart from the suite variables’', () => {
+    const script = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'fill', selector: '#var-email', value: 'hunter2', secret: true },
+        { type: 'fill', selector: '#email', value: '{{email}}' }
+      ]),
+      'node',
+      { suite: farm }
+    )
+    expect(script).toContain('"RETORA_SECRET_VAR_EMAIL": "typed into #var-email at step 2"')
+    expect(script).toContain('"email": { env: "RETORA_VAR_EMAIL", value: "qa@farm.example" }')
+  })
+
+  it('names the environment variable for a value with a line break, which a header line can’t show', () => {
+    const suite = { ...farm, variables: [{ ...farm.variables![0], byEnv: { e1: 'a\u0085b' } }] }
+    expect(exportScript(signUp, 'node', { suite })).toContain('//   Staging  --base-url https://staging.farm.example (and set RETORA_VAR_EMAIL)\n')
+  })
+
+  it.each(LANGS)('types a backslash and a value as Retora does in the %s script', (lang) => {
+    const script = exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }, { type: 'fill', selector: '#path', value: 'C:\\\\{{user}}' }]), lang)
+    expect(script).toMatch(/[fF]ill\("#path", "C:\\\\" \+ [vV]alue\("user"\)\)/)
+  })
+
+  it.each(LANGS)('escapes U+0085, which ends a line in C#, in the %s script', (lang) => {
+    const suite = { ...farm, variables: [{ ...farm.variables![0], value: 'a\u0085b' }] }
+    const script = exportScript(signUp, lang, { suite })
+    expect(script).toContain('"a\\u0085b"')
+    expect(script.split('\n').some((l) => l.includes('RETORA_VAR_EMAIL') && l.includes('\u0085'))).toBe(false)
+  })
+
+  it.each(LANGS)('leaves out --var in the %s script when no step uses a variable', (lang) => {
+    expect(exportScript(login, lang, { suite: farm })).not.toContain('--var NAME=VALUE')
   })
 
   it('refuses a test that uses more than one tab', () => {
@@ -336,11 +450,45 @@ describe('exported Node.js script', () => {
       { type: 'check', selector: 'body', expected: 'Sold out', match: 'excludes' }
     ])
 
-  async function save(test: TestCase): Promise<string> {
+  async function save(test: TestCase, ctx: ExportContext = {}): Promise<string> {
     const file = join(dir, scriptFileName(test.name, 'node'))
-    await writeFile(file, exportScript(test, 'node'))
+    await writeFile(file, exportScript(test, 'node', ctx))
     return file
   }
+
+  it('types variables from --var, the environment or the recorded site, and fails on one without a value', async () => {
+    const file = await save(
+      testCase(
+        [
+          { type: 'navigate', url: site.url },
+          { type: 'fill', selector: 'input[name=customer]', value: 'Customer {{customer}}' },
+          { type: 'check', selector: 'input[name=customer]', expected: '{{customer}}', match: 'contains' },
+          { type: 'click', selector: 'button[type=submit]', text: 'Place order' }
+        ],
+        { name: 'Order as' }
+      ),
+      { suite: { name: 'Shop', environments: [], variables: [{ id: 'v', name: 'customer', value: 'Ada', byEnv: {} }] } }
+    )
+    expect(await run(file, [])).toMatchObject({ code: 0, err: '' })
+    expect(site.orders.at(-1)).toContain('customer=Customer+Ada')
+    expect(await run(file, [], { RETORA_VAR_CUSTOMER: 'Bea' })).toMatchObject({ code: 0, err: '' })
+    expect(site.orders.at(-1)).toContain('customer=Customer+Bea')
+    expect(await run(file, ['--var', 'customer=Cy=1'], { RETORA_VAR_CUSTOMER: 'Bea' })).toMatchObject({ code: 0, err: '' })
+    expect(site.orders.at(-1)).toContain('customer=Customer+Cy%3D1')
+    expect(await run(file, ['--var', 'customer'])).toMatchObject({ code: 2, err: expect.stringContaining('--var takes NAME=VALUE') })
+    expect(await run(file, ['--var', ''])).toMatchObject({ code: 2, err: expect.stringContaining('--var takes NAME=VALUE') })
+    // a mistyped name says so, and the run goes on
+    expect(await run(file, ['--var', 'custmer=Di'])).toMatchObject({
+      code: 0,
+      err: '--var custmer has no effect: no step uses {{custmer}} before a capture gives it a value.\n'
+    })
+
+    const unknown = await save(testCase([{ type: 'navigate', url: site.url }, { type: 'fill', selector: 'input[name=customer]', value: '{{who}}' }], { name: 'Unknown' }))
+    const r = await run(unknown, [])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('Failed at step 2: {{who}} has no value: it isn’t a suite variable or captured before this step. Set it with --var who=…')
+    expect(await run(unknown, ['--var', 'who=Di'])).toMatchObject({ code: 0, err: '' })
+  })
 
   it('passes when the page meets its checks, following the captured value', async () => {
     site.price = '£42.50'

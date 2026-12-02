@@ -1,5 +1,6 @@
 import type { QueryConfig } from 'pg'
 import { bindQuery, quotedNamesProblem, splitSql } from '../shared/queries'
+import { unknownNamesText } from '../shared/checks'
 import type { DbConfig, DbSnapshot } from '../shared/types'
 import type { QueryRunner } from './replayer'
 
@@ -109,7 +110,7 @@ export function databaseQueries(db: DbConfig): QueryRunner {
     const { sql, params, missing, quoted } = bindQuery(query, vars, db.kind)
     const problem = quotedNamesProblem(quoted, db.kind)
     if (problem) throw new Error(problem)
-    if (missing.length) throw new Error(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
+    if (missing.length) throw new Error(unknownNamesText(missing))
     return queryValue(db, sql, params, timeoutMs)
   }
 }

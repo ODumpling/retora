@@ -12,6 +12,7 @@ import {
   targetName,
   TEXT_OF_SOURCE,
   textMatches,
+  unknownNamesText,
   type Vars
 } from '../shared/checks'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, nextDialogStep, oneLine, readsOnly, runsInTab } from '../shared/steps'
@@ -52,6 +53,8 @@ export interface ReplayOptions {
   query?: QueryRunner
   /** Where the test keeps its copy of a file an upload step chooses. Throws if there's none. */
   uploadPath?: (file: UploadFile) => Promise<string>
+  /** The suite's variables for this run, for `{{name}}` in typed text and checks. A capture of the same name replaces one. */
+  vars?: Vars
 }
 
 /**
@@ -76,6 +79,16 @@ class Definite extends Error {}
 const tabClosedBefore = (what: string): Definite => new Definite(`The tab closed before ${what}.`)
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Fills in the `{{name}}`s of typed text or a check's expected text with the run's values: the suite's
+ * variables and what was captured so far. A name with no value fails the step; a retry can't give it one.
+ */
+export function fillValues(template: string, vars: Vars): string {
+  const { text, missing } = fillTemplate(template, vars)
+  if (missing.length) throw new Definite(unknownNamesText(missing))
+  return text
+}
 
 /** How long a retried step waits before its second try, giving a flaky page a moment. */
 export const RETRY_DELAY_MS = 500
@@ -114,7 +127,7 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
   const tabs = 'get' in browser ? browser : oneTab(browser)
   const defaultTimeoutMs = opts.timeoutMs ?? DEFAULT_WAIT_MS
   const defaultCheckTimeoutMs = opts.checkTimeoutMs ?? DEFAULT_CHECK_WAIT_MS
-  const vars: Vars = {}
+  const vars: Vars = { ...opts.vars }
   const consoleError = (): string | undefined => {
     const errors = opts.consoleErrors?.errors
     return errors?.length ? consoleFailure(errors) : undefined
@@ -219,7 +232,7 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
     const acted = { done: false }
     try {
       if (step.type === 'upload') await setFiles(session, step, timeoutMs, opts.uploadPath, found, acted, closed)
-      else await runStep(session, step, timeoutMs, found, acted, closed)
+      else await runStep(session, step.type === 'fill' && !step.secret ? { ...step, value: fillValues(step.value, vars) } : step, timeoutMs, found, acted, closed)
     } catch (err) {
       // A step that closes its tab once it acts, like a popup's last button, is done. The first tab closing
       // is the browser closing, which fails the replay.
@@ -464,8 +477,7 @@ export async function runCheck(
   found?: Found,
   closed?: () => boolean
 ): Promise<CheckResult> {
-  const { text: expected, missing } = fillTemplate(step.expected, vars)
-  if (missing.length) throw new Definite(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
+  const expected = fillValues(step.expected, vars)
   const result = (ok: boolean, actual: string | undefined): CheckResult => ({
     ok,
     expected,
@@ -533,8 +545,7 @@ export async function runStateCheck(
   found?: Found,
   closed?: () => boolean
 ): Promise<{ result: CheckResult; failure: string; definite: boolean }> {
-  const { text: expected, missing } = fillTemplate(step.expected, vars)
-  if (missing.length) throw new Definite(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
+  const expected = fillValues(step.expected, vars)
   const args = { match: step.match, attribute: step.attribute ?? '', expected }
   const count = step.match === 'count'
   const hidden = step.match === 'hidden'
@@ -634,8 +645,7 @@ export const MIN_QUERY_MS = 1000
  */
 export async function runQueryCheck(step: QueryStep, vars: Vars, run: QueryRunner | undefined, timeoutMs: number): Promise<QueryResult> {
   if (!run) throw new Definite('This test has no database connection to run the query on.')
-  const { text: expected, missing } = fillTemplate(step.expected, vars)
-  if (missing.length) throw new Definite(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
+  const expected = fillValues(step.expected, vars)
   const result = (ok: boolean, value: string | null): QueryResult =>
     value === null ? { ok, expected, actual: '', noRows: true } : { ok, expected, actual: excerpt(value, expected, step.match) }
   const deadline = Date.now() + timeoutMs

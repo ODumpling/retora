@@ -130,6 +130,42 @@ describe('suites and groups', () => {
     expect((await store.listSuites())[0].environments!.map((e) => e.name)).toEqual(['Local'])
   })
 
+  it('keeps variables for each suite, with a value per environment', async () => {
+    const farm = await store.createSuite('Farm House')
+    const staging = await store.createEnvironment(farm.id, { name: 'Staging', baseUrl: 'staging.farm.example' })
+    const local = await store.createEnvironment(farm.id, { name: 'Local', baseUrl: 'localhost:3000' })
+    const email = await store.createVariable(farm.id, {
+      name: ' email ',
+      value: 'qa@farm.example',
+      byEnv: { [staging.id]: 'qa@staging.farm.example', [local.id]: '', gone: 'x' }
+    })
+    // blank and unknown environments are dropped
+    expect(email).toEqual({ id: expect.any(String), name: 'email', value: 'qa@farm.example', byEnv: { [staging.id]: 'qa@staging.farm.example' } })
+    expect((await store.listSuites())[0].variables).toEqual([email])
+
+    await expect(store.createVariable(farm.id, { name: '1st', value: '' })).rejects.toThrow('Name the variable with letters')
+    await expect(store.createVariable('missing', { name: 'x', value: '' })).rejects.toThrow('That suite no longer exists.')
+    // exported scripts read RETORA_VAR_EMAIL for both
+    await expect(store.createVariable(farm.id, { name: 'EMAIL', value: '' })).rejects.toThrow('“Farm House” already has a variable called {{email}}.')
+    await store.createVariable(farm.id, { name: 'login-name', value: 'ada' })
+    await expect(store.createVariable(farm.id, { name: 'login_name', value: '' })).rejects.toThrow('already has a variable called {{login-name}}')
+
+    expect(await store.updateVariable(farm.id, email.id, { name: 'email', value: 'ada@farm.example', byEnv: { [local.id]: 'dev@localhost' } })).toEqual({
+      ...email,
+      value: 'ada@farm.example',
+      byEnv: { [local.id]: 'dev@localhost' }
+    })
+    await expect(store.updateVariable(farm.id, email.id, { name: 'login_name', value: '' })).rejects.toThrow('already has a variable')
+    await expect(store.updateVariable(farm.id, 'gone', { name: 'x', value: '' })).rejects.toThrow('That variable no longer exists.')
+
+    // deleting an environment drops its values
+    await store.deleteEnvironment(farm.id, local.id)
+    expect((await store.listSuites())[0].variables![0].byEnv).toEqual({})
+
+    await store.deleteVariable(farm.id, email.id)
+    expect((await store.listSuites())[0].variables!.map((v) => v.name)).toEqual(['login-name'])
+  })
+
   it('keeps how many of a suite’s tests run at once', async () => {
     const farm = await store.createSuite('Farm House')
     expect(farm.parallel).toBeUndefined() // runs one at a time

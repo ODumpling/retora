@@ -73,11 +73,11 @@ export function PlaceSelect(props: { id?: string; label?: string; suites: TestSu
   )
 }
 
-/** Text with each `{{name}}` shown as a captured value. */
+/** Text with each `{{name}}` shown as a variable or captured value; an escaped `\{{name}}` is plain text. */
 export function Tokens({ text }: { text: string }) {
   return (
     <>
-      {text.split(/(\{\{[^}]*\}\})/).map((part, i) =>
+      {text.split(/((?<=(?:^|[^\\])(?:\\\\)*)\{\{[^}]*\}\})/).map((part, i) =>
         /^\{\{[^}]*\}\}$/.test(part) ? (
           <span key={i} className="rounded border border-capture-border bg-capture-soft px-1 font-semibold text-capture">
             {part}
