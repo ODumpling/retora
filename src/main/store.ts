@@ -7,7 +7,7 @@ import { MAX_PARALLEL, type LastReplay, type Report, type ReportSummary, type St
 import { selectorUpdates } from '../shared/locators'
 import { formatBytes, MAX_UPLOAD_BYTES, safeFileName } from '../shared/uploads'
 import { renderReportHtml, requestsByStep } from './report'
-import { account, hasPlainSecrets, joinSecrets, slotsOf, splitSecrets, type SecretVault, type StoredTest } from './secrets'
+import { account, hasPlainSecrets, joinSecrets, keepUnresolved, KeychainError, slotsOf, splitSecrets, type SecretVault, type StoredTest } from './secrets'
 import { normalizeBaseUrl } from './urls'
 
 /**
@@ -51,30 +51,65 @@ export class Store {
   }
 
   /**
-   * Writes the test's secrets to the keychain, then the file without them (its steps' `{{name}}`s read as this version reads them),
-   * then drops secrets it no longer has.
+   * Writes the test's new or changed secrets to the keychain, each under a new slot, then the file without them (its steps'
+   * `{{name}}`s read as this version reads them), then drops slots the file no longer names. A save that fails part way
+   * leaves the old file's slots as they were, and drops the new ones it wrote.
    */
   async saveTest(test: TestCase): Promise<void> {
-    const { stored, secrets } = splitSecrets(test)
     const before = await this.readStored(test.id).catch(() => undefined)
-    for (const [slot, value] of secrets) {
-      await this.vault.set(account(test.id, slot), value).catch((err: Error) => {
-        throw new Error(`Couldn't save a password or connection string to the keychain: ${err.message}`)
-      })
+    // A secret saved before keeps its slot, so saving a test as it is (say, with its last replay) writes nothing to the keychain.
+    const slotOf = new Map<string, string>()
+    for (const slot of before ? slotsOf(before) : []) {
+      const value = await this.vault.get(account(test.id, slot)).catch(() => undefined)
+      if (value !== undefined && !slotOf.has(value)) slotOf.set(value, slot)
     }
-    await mkdir(this.testsDir, { recursive: true })
-    await writeWhole(this.testFile(test.id), JSON.stringify({ ...stored, templates: TEMPLATES }, null, 2))
-    const unused = before ? slotsOf(before).filter((slot) => !secrets.has(slot)) : []
+    const written: string[] = []
+    const fresh = new Map<string, string>()
+    const stored = splitSecrets(test, (kind, value) => {
+      const slot = slotOf.get(value) ?? `${kind}-${randomUUID().replaceAll('-', '').slice(0, 12)}`
+      if (!slotOf.has(value)) fresh.set(slot, value)
+      slotOf.set(value, slot)
+      return slot
+    })
+    try {
+      for (const [slot, value] of fresh) {
+        await this.vault.set(account(test.id, slot), value).catch((err: Error) => {
+          throw new Error(`Couldn't save a password or connection string to the keychain: ${err.message}`)
+        })
+        written.push(slot)
+      }
+      await mkdir(this.testsDir, { recursive: true })
+      await writeWhole(this.testFile(test.id), JSON.stringify({ ...stored, templates: TEMPLATES }, null, 2))
+    } catch (err) {
+      await Promise.all(written.map((slot) => this.vault.delete(account(test.id, slot)).catch(() => undefined)))
+      throw err
+    }
+    const kept = new Set(slotsOf(stored))
+    const unused = before ? slotsOf(before).filter((slot) => !kept.has(slot)) : []
     await Promise.all(unused.map((slot) => this.vault.delete(account(test.id, slot)).catch(() => undefined)))
   }
 
-  /** Reads a test, with its secrets from the keychain. One saved before they moved there is moved now. */
+  /**
+   * Reads a test, with its secrets from the keychain. One saved before they moved there is moved now.
+   * Fails if the keychain can't be read, rather than open the test without its secrets for a save to drop.
+   */
   async getTest(id: string): Promise<TestCase> {
     return this.open(await this.readStored(id))
   }
 
+  /**
+   * Every test. One whose secrets the keychain can't give (say, access to it was denied) is listed without them;
+   * opening or replaying it fails until the keychain can, and saving it is refused.
+   */
   async listTests(): Promise<TestCase[]> {
-    const tests = await Promise.all((await this.listStored()).map((stored) => this.open(stored)))
+    const tests = await Promise.all(
+      (await this.listStored()).map((stored) =>
+        this.open(stored).catch((err) => {
+          if (!(err instanceof KeychainError)) throw err
+          return joinSecrets(stored, async () => undefined).then(currentTemplates)
+        })
+      )
+    )
     return tests.sort((a, b) => b.createdAt - a.createdAt)
   }
 
@@ -93,12 +128,14 @@ export class Store {
     return JSON.parse(await readFile(this.testFile(id), 'utf8'))
   }
 
-  /** The test with its secrets, its steps read as this version reads them; for use inside the queue, where saving it moves any plain-text secrets anyway. */
+  /**
+   * The test with its secrets, its steps read as this version reads them; for use inside the queue, where saving it moves
+   * any plain-text secrets anyway. A keychain that can't be read fails it, so no save can drop secrets it couldn't read.
+   */
   private async loadTest(id: string, stored?: StoredTest): Promise<TestCase> {
-    // A keychain that can't be read fails the test, rather than opening it without its secrets for a save to drop.
     const read = (slot: string): Promise<string | undefined> =>
       this.vault.get(account(id, slot)).catch((err: Error) => {
-        throw new Error(`Couldn't read a password or connection string from the keychain: ${err.message}`)
+        throw new KeychainError(`Couldn't read a password or connection string from the keychain: ${err.message}`)
       })
     return currentTemplates(await joinSecrets(stored ?? (await this.readStored(id)), read))
   }
@@ -108,7 +145,9 @@ export class Store {
     const stored = await this.readStored(id)
     const test = await this.loadTest(id, stored)
     // If the keychain can't take them, the test still opens; the next save tries again.
-    if (hasPlainSecrets(stored)) await this.saveTest(test).catch(() => undefined)
+    if (hasPlainSecrets(stored)) {
+      await this.saveTest(test).catch((err: Error) => console.warn(`Couldn't move the secrets of test ${id} out of its file: ${err.message}`))
+    }
     return test
   }
 
@@ -131,7 +170,13 @@ export class Store {
     // Queued, so a replay finishing as the edit is saved can't write the old steps back.
     return this.serial(async () => {
       // The edit says whether the test checks for console errors; leaving it out turns the check off.
-      const { lastReplay: _last, noConsoleErrors: _check, ...test } = await this.loadTest(id)
+      const saved = await this.loadTest(id)
+      const { lastReplay: _last, noConsoleErrors: _check, ...test } = saved
+      // A password this computer's keychain doesn't have, left empty in the editor, keeps naming the slot it's in elsewhere.
+      fields.steps.forEach((s, i) => {
+        const was = saved.steps[i]
+        if (s.type === 'fill' && s.secret && !s.value && was?.type === 'fill' && was.secret && was.selector === s.selector) keepUnresolved(was, s)
+      })
       const edited: TestCase = { ...test, ...fields, id: test.id }
       await this.saveTest(edited)
       await this.pruneUploads(edited).catch(() => undefined)
