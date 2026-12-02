@@ -54,6 +54,9 @@ describe('transaction control', () => {
     expect(controlsTransaction(('/*!'.repeat(20) + '*/').repeat(20) + ' select 1', 'mysql')).toBe(false)
     expect(controlsTransaction(('/*!'.repeat(20) + '*/').repeat(20) + ' COMMIT', 'mysql')).toBe(true)
     expect(Date.now() - started).toBeLessThan(1000)
+    // and don't run out of stack
+    expect(controlsTransaction('/*!'.repeat(20000) + ' select 1', 'mysql')).toBe(false)
+    expect(controlsTransaction('/*!'.repeat(20000) + ' COMMIT', 'mysql')).toBe(true)
     expect(controlsTransaction("PREPARE TRANSACTION 'x'", 'postgres')).toBe(true)
     expect(controlsTransaction('# c\nCOMMIT', 'mysql')).toBe(true)
     expect(controlsTransaction('# c\nCOMMIT', 'postgres')).toBe(true)

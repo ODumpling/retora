@@ -121,32 +121,33 @@ export function databaseQueries(db: DbConfig): QueryRunner {
  * A leading # line is skipped for either: in Postgres the query fails anyway.
  */
 export function controlsTransaction(sql: string, dialect: DbConfig['kind']): boolean {
-  // Each way through starts somewhere in `sql`; remembering where keeps stacked /*! openers from branching exponentially.
-  const seen = new Map<number, boolean>()
-  const from = (at: number): boolean => {
-    const known = seen.get(at)
-    if (known !== undefined) return known
+  // Each way through starts somewhere in `sql`. Visiting each start once, from a list rather than by recursion,
+  // keeps stacked /*! openers from branching exponentially or running out of stack.
+  const todo = [0]
+  const seen = new Set<number>()
+  while (todo.length) {
+    const at = todo.pop()!
+    if (seen.has(at)) continue
+    seen.add(at)
     let rest = sql.slice(at).trimStart()
-    let result: boolean
     for (;;) {
       const opener = dialect === 'mysql' ? /^\/\*M?!\d*/.exec(rest)?.[0] : undefined
       if (opener) {
         const start = sql.length - rest.length
         const end = rest.indexOf('*/', opener.length)
-        result = from(start + opener.length) || (end !== -1 && from(start + end + 2))
+        todo.push(start + opener.length)
+        if (end !== -1) todo.push(start + end + 2)
         break
       }
       const skip = /^#[^\n]*/.exec(rest)?.[0] ?? splitSql(rest, dialect).find((p, i) => i === 0 && p.kind === 'comment')?.text
       if (!skip) {
-        result = TX_CONTROL.test(rest)
+        if (TX_CONTROL.test(rest)) return true
         break
       }
       rest = rest.slice(skip.length).trimStart()
     }
-    seen.set(at, result)
-    return result
   }
-  return from(0)
+  return false
 }
 
 /** Read-only for the session and the transaction, so even an implicit commit stays read-only. */

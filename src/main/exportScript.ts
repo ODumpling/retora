@@ -266,7 +266,8 @@ function usage(p: Plan, lang: ScriptLanguage): string {
 /** Comment lines; user text such as a test name can't end the comment early. */
 const comment = (lines: string[], prefix: string): string =>
   lines
-    .map((l) => l.replace(/[\r\n\u2028\u2029]+/g, ' '))
+    // C# also ends a // comment at U+0085 (NEL).
+    .map((l) => l.replace(/[\r\n\u0085\u2028\u2029]+/g, ' '))
     .map((l) => (l ? `${prefix} ${l}` : prefix))
     .join('\n')
 

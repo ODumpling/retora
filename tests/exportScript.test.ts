@@ -165,6 +165,16 @@ describe('exported scripts', () => {
   it('keeps user text from ending a comment', () => {
     const script = exportScript({ ...login, name: 'Line one\nprocess.exit(3)' }, 'node')
     expect(script).toContain('// Line one process.exit(3)')
+    // C# ends a // comment at U+0085 too, say in a skipped database check's query
+    const dotnet = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'query', query: 'select 1\u0085Environment.Exit(3);', expected: '1', match: 'equals' }
+      ]),
+      'dotnet'
+    )
+    expect(dotnet).not.toContain('\u0085')
+    expect(dotnet).toContain('// Step 2 is a database check, which isn’t exported: Check the query “select 1 Environment.Exit(3);”')
   })
 
   it('declares Playwright for uv and dotnet run', () => {
