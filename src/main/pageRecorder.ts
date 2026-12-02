@@ -168,6 +168,8 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
       if (lastLabel && lastLabel.control === el) return
       // Choosing files is recorded as an upload step when they're chosen; clicking to open the chooser isn't a step.
       if (isFileInput(el) || (el instanceof HTMLLabelElement && isFileInput(el.control))) return
+      // The click that ends a drag isn't a step. One that may (the page hasn't reacted to the press yet) waits to see.
+      if (dragEnded || (pendingDrag && pageChanged())) return void settlePendingDrag()
       if (enterForm && (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.form === enterForm) return
       if (el instanceof HTMLLabelElement) {
         lastLabel = el
@@ -177,6 +179,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
       const text = (el.textContent ?? '').trim().slice(0, 60)
       const step = { type: 'click', ...locate(el), text: text || undefined, rect: rectOf(el) }
       if ((e.ctrlKey || e.metaKey || e.shiftKey) && inWebLink(raw)) deferOwnClick(e, step)
+      else if (pendingDrag) pendingDrag.click = step
       else send(step)
     },
     true
@@ -191,7 +194,267 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     },
     true
   )
-  window.addEventListener('pagehide', flush, true)
+  // Dragging one element onto another is one step. HTML5 drag and drop ends in a drop event; libraries built on
+  // pointer events (sortable lists, kanban boards) end in a pointerup over the target after moving something.
+  const shortText = (el: Element): string | undefined => (el.textContent ?? '').trim().slice(0, 60) || undefined
+  /** Where (x, y) is in the element's box, as fractions of its width and height; short of its far edges, which are outside it. */
+  const pointIn = (el: Element, x: number, y: number): { x: number; y: number } | undefined => {
+    const r = el.getBoundingClientRect()
+    if (!r.width || !r.height) return undefined
+    const f = (v: number): number => Math.round(Math.min(0.999, Math.max(0, v)) * 1000) / 1000
+    return { x: f((x - r.left) / r.width), y: f((y - r.top) / r.height) }
+  }
+  /**
+   * What's being dragged and where it was pressed, as it was when the press began: a sortable list may move it before
+   * it's dropped. Backups are found when the drag ends, as they don't depend on where the element is.
+   */
+  type DragSource = {
+    el: Element
+    selector: string
+    at?: { x: number; y: number }
+    rect?: Record<string, number>
+    /** What holds it, and where each was on the page. */
+    holders: Array<[Element, number, number]>
+  }
+  const onPage = (el: Element): [number, number] => {
+    const r = el.getBoundingClientRect()
+    return [r.left + scrollX, r.top + scrollY]
+  }
+  const dragSource = (el: Element, x: number, y: number): DragSource => {
+    const holders: DragSource['holders'] = []
+    for (let h = el.parentElement; h && h !== document.body; h = h.parentElement) holders.push([h, ...onPage(h)])
+    return { el, selector: kit.selectorFor(el), at: pointIn(el, x, y), rect: rectOf(el), holders }
+  }
+  /** Whether the element holds the source and moved with it, as a card does when it's dragged by its handle. */
+  const lifted = (source: DragSource, el: Element): boolean =>
+    source.holders.some(([h, x, y]) => {
+      if (h !== el) return false
+      const [nx, ny] = onPage(h)
+      return Math.abs(nx - x) > 1 || Math.abs(ny - y) > 1
+    })
+  /**
+   * Where a drag ends: the element, its selector and what it shows before the page reacts to the drop, and where in it
+   * (its centre for a slot in a sortable list). What holds the dragged element shows its text too, so isn't given.
+   */
+  type DropOn = { el: Element; selector: string; text?: string; at?: { x: number; y: number } }
+  const dropOn = (el: Element, source: Element, selector: string, at?: { x: number; y: number }): DropOn => ({
+    el,
+    selector,
+    text: el.contains(source) ? undefined : shortText(el),
+    at
+  })
+
+  /** Watches the page from a press until its drag ends: whether it changed, and which elements it added. */
+  let watch: { observer: MutationObserver; changed: boolean; added: Set<Node>; moved: WeakSet<Node> } | null = null
+  const stopWatching = (): void => {
+    watch?.observer.disconnect()
+    watch = null
+  }
+  const startWatching = (): void => {
+    stopWatching()
+    const w: NonNullable<typeof watch> = {
+      changed: false,
+      added: new Set(),
+      // A node that was removed and added again was moved, as a sortable list moves its items; it isn't new.
+      moved: new WeakSet(),
+      observer: new MutationObserver((records) => {
+        w.changed = true
+        for (const r of records) {
+          // One the page added during the drag and then moved, like a drop indicator, is still new.
+          r.removedNodes.forEach((n) => !w.added.has(n) && w.moved.add(n))
+          r.addedNodes.forEach((n) => w.added.add(n))
+        }
+      })
+    }
+    w.observer.observe(document.documentElement, { attributes: true, characterData: true, childList: true, subtree: true })
+    watch = w
+  }
+  /** Whether the page added the element during the drag, like a drop overlay or a copy following the pointer: a replay can't find it before the drag. */
+  const isNew = (el: Element): boolean => {
+    if (!watch) return false
+    for (const n of watch.added) if (!watch.moved.has(n) && n.contains(el)) return true
+    return false
+  }
+  /** What's at (x, y) that was there before the drag. */
+  const existingAt = (x: number, y: number): Element[] => document.elementsFromPoint(x, y).filter((el) => !isNew(el))
+
+  /**
+   * The last element the drag passed over, other than the dragged element and what holds it, named as it was then,
+   * before the page could move it in response.
+   */
+  let passedOver: DropOn | null = null
+  const notePassedOver = (source: Element, x: number, y: number): void => {
+    const el = existingAt(x, y).find((el) => !source.contains(el) && !el.contains(source))
+    if (el) passedOver = dropOn(el, source, kit.selectorFor(el, isNew))
+  }
+  /**
+   * What the drag was dropped onto, and where: what's under the pointer, other than the dragged element moving with it.
+   * A sortable list moves the dragged item itself into the slot under the pointer; then it's dropped onto the middle of
+   * the item it last passed over, which on replay is in that slot before the drag begins. (An item that only follows
+   * the pointer, as on a board, is dropped where it's let go.)
+   */
+  const dropTarget = (dragged: DragSource, x: number, y: number): DropOn | undefined => {
+    const source = dragged.el
+    const hits = existingAt(x, y).filter((el) => !lifted(dragged, el))
+    const over = hits.find((el) => !source.contains(el))
+    if (!over) return undefined
+    const slotted = !!watch?.moved.has(source) && over.contains(source) && source.contains(hits[0])
+    if (slotted && passedOver?.el.isConnected) return passedOver
+    // Only the page's root can be under the pointer below a short page's content.
+    return dropOn(over, source, over === document.documentElement ? 'html' : kit.selectorFor(over, isNew), pointIn(over, x, y))
+  }
+  /** The drag step, made as it's dropped, before the page reacts: its backups are for the page as the drag left it. */
+  const dragStep = (source: DragSource, target: DropOn): Record<string, unknown> => {
+    const fallbacks = kit.describe(source.el, source.selector, true)
+    const targetFallbacks = kit.describe(target.el, target.selector, true)
+    return {
+      type: 'drag',
+      selector: source.selector,
+      ...(fallbacks.length ? { fallbacks } : {}),
+      target: target.selector,
+      ...(targetFallbacks.length ? { targetFallbacks } : {}),
+      text: shortText(source.el),
+      targetText: target.text,
+      sourceAt: source.at,
+      targetAt: target.at,
+      rect: source.rect
+    }
+  }
+  const sendDrag = (step: Record<string, unknown>): void => {
+    flush()
+    send(step)
+    // The pointer went down on one element and up on another; the click that may follow isn't a step.
+    dragEnded = true
+    setTimeout(() => (dragEnded = false), 0)
+  }
+  let dragEnded = false
+  let html5Source: DragSource | null = null
+  document.addEventListener(
+    'dragstart',
+    (e) => {
+      // The source as it was pressed, before the page could react to the drag. The press goes on: once the drag
+      // starts the browser cancels it, and if the page cancels the drag, it may handle the pointer itself.
+      const pressed = pointerDrag
+      passedOver = null
+      if (!e.isTrusted || !(e.target instanceof Element)) return void (html5Source = null)
+      if (pressed?.source.el === e.target) html5Source = pressed.source
+      else html5Source = dragSource(e.target, pressed?.x ?? e.clientX, pressed?.y ?? e.clientY)
+    },
+    true
+  )
+  document.addEventListener('dragover', (e) => html5Source && notePassedOver(html5Source.el, e.clientX, e.clientY), true)
+  document.addEventListener(
+    'drop',
+    (e) => {
+      const source = html5Source
+      html5Source = null
+      const target = e.isTrusted && source ? dropTarget(source, e.clientX, e.clientY) : undefined
+      stopWatching()
+      if (source && target) sendDrag(dragStep(source, target))
+    },
+    true
+  )
+  document.addEventListener(
+    'dragend',
+    () => {
+      html5Source = null
+      stopWatching()
+    },
+    true
+  )
+
+  /** What's selected, as where it starts and ends, so selecting the same text again counts as a new selection. */
+  const selectionNow = (): unknown[] => {
+    const s = getSelection()
+    return s && String(s) ? [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset] : []
+  }
+  /** A press that may become a drag: where it started, whether it has moved, and what was selected when it began. */
+  let pointerDrag: { source: DragSource; x: number; y: number; rect: DOMRect; moved: boolean; selected: unknown[] } | null = null
+  const endPointerDrag = (): void => {
+    pointerDrag = null
+  }
+  // A drag library marks what can be dragged with one of these; otherwise the pressed element is the source.
+  const DRAGGABLE = '[draggable=true],[aria-roledescription],[data-rbd-drag-handle-draggable-id],[role=button],[role=listitem],[role=option],li'
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      settlePendingDrag()
+      endPointerDrag()
+      stopWatching()
+      if (!e.isTrusted || !e.isPrimary || e.button !== 0 || !(e.target instanceof Element)) return
+      const source = e.target.closest(DRAGGABLE) ?? e.target
+      pointerDrag = { source: dragSource(source, e.clientX, e.clientY), x: e.clientX, y: e.clientY, rect: source.getBoundingClientRect(), moved: false, selected: selectionNow() }
+      passedOver = null
+      startWatching()
+    },
+    true
+  )
+  document.addEventListener(
+    'pointermove',
+    (e) => {
+      if (!pointerDrag) return
+      if (Math.hypot(e.clientX - pointerDrag.x, e.clientY - pointerDrag.y) >= 5) pointerDrag.moved = true
+      if (pointerDrag.moved) notePassedOver(pointerDrag.source.el, e.clientX, e.clientY)
+    },
+    true
+  )
+  // Chrome cancels the pointer when an HTML5 drag starts; the watch goes on until it's dropped.
+  document.addEventListener('pointercancel', endPointerDrag, true)
+  /**
+   * A press that moved and was released away from where it began, before the page changed: a drag if the page reacts
+   * to the release within PENDING_MS (some libraries only move things then, or a frame later). Meanwhile the click that
+   * follows it waits too, to be recorded if it wasn't a drag.
+   */
+  let pendingDrag: { step: Record<string, unknown>; click?: Record<string, unknown>; timer: ReturnType<typeof setTimeout> } | null = null
+  const PENDING_MS = 100
+  const pageChanged = (): boolean => !!watch && (watch.changed || watch.observer.takeRecords().length > 0)
+  /** Decides a pending drag now: records it if the page changed, or else the click it held. */
+  const settlePendingDrag = (): void => {
+    const p = pendingDrag
+    pendingDrag = null
+    if (!p) return
+    clearTimeout(p.timer)
+    const changed = pageChanged()
+    stopWatching()
+    if (changed) sendDrag(p.step)
+    else if (p.click) send(p.click)
+  }
+  document.addEventListener(
+    'pointerup',
+    (e) => {
+      const d = pointerDrag
+      endPointerDrag()
+      html5Source = null // an HTML5 drag the page cancelled
+      settlePendingDrag()
+      const target = (() => {
+        if (!e.isTrusted || !d || !d.moved || !d.source.el.isConnected) return undefined
+        // Released over where it was pressed: a click. Selecting text by dragging isn't a drag either (text that was
+        // already selected may stay so, as drag libraries stop a press from changing the selection).
+        const r = d.rect
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return undefined
+        const selected = selectionNow()
+        if (selected.length && selected.some((v, i) => v !== d.selected[i])) return undefined
+        // Named now, before the page reacts to the release.
+        return dropTarget(d.source, e.clientX, e.clientY)
+      })()
+      if (!d || !target) return stopWatching()
+      if (watch?.changed) {
+        stopWatching()
+        sendDrag(dragStep(d.source, target))
+        return
+      }
+      pendingDrag = { step: dragStep(d.source, target), timer: setTimeout(settlePendingDrag, PENDING_MS) }
+    },
+    true
+  )
+  window.addEventListener(
+    'pagehide',
+    () => {
+      settlePendingDrag()
+      flush()
+    },
+    true
+  )
   window.addEventListener('blur', flush)
 
   // Pick mode: the next click chooses an element to capture or check instead of acting on the page.

@@ -48,6 +48,22 @@ export type Step = (
   | { type: 'press'; selector: string; key: 'Enter'; at: number }
   /** Sets the files chosen in an `<input type=file>`. The test keeps a copy of each file. `multiple`: the input takes several. */
   | { type: 'upload'; selector: string; files: UploadFile[]; multiple?: boolean; at: number }
+  /**
+   * Drags the element at `selector` onto the element at `target`, with the mouse held down; `text`s are what they showed.
+   * `sourceAt` is where in its element it was pressed and `targetAt` where in the target it was let go; the centre if missing.
+   * `targetFallbacks` are backup locators for the target, as `fallbacks` are for the dragged element.
+   */
+  | {
+      type: 'drag'
+      selector: string
+      target: string
+      text?: string
+      targetText?: string
+      sourceAt?: BoxPoint
+      targetAt?: BoxPoint
+      targetFallbacks?: Locator[]
+      at: number
+    }
   /** Remembers what the element shows as `{{name}}`. `value` is what it showed in this run. */
   | { type: 'capture'; selector: string; name: string; value: string; at: number }
   /**
@@ -86,6 +102,12 @@ export type Step = (
    */
   tab?: number
 } & Located
+
+/** A point in an element's box, as fractions of its width and height from its top left: { x: 0.5, y: 0.5 } is its centre. */
+export interface BoxPoint {
+  x: number
+  y: number
+}
 
 /** A file an upload step chooses. */
 export interface UploadFile {

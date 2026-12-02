@@ -14,7 +14,7 @@ import {
   textMatches,
   type Vars
 } from '../shared/checks'
-import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, nextDialogStep, oneLine, readsOnly, runsInTab } from '../shared/steps'
+import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, nextDialogStep, oneLine, readsOnly, runsInTab } from '../shared/steps'
 import { queryResultText, type QueryStep } from '../shared/queries'
 import { isCriterion, judgeRequest, requestResultText, type RequestStep } from '../shared/requests'
 import type { CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch, UploadFile } from '../shared/types'
@@ -810,6 +810,8 @@ async function runStep(
       await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
       return
     }
+    case 'drag':
+      return drag(s, step, timeoutMs, found, acted, closed)
     case 'upload':
     case 'capture':
     case 'check':
@@ -860,6 +862,189 @@ async function setFiles(
   } finally {
     await s.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined)
   }
+}
+
+/**
+ * Presses the mouse where the source was pressed, moves it in steps to where it was let go on the target and releases
+ * it there, as a person would. Pointer-event drag libraries see the moves. If the page starts an HTML5 drag, Chrome
+ * hands it to us (Input.setInterceptDrags) and we finish it with drag events, since a headless browser has no OS drag
+ * to run it. Both elements are found as other steps' elements are, backups included.
+ */
+async function drag(
+  s: CdpSession,
+  step: Extract<Step, { type: 'drag' }>,
+  timeoutMs: number,
+  found: Found,
+  acted: { done: boolean },
+  closed: () => boolean
+): Promise<void> {
+  // Made once, so looking again after hovering doesn't wait for backups again.
+  const source = target(step, timeoutMs)
+  const onto = target({ selector: step.target, fallbacks: step.targetFallbacks }, timeoutMs)
+  const ends = (): Promise<DragEnds> => waitForDragEnds(s, step, source, onto, timeoutMs, closed)
+  const first = await ends()
+  found(first)
+  await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: first.from.x, y: first.from.y })
+  // Hovering can open overlays or move things.
+  const { from, to: before, ...hit } = await ends()
+  found(hit)
+  let to = before ?? from
+  let watch = intercepted.get(s)
+  if (!watch) {
+    const w: { data?: unknown } = {}
+    s.on('Input.dragIntercepted', (p) => (w.data = p.data))
+    intercepted.set(s, (watch = w))
+  }
+  watch.data = undefined
+  const intercepting = await s
+    .send('Input.setInterceptDrags', { enabled: true })
+    .then(() => true)
+    .catch(() => false)
+  let pressed = false
+  let released = false
+  let data: unknown
+  try {
+    // Whether the page started an HTML5 drag, and didn't cancel it.
+    await evaluate(
+      s,
+      `(() => {
+        window.__retoraDragStarted = false;
+        removeEventListener('dragstart', window.__retoraDragWatch, true);
+        window.__retoraDragWatch = (e) => setTimeout(() => (window.__retoraDragStarted = !e.defaultPrevented), 0);
+        addEventListener('dragstart', window.__retoraDragWatch, { once: true, capture: true });
+      })()`
+    )
+    acted.done = true
+    await s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1 })
+    pressed = true
+    // The page may show the target, or move it, when the press begins; aim where it is now.
+    await sleep(16)
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const now = await evaluate<{ x: number; y: number } | null>(s, dropPoint(step, onto)).catch(() => null)
+      if (now || before) {
+        to = now ?? to
+        break
+      }
+      if (closed() || Date.now() >= deadline) throw new Error(`Can’t drag ${step.selector} onto ${step.target}: it isn’t shown`)
+      await sleep(100)
+    }
+    const STEPS = 10
+    for (let i = 1; i <= STEPS; i++) {
+      const x = from.x + ((to.x - from.x) * i) / STEPS
+      const y = from.y + ((to.y - from.y) * i) / STEPS
+      if (data) {
+        await s.send('Input.dispatchDragEvent', { type: 'dragOver', x, y, data })
+      } else {
+        await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 })
+        if (intercepting && (await evaluate<boolean>(s, DRAG_STARTED).catch(() => false))) {
+          data = await waitForIntercepted(watch)
+          await s.send('Input.dispatchDragEvent', { type: 'dragEnter', x, y, data })
+          // Lets the target accept a drag that started on the last move.
+          await s.send('Input.dispatchDragEvent', { type: 'dragOver', x, y, data })
+        }
+      }
+      await sleep(16) // a frame, for libraries that move things on requestAnimationFrame
+    }
+    if (data) await s.send('Input.dispatchDragEvent', { type: 'drop', x: to.x, y: to.y, data })
+    else await s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1 })
+    released = true
+  } finally {
+    // A drag that failed partway lets go, so the button isn't still down when the step is tried again.
+    if (pressed && !released) {
+      if (data) await s.send('Input.dispatchDragEvent', { type: 'dragCancel', x: to.x, y: to.y, data }).catch(() => undefined)
+      await s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1 }).catch(() => undefined)
+    }
+    if (intercepting) await s.send('Input.setInterceptDrags', { enabled: false }).catch(() => undefined)
+    // A pointer drag never started an HTML5 one; stop listening for it, and let go of the target.
+    await evaluate(s, `removeEventListener('dragstart', window.__retoraDragWatch, true); window.__retoraDropOn = undefined`).catch(() => undefined)
+  }
+}
+
+/** The latest HTML5 drag Chrome held back for us, per session (CdpSession has no way to remove a listener). */
+const intercepted = new WeakMap<CdpSession, { data?: unknown }>()
+
+/** Read after the page's own dragstart handlers have run. */
+const DRAG_STARTED = 'new Promise((r) => setTimeout(() => r(window.__retoraDragStarted === true), 0))'
+
+async function waitForIntercepted(watch: { data?: unknown }): Promise<unknown> {
+  const deadline = Date.now() + 2000
+  while (!watch.data) {
+    if (Date.now() >= deadline) throw new Error('The page started dragging, but the browser didn’t hand over the drag.')
+    await sleep(10)
+  }
+  return watch.data
+}
+
+/** `to` is null while the target isn't shown: the page may show it once the drag begins. */
+type DragEnds = { from: { x: number; y: number }; to: { x: number; y: number } | null } & Hit
+
+/**
+ * Where on the target to let go, if it's found and that's on screen: the element found before the press, as a page that
+ * adds a sibling on press could shift its selector's path, or failing that, the selector's.
+ */
+const dropPoint = (step: Extract<Step, { type: 'drag' }>, onto: Target): string => `(() => {
+  const kept = window.__retoraDropOn;
+  const el = kept && kept.isConnected ? kept : ${lookup({ ...onto, backupsFrom: 0 })}?.el;
+  if (!el) return null;
+  const rb = el.getBoundingClientRect(), p = ${JSON.stringify(cleanBoxPoint(step.targetAt) ?? { x: 0.5, y: 0.5 })};
+  const to = { x: rb.left + rb.width * p.x, y: rb.top + rb.height * p.y };
+  return rb.width && rb.height && to.x >= 0 && to.y >= 0 && to.x < innerWidth && to.y < innerHeight ? to : null;
+})()`
+
+/**
+ * Polls until the source can be pressed (visible, enabled and on top where it was pressed) and the target is in the
+ * page, with the point to let go on screen if it's shown, scrolling both into view. The target isn't hit-tested: what
+ * covers it may be what accepts the drop. `via` and `selector` say what found the source.
+ */
+async function waitForDragEnds(
+  s: CdpSession,
+  step: Extract<Step, { type: 'drag' }>,
+  source: Target,
+  onto: Target,
+  timeoutMs: number,
+  closed: () => boolean
+): Promise<DragEnds> {
+  const point = (p: unknown): string => JSON.stringify(cleanBoxPoint(p) ?? { x: 0.5, y: 0.5 })
+  const expr = (t: Target): string => `(() => {
+    const found = ${lookup(t)};
+    const into = ${lookup({ ...onto, backupsFrom: t.backupsFrom })};
+    if (!found || !into) return null;
+    const a = found.el, b = into.el;
+    if (a.matches(':disabled')) return null;
+    a.scrollIntoView({ block: 'center', inline: 'center' });
+    const shown = (r) => r.width > 0 && r.height > 0;
+    if (shown(b.getBoundingClientRect())) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+    if (!shown(ra)) return null;
+    const pa = ${point(step.sourceAt)}, pb = ${point(step.targetAt)};
+    const from = { x: ra.left + ra.width * pa.x, y: ra.top + ra.height * pa.y };
+    const to = shown(rb) ? { x: rb.left + rb.width * pb.x, y: rb.top + rb.height * pb.y } : null;
+    const onScreen = (p) => p.x >= 0 && p.y >= 0 && p.x < innerWidth && p.y < innerHeight;
+    if (!onScreen(from) || (to && !onScreen(to))) return null;
+    const hit = document.elementFromPoint(from.x, from.y);
+    if (!hit || !(hit === a || a.contains(hit))) return null;
+    window.__retoraDropOn = b;
+    return { from, to, via: found.via, selector: found.selector };
+  })()`
+  const deadline = Date.now() + timeoutMs
+  let lastError = ''
+  // Both are looked up together, so the target's backups have been tried once the source's could be.
+  onto.tried ||= !onto.fallbacks.length
+  while (Date.now() < deadline || !source.tried || !onto.tried) {
+    if (closed()) throw tabClosedBefore(`${source.selector} was dragged`)
+    const due = Date.now() >= source.backupsFrom
+    try {
+      const v = await evaluateLookup<DragEnds | null>(s, source, expr)
+      if (due) onto.tried = true
+      if (v) return v
+    } catch (err) {
+      lastError = (err as Error).message // usually the page is mid-navigation
+      if (due && source.failures >= 3) onto.tried = true
+    }
+    await sleep(100)
+  }
+  throw new Error(`Can’t drag ${source.selector} onto ${onto.selector}: not found, or not both on screen${lastError ? ` (${lastError})` : ''}`)
 }
 
 /**

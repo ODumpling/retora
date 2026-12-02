@@ -189,6 +189,26 @@ describe('exported scripts', () => {
     expect(script).toMatch(lang === 'python' ? /4: \{"kind": "confirm", "message": "Sure\?", "accept": False, "text": None\}/ : /4\]? ?[:=] .*"confirm", .*"Sure\?", .*false, .*null/)
   })
 
+  it.each(LANGS)('drags one element onto another in the %s script', (lang) => {
+    const script = exportScript(testCase([{ type: 'navigate', url: 'https://farm.example/' }, { type: 'drag', selector: '#egg', target: '#basket' }]), lang)
+    expect(script).toMatch(/[dD]rag\("#egg", "#basket"\)/)
+  })
+
+  it('drags from and to where the recording did, in each script', () => {
+    const steps = (sourceAt?: { x: number; y: number }) =>
+      testCase([
+        { type: 'navigate', url: 'https://farm.example/' },
+        { type: 'drag', selector: '#card', target: '#board', ...(sourceAt ? { sourceAt } : {}), targetAt: { x: 0.8, y: 0.5 } }
+      ])
+    expect(exportScript(steps({ x: 0.08, y: 0.133 }), 'node')).toContain('await drag("#card", "#board", [0.08, 0.133], [0.8, 0.5])')
+    expect(exportScript(steps(), 'node')).toContain('await drag("#card", "#board", undefined, [0.8, 0.5])')
+    expect(exportScript(steps({ x: 0.08, y: 0.133 }), 'python')).toContain('drag("#card", "#board", (0.08, 0.133), (0.8, 0.5))')
+    expect(exportScript(steps(), 'python')).toContain('drag("#card", "#board", None, (0.8, 0.5))')
+    // the far edge is outside the element, so a point stops short of it
+    expect(exportScript(steps({ x: 0, y: 1 }), 'dotnet')).toContain('await Drag("#card", "#board", new[] { 0f, 0.999f }, new[] { 0.8f, 0.5f });')
+    expect(exportScript(steps(), 'dotnet')).toContain('await Drag("#card", "#board", null, new[] { 0.8f, 0.5f });')
+  })
+
   it('lists the suite’s environments in the header', () => {
     const script = exportScript(login, 'python', {
       suite: { name: 'Farm House', environments: [{ id: 'e1', name: 'Staging', baseUrl: 'https://staging.farm.example' }] }
@@ -505,6 +525,33 @@ describe('exported Node.js script', () => {
     expect(late.err).toBe('')
     expect(late.code).toBe(0)
   })
+
+  it('replays HTML5 and pointer-event drags', async () => {
+    site.drops.length = 0
+    const file = await save(
+      testCase(
+        [
+          { type: 'navigate', url: site.url + 'drag' },
+          { type: 'drag', selector: '#egg', target: '#basket', text: 'Egg', targetText: 'Basket' },
+          { type: 'drag', selector: '#hen', target: '#coop', text: 'Hen', targetText: 'Coop' },
+          { type: 'check', selector: '#coop', expected: 'Coop: hen', match: 'equals' },
+          // a list that reorders mid-drag, and a card that drags only by its grip and lands where it's let go
+          { type: 'drag', selector: '#list > li:nth-of-type(1)', target: '#list > li:nth-of-type(3)' },
+          // (the grip is inside the card's thick border, so a point measured from outside it misses)
+          { type: 'drag', selector: '#card', target: '#board', sourceAt: { x: 0.18, y: 0.3 }, targetAt: { x: 0.8, y: 0.5 } },
+          { type: 'drag', selector: '#tile', target: '#tray' },
+          { type: 'drag', selector: '#peg', target: '#hole' },
+          { type: 'drag', selector: '#stack > li:nth-of-type(1)', target: '#stack > li:nth-of-type(3)' }
+        ],
+        { name: 'Drag' }
+      )
+    )
+    const r = await run(file, [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('  2. Drag “Egg” (#egg) onto “Basket” (#basket)')
+    expect(site.drops).toEqual(['egg=basket', 'hen=coop', 'order=Two,Three,One', 'card=8', 'tile=tray', 'peg=hole', 'stack=A-C'])
+  }, 120_000)
 
   it('rejects unknown options', async () => {
     const r = await run(await save(buyMug()), ['--nope'])

@@ -13,7 +13,7 @@ import {
   TEXT_MATCHES,
   textMatches
 } from '../shared/checks'
-import { DEFAULT_CHECK_WAIT_MS, MAX_WAIT_MS, runsInTab, stepList } from '../shared/steps'
+import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, MAX_WAIT_MS, runsInTab, stepList } from '../shared/steps'
 import { namesUsed, queryNames, quotedNamesProblem, queryStepNames, type SqlDialect } from '../shared/queries'
 import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, requestMatches, windowStart } from '../shared/requests'
 import type {
@@ -924,6 +924,28 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
             return { name: safeFileName(String(f?.name ?? '')), type: String(f?.type ?? ''), size: Number(f?.size) || 0, ...sha256 }
           })
           return { type: 'upload', selector: selector(), files, ...(raw.multiple === true ? { multiple: true } : {}), at, ...fallbacks }
+        }
+        case 'drag': {
+          const target = String(raw.target ?? '')
+          if (!target.trim()) throw new Error(`Step ${n} needs a selector to drag onto.`)
+          const text = (key: 'text' | 'targetText') => (typeof raw[key] === 'string' && raw[key] ? { [key]: raw[key] } : {})
+          const point = (key: 'sourceAt' | 'targetAt') => {
+            const p = cleanBoxPoint(raw[key])
+            return p ? { [key]: p } : {}
+          }
+          const targetFallbacks = cleanLocators(raw.targetFallbacks)
+          return {
+            type: 'drag',
+            selector: selector(),
+            target,
+            ...text('text'),
+            ...text('targetText'),
+            ...point('sourceAt'),
+            ...point('targetAt'),
+            ...(targetFallbacks ? { targetFallbacks } : {}),
+            at,
+            ...fallbacks
+          }
         }
         case 'capture': {
           const name = String(raw.name ?? '').trim()

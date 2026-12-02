@@ -72,7 +72,7 @@ export function TestEditor(props: {
     change(
       (d) =>
         d.rows.some((r) => r.key === key)
-          ? { ...d, rows: d.rows.map((r) => (r.key === key ? { ...r, step: { ...r.step, ...patch, ...('selector' in patch ? { fallbacks: undefined } : {}) } as Step } : r)) }
+          ? { ...d, rows: d.rows.map((r) => (r.key === key ? { ...r, step: { ...r.step, ...patch, ...('selector' in patch ? { fallbacks: undefined } : {}), ...('target' in patch ? { targetFallbacks: undefined } : {}) } as Step } : r)) }
           : d,
       // Picking a match, files or a dialog's answer is one edit; typing into a field is one edit until something else changes.
       'match' in patch || 'files' in patch || 'accept' in patch ? undefined : `${key}:${Object.keys(patch).join()}`
@@ -363,6 +363,13 @@ function StepFields({
         <>
           {selector}
           <UploadFiles testId={testId} files={step.files} multiple={step.multiple ?? step.files.length > 1} onChange={(files) => onChange({ files })} onCopying={onCopying} />
+        </>
+      )
+    case 'drag':
+      return row(
+        <>
+          {field(step.text ? `Drag (“${step.text}”)` : 'Drag', step.selector, 'selector')}
+          {field(step.targetText ? `Onto (“${step.targetText}”)` : 'Onto', step.target, 'target')}
         </>
       )
     case 'capture':

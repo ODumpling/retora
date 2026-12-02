@@ -1,8 +1,16 @@
 import { checkSummary } from './checks'
 import { describeQuery } from './queries'
 import { describeRequest, isCriterion } from './requests'
-import type { Step } from './types'
+import type { BoxPoint, Step } from './types'
 import { fileNames } from './uploads'
+
+/** A point in an element's box, if `raw` is a well-formed one: fractions from 0 to 1, rounded to thousandths, short of the far edges (outside the element). */
+export function cleanBoxPoint(raw: unknown): BoxPoint | undefined {
+  const { x, y } = (raw ?? {}) as { x?: unknown; y?: unknown }
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1
+  const f = (v: number): number => Math.min(0.999, Math.round(v * 1000) / 1000)
+  return ok(x) && ok(y) ? { x: f(x), y: f(y) } : undefined
+}
 
 /** How long a step waits for its element, or for the page to load, unless it has its own `waitMs`. */
 export const DEFAULT_WAIT_MS = 10_000
@@ -52,6 +60,8 @@ function describeAction(step: Step): string {
       return `Press ${step.key} in ${step.selector}`
     case 'upload':
       return `Upload ${fileNames(step.files)} to ${step.selector}`
+    case 'drag':
+      return `Drag ${step.text ? `“${step.text}” ` : ''}(${step.selector}) onto ${step.targetText ? `“${step.targetText}” ` : ''}(${step.target})`
     case 'capture':
       return `Remember “${step.value}” from ${step.selector} as {{${step.name}}}`
     case 'check':
