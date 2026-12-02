@@ -9,6 +9,7 @@ import { Controller } from './controller'
 import { testDatabase } from './db'
 import { SCRIPT_LANGUAGES, type ScriptLanguage } from './exportScript'
 import { launchInApp, registerInAppBrowserIpc } from './inAppBrowser'
+import { KeychainVault } from './secrets'
 import { Store, type VariableInput } from './store'
 
 let mainWindow: BrowserWindow | null = null
@@ -64,7 +65,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
-  const store = new Store(process.env.RETORA_DATA_DIR ?? join(app.getPath('userData'), 'data'))
+  const store = new Store(process.env.RETORA_DATA_DIR ?? join(app.getPath('userData'), 'data'), new KeychainVault(process.env.RETORA_KEYCHAIN_SERVICE || undefined))
   controller = new Controller(store, (kind, opts) => launchBrowser(kind, launchInApp, opts), emit)
   registerInAppBrowserIpc()
   if (cli) return runFromCommandLine(cli, store)

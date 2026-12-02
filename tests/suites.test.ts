@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { MemoryVault } from '../src/main/secrets'
 import { Store } from '../src/main/store'
 import type { TestCase } from '../src/shared/types'
 
@@ -10,7 +11,7 @@ describe('suites and groups', () => {
   let store: Store
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'retora-suites-'))
-    store = new Store(dir)
+    store = new Store(dir, new MemoryVault())
   })
   afterEach(() => rm(dir, { recursive: true, force: true }))
 
@@ -186,7 +187,7 @@ describe('suites and groups', () => {
     const farm = await store.createSuite('Farm House')
     expect(farm.retryFailedSteps).toBeUndefined()
     expect(await store.setRetryFailedSteps(farm.id, true)).toMatchObject({ retryFailedSteps: true })
-    expect((await new Store(dir).listSuites())[0]).toMatchObject({ retryFailedSteps: true })
+    expect((await new Store(dir, new MemoryVault()).listSuites())[0]).toMatchObject({ retryFailedSteps: true })
     await store.setRetryFailedSteps(farm.id, false)
     expect((await store.listSuites())[0]).toMatchObject({ retryFailedSteps: false })
     await expect(store.setRetryFailedSteps('gone', true)).rejects.toThrow('That suite no longer exists.')

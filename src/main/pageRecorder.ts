@@ -596,6 +596,8 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
 
   // Pick mode: the next click chooses an element to capture or check instead of acting on the page.
   const textOf = (el: Element): string => {
+    // A password field shows nothing to capture or check, so a typed password stays out of the test.
+    if (el instanceof HTMLInputElement && el.type === 'password') return ''
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value
     if (el instanceof HTMLSelectElement) return el.selectedOptions[0]?.textContent ?? el.value
     return (el instanceof HTMLElement ? el.innerText : el.textContent) ?? ''

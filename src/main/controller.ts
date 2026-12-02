@@ -61,6 +61,7 @@ import { DIALOG_OPEN, Recorder, tabField } from './recorder'
 import { redactHeaders } from './report'
 import { probeState, readTextNow, replay, runQueryCheck, StepError, type QueryRunner, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
+import { KeychainError, missingSecrets } from './secrets'
 import { hasVideo, placeFields, reportSummary, Store } from './store'
 import { normalizeUrl, retarget } from './urls'
 
@@ -610,7 +611,11 @@ export class Controller {
   /** Saves changes made to a test in the editor. */
   async updateTest(id: string, edit: TestEdit): Promise<TestCase> {
     // A database check's query is read as its database's SQL.
-    const saved = await this.store.getTest(id).catch(() => undefined)
+    // A keychain that can't be read fails the edit with that, not with a misleading check of its steps.
+    const saved = await this.store.getTest(id).catch((err) => {
+      if (err instanceof KeychainError) throw err
+      return undefined
+    })
     const dialect = saved?.capture.database?.kind
     // Typed text and checks may use the suite's variables.
     const variables = (saved && (await this.suiteOf(saved))?.variables) ?? []
@@ -627,6 +632,14 @@ export class Controller {
     this.watching = visible
     try {
       const saved = await this.store.getTest(id)
+      const missing = missingSecrets(saved)
+      if (missing.length) {
+        const list = missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}` : missing[0]
+        throw new Error(
+          `${list[0].toUpperCase()}${list.slice(1)} ${missing.length > 1 ? 'aren’t' : 'isn’t'} in this computer’s keychain (the test was saved on another). ` +
+            'Type the password again in the test’s editor; for a database, record the test again.'
+        )
+      }
       const suite = await this.suiteOf(saved)
       const environment = environmentId ? findEnvironment(saved, suite, environmentId) : undefined
       const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl) } : saved
@@ -759,8 +772,8 @@ export class Controller {
       logged = consoleErrors?.errors
       const failedStepIndex = err instanceof StepError ? err.stepIndex : undefined
       const message = (err as Error).message
-      // A network check's error names the request's address, which can carry a typed password.
-      const error = failedStepIndex !== undefined && test.steps[failedStepIndex]?.type === 'request' ? maskTypedPasswords(message, test.steps) : message
+      // An error can quote a typed password: a network check's names the request's address, which can carry one, and a check's what the page shows.
+      const error = maskTypedPasswords(message, test.steps)
       const afterRetry = failedStepIndex !== undefined && retries.has(failedStepIndex) ? ' after a retry' : ''
       // A report that can't be saved doesn't hide the failure; the result then has no report.
       const reportId = await report({
@@ -867,6 +880,7 @@ export class Controller {
       network: o.capture.network
         ? (o.network?.snapshot() ?? []).map((e) => ({
             ...e,
+            url: maskTypedPasswords(e.url, o.steps),
             postData: e.postData && maskSecrets(e.postData, o.steps),
             requestHeaders: redactHeaders(e.requestHeaders),
             responseHeaders: e.responseHeaders && redactHeaders(e.responseHeaders)

@@ -10,6 +10,7 @@ import { Recorder } from '../src/main/recorder'
 import { consoleErrorsByStep, renderReportHtml, requestsByStep, videoTimeline } from '../src/main/report'
 import { replay, StepError, type QueryRunner } from '../src/main/replayer'
 import { Screencast } from '../src/main/screencast'
+import { MemoryVault } from '../src/main/secrets'
 import { Store } from '../src/main/store'
 import { NOT_FOUND } from '../src/shared/checks'
 import { bindQuery } from '../src/shared/queries'
@@ -43,7 +44,7 @@ describe('record → judge → replay in Chrome', () => {
   beforeAll(async () => {
     site = await startFixture()
     dir = await mkdtemp(join(tmpdir(), 'retora-'))
-    store = new Store(dir)
+    store = new Store(dir, new MemoryVault())
   })
   afterAll(async () => {
     await site.close()

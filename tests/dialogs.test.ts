@@ -8,6 +8,7 @@ import type { CdpSession } from '../src/main/cdp'
 import { answerDialogs, replay } from '../src/main/replayer'
 import { describeStep, nextDialogStep } from '../src/shared/steps'
 import type { Step, TestCase } from '../src/shared/types'
+import { MemoryVault } from '../src/main/secrets'
 import { Store } from '../src/main/store'
 import { startFixture } from './fixture'
 
@@ -106,7 +107,7 @@ describe('record and replay dialogs in Chrome', () => {
   beforeAll(async () => {
     site = await startFixture()
     dir = await mkdtemp(join(tmpdir(), 'retora-'))
-    store = new Store(dir)
+    store = new Store(dir, new MemoryVault())
   })
   afterAll(async () => {
     await site.close()
