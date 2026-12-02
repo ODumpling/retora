@@ -1,22 +1,28 @@
 import { passedOnRetry, stepList } from '../shared/steps'
 import type { ReplayResult, TestCase } from '../shared/types'
+import { maskTypedPasswords } from './controller'
 
-/** What the command line asked for: replay one saved test by its name or id. */
-export interface CliCommand {
-  command: 'run'
-  /** The test's name or id, as typed. Empty if none was given. */
-  test: string
-  /** Options typed after `run`, such as `--suite`. None are known yet, so any given is an error. */
-  options: string[]
-}
+/**
+ * What the command line asked for: replay one saved test by its name or id, or a command that doesn't exist.
+ * New commands join this union; new options for `run` are read from `options`.
+ */
+export type CliCommand =
+  | {
+      command: 'run'
+      /** The test's name or id, as typed. Empty if none was given. */
+      test: string
+      /** Options typed after `run`, such as `--suite`. None are known yet, so any given is an error. */
+      options: string[]
+    }
+  | { command: 'unknown'; word: string }
 
 export const USAGE = 'Usage: retora run <test name or id>'
 
 /**
  * The command in the app's arguments, if any. `args` are the arguments after the executable;
  * `defaultApp` is true when run as `electron <app path>`, so the first word is the app path.
- * Switches before `run`, such as Chromium's `--inspect=0` or macOS's `-psn_…`, are skipped.
- * Without `run` first, the app opens its window as usual.
+ * Switches before the command, such as Chromium's `--inspect=0` or macOS's `-psn_…`, are skipped.
+ * With no command, the app opens its window as usual. After `run`, `--` ends the options, for a name that starts with `-`.
  */
 export function parseCliArgs(args: string[], defaultApp = false): CliCommand | null {
   let i = 0
@@ -28,10 +34,14 @@ export function parseCliArgs(args: string[], defaultApp = false): CliCommand | n
     i++
     skipSwitches()
   }
-  if (args[i] !== 'run') return null
+  if (i >= args.length) return null
+  if (args[i] !== 'run') return { command: 'unknown', word: args[i] }
   const rest = args.slice(i + 1)
-  const isOption = (a: string): boolean => a.startsWith('--')
-  return { command: 'run', test: rest.filter((a) => !isOption(a)).join(' ').trim(), options: rest.filter(isOption) }
+  const end = rest.indexOf('--')
+  const before = end < 0 ? rest : rest.slice(0, end)
+  const isOption = (a: string): boolean => /^--?[^-\s]/.test(a)
+  const words = [...before.filter((a) => !isOption(a)), ...(end < 0 ? [] : rest.slice(end + 1))]
+  return { command: 'run', test: words.join(' ').trim(), options: before.filter(isOption) }
 }
 
 /** The saved test named `query`, or with it as id. A name shared by several tests must be given as an id. */
@@ -58,10 +68,15 @@ export interface CliDeps {
 }
 
 /**
- * Runs the command and returns the exit code: 0 when the test passes, 1 when it fails
- * (a report is saved and its path printed), 2 when it couldn't be found or run.
+ * Runs the command and returns the exit code: 0 when the test passes; 1 when it fails or its browser can't start,
+ * as the app counts it (a report is saved and its path printed); 2 for a wrong command, option or test, or when
+ * another replay is already running.
  */
 export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
+  if (cmd.command === 'unknown') {
+    deps.err(`Unknown command “${cmd.word}”.\n${USAGE}`)
+    return 2
+  }
   if (cmd.options.length) {
     deps.err(`Unknown option ${cmd.options[0]}.\n${USAGE}`)
     return 2
@@ -94,8 +109,13 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     return 0
   }
   const failed = result.failedStepIndex
-  const at = failed !== undefined ? ` at step ${failed + 1}${result.retried?.includes(failed) ? ' after a retry' : ''}` : ''
-  deps.out(`Failed${at}${checks}: ${result.error ?? 'unknown error'}${passedOnRetry(result.retried, failed)}`)
+  // An error can quote a typed password, e.g. a check that read the password field; CI logs keep output.
+  const error = maskTypedPasswords(result.error ?? 'unknown error', test.steps)
+  if (failed === undefined) deps.out(`Could not run: ${error}`)
+  else {
+    const afterRetry = result.retried?.includes(failed) ? ' after a retry' : ''
+    deps.out(`Failed at step ${failed + 1}${afterRetry}${checks}: ${error}${passedOnRetry(result.retried, failed)}`)
+  }
   report()
   return 1
 }

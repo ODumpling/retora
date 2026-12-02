@@ -14,8 +14,21 @@ let mainWindow: BrowserWindow | null = null
 let controller: Controller
 /** `retora run <test>`: replay a test headless, print the result and exit, with no window. */
 const cli = parseCliArgs(process.argv.slice(1), !!process.defaultApp)
-// Keep Chromium's own log lines out of the command's output.
-if (cli) app.commandLine.appendSwitch('log-level', '3')
+if (cli) {
+  // Keep Chromium's own log lines out of the command's output.
+  app.commandLine.appendSwitch('log-level', '3')
+  // Output piped to a reader that quits early (`| head -1`) must not crash the app into an error dialog that
+  // never closes, and nor must any other error: with nobody at the screen, the command has to exit.
+  for (const stream of [process.stdout, process.stderr]) stream.on('error', () => undefined)
+  const crash = (err: unknown): void => {
+    process.stderr.write(`${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`)
+    app.exit(2)
+  }
+  process.on('uncaughtException', crash)
+  process.on('unhandledRejection', crash)
+  // No Dock icon for the run; hidden before the app is ready, so it doesn't flash.
+  app.dock?.hide()
+}
 
 const emit = (channel: string, payload?: unknown): void => mainWindow?.webContents.send(channel, payload)
 
@@ -106,7 +119,6 @@ app.on('window-all-closed', () => {
 })
 
 async function runFromCommandLine(cmd: CliCommand, store: Store): Promise<void> {
-  app.dock?.hide()
   const code = await runCli(cmd, {
     listTests: () => store.listTests(),
     replayTest: (id) => controller.replayTest(id),

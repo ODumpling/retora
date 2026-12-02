@@ -10,16 +10,22 @@ import { startFixture } from '../tests/fixture'
 let site: Awaited<ReturnType<typeof startFixture>>
 let dataDir: string
 
-/** Runs the app with `args` and returns its exit code and output. */
-function retora(...args: string[]): Promise<{ code: number | null; out: string; err: string }> {
+/** Runs the app with `args` and returns its exit code and output. `pipedTo` runs it as `retora … | pipedTo` in bash. */
+function retora(args: string[], { pipedTo }: { pipedTo?: string } = {}): Promise<{ code: number | null; out: string; err: string }> {
   const env: NodeJS.ProcessEnv = { ...process.env, RETORA_DATA_DIR: dataDir }
   delete env.ELECTRON_RUN_AS_NODE
-  const child = spawn(require('electron') as unknown as string, ['.', ...args], { env })
+  const electron = require('electron') as unknown as string
+  const child = pipedTo
+    ? spawn('bash', ['-c', `set -o pipefail; "$@" | ${pipedTo}`, 'bash', electron, '.', ...args], { env })
+    : spawn(electron, ['.', ...args], { env })
   let out = ''
   let err = ''
-  child.stdout.on('data', (d) => (out += d))
-  child.stderr.on('data', (d) => (err += d))
-  return new Promise((resolve) => child.on('close', (code) => resolve({ code, out, err })))
+  child.stdout.setEncoding('utf8').on('data', (d) => (out += d))
+  child.stderr.setEncoding('utf8').on('data', (d) => (err += d))
+  return new Promise((resolve, reject) => {
+    child.on('error', reject)
+    child.on('close', (code) => resolve({ code, out, err }))
+  })
 }
 
 async function saveTest(id: string, name: string, browser: BrowserKind): Promise<void> {
@@ -55,7 +61,7 @@ it.each([
   ['the in-app browser', 'Buy a mug'],
   ['Chrome', 'mug-chrome']
 ])('replays a passing test in %s and exits 0', async (_browser, query) => {
-  const r = await retora('run', query)
+  const r = await retora(['run', query])
   expect(r.code, r.err).toBe(0)
   expect(r.out).toMatch(/^Replaying “Buy a mug.*”…\nPassed \(1 of 1 checks passed\)\.\n$/)
 })
@@ -63,10 +69,11 @@ it.each([
 it('exits 1 when the test fails, and saves a report', async () => {
   site.price = '£120.00'
   try {
-    const r = await retora('run', 'Buy a mug')
+    const r = await retora(['run', 'Buy a mug'])
     expect(r.code, r.err).toBe(1)
     expect(r.out).toContain('Failed at step 2 (0 of 1 checks passed)')
     const report = r.out.match(/^Report: (.+)$/m)?.[1]
+    expect(report).toBeDefined()
     expect(report).toBe(join(dataDir, 'reports', report!.split(/[/\\]/).at(-2)!, 'report.html'))
     await access(report!)
   } finally {
@@ -75,7 +82,20 @@ it('exits 1 when the test fails, and saves a report', async () => {
 })
 
 it('exits 2 for a test that does not exist', async () => {
-  const r = await retora('run', 'Nope')
+  const r = await retora(['run', 'Nope'])
   expect(r.code).toBe(2)
   expect(r.err).toContain('No saved test is named “Nope” or has that id.')
+})
+
+it('exits 2 for an unknown command, without opening the window', async () => {
+  const r = await retora(['rnu', 'Buy a mug'])
+  expect(r.code).toBe(2)
+  expect(r.err).toContain('Unknown command “rnu”.')
+})
+
+it.skipIf(process.platform === 'win32')('still exits 0 when its output is read only in part', async () => {
+  const r = await retora(['run', 'Buy a mug'], { pipedTo: 'head -1' })
+  expect(r.err).not.toContain('EPIPE')
+  expect(r.code, r.err).toBe(0)
+  expect(r.out).toBe('Replaying “Buy a mug”…\n')
 })

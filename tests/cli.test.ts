@@ -24,12 +24,15 @@ describe('parseCliArgs', () => {
     expect(parseCliArgs(['run', 'Buy', 'a', 'mug'])).toEqual({ command: 'run', test: 'Buy a mug', options: [] })
     expect(parseCliArgs(['run'])).toEqual({ command: 'run', test: '', options: [] })
   })
-  it('does not take a test named run, or the app path, as the command', () => {
-    expect(parseCliArgs(['Buy a mug', 'run'])).toBeNull()
+  it('reads any other first word as a command, not the app path', () => {
+    expect(parseCliArgs(['rnu', 'Buy a mug'])).toEqual({ command: 'unknown', word: 'rnu' })
+    expect(parseCliArgs(['.', 'rnu'], true)).toEqual({ command: 'unknown', word: 'rnu' })
     expect(parseCliArgs(['run'], true)).toBeNull()
   })
-  it('keeps options after run apart from the test', () => {
+  it('keeps options after run apart from the test, up to --', () => {
     expect(parseCliArgs(['run', '--suite', 'Farm', 'Buy - a mug'])).toEqual({ command: 'run', test: 'Farm Buy - a mug', options: ['--suite'] })
+    expect(parseCliArgs(['run', '-h', 'Buy a mug'])).toEqual({ command: 'run', test: 'Buy a mug', options: ['-h'] })
+    expect(parseCliArgs(['run', '--', '--Buy', '-', 'a mug'])).toEqual({ command: 'run', test: '--Buy - a mug', options: [] })
   })
 })
 
@@ -49,12 +52,12 @@ describe('findTest', () => {
 })
 
 describe('runCli', () => {
-  const run = async (query: string, result: ReplayResult | Error, options: string[] = []) => {
+  const run = async (query: string, result: ReplayResult | Error, options: string[] = [], saved = test('a1', 'Buy a mug')) => {
     const out: string[] = []
     const err: string[] = []
     const replayed: string[] = []
     const deps: CliDeps = {
-      listTests: async () => [test('a1', 'Buy a mug')],
+      listTests: async () => [saved],
       replayTest: async (id) => {
         replayed.push(id)
         if (result instanceof Error) throw result
@@ -90,6 +93,23 @@ describe('runCli', () => {
     const r = await run('Buy a mug', { ok: false, error: 'Gone', failedStepIndex: 3, retried: [1, 3], reportId: 'r8' })
     expect(r.code).toBe(1)
     expect(r.out[1]).toBe('Failed at step 4 after a retry: Gone · step 2 passed on a retry')
+  })
+  it('exits 1 and says so when the browser cannot start', async () => {
+    const r = await run('Buy a mug', { ok: false, error: 'Microsoft Edge is not installed.', reportId: 'r1', checks: { passed: 0, total: 1 } })
+    expect(r.code).toBe(1)
+    expect(r.out.slice(1)).toEqual(['Could not run: Microsoft Edge is not installed.', 'Report: /data/reports/r1/report.html'])
+  })
+  it('masks a typed password quoted in the error', async () => {
+    const saved: TestCase = { ...test('a1', 'Log in'), steps: [{ type: 'fill', selector: '#pw', value: 'hunter  2', secret: true, at: 0 }] }
+    const r = await run('a1', { ok: false, error: 'Expected #pw to be empty, but it showed “hunter 2”.', failedStepIndex: 1 }, [], saved)
+    expect(r.out[1]).toBe('Failed at step 2: Expected #pw to be empty, but it showed “••••••”.')
+  })
+  it('exits 2 for an unknown command', async () => {
+    const out: string[] = []
+    const err: string[] = []
+    const deps = { listTests: async () => [], replayTest: async () => ({ ok: true }), reportPath: (id: string) => id, out: (l: string) => out.push(l), err: (l: string) => err.push(l) }
+    expect(await runCli({ command: 'unknown', word: 'rnu' }, deps)).toBe(2)
+    expect(err).toEqual([`Unknown command “rnu”.\n${USAGE}`])
   })
   it('exits 2 without replaying for an unknown option', async () => {
     expect(await run('Buy a mug', { ok: true }, ['--suite'])).toMatchObject({ code: 2, err: [`Unknown option --suite.\n${USAGE}`], replayed: [] })

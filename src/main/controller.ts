@@ -358,8 +358,6 @@ export class Controller {
       totalChecks ? { passed: outcomes.filter((o) => 'result' in o && o.result.ok).length, total: totalChecks } : undefined
     const retried = (): Pick<ReplayResult, 'retried'> => (retries.size ? { retried: [...retries.keys()].sort((a, b) => a - b) } : {})
     const against = environment ? ` against ${environment.name}` : ''
-    /** Typed passwords, also as a check reads them back (whitespace collapsed). */
-    const secrets = test.steps.flatMap((s) => (s.type === 'fill' && s.secret ? [s, { ...s, value: normalizeText(s.value) }] : []))
     const report = (o: Pick<Report, 'qaNote' | 'failedStepIndex' | 'error' | 'passed'>): Promise<Report> =>
       this.buildReport({
         testId: test.id,
@@ -375,7 +373,7 @@ export class Controller {
           // The retry is the try that acts, so the report places its requests and frame there. Requests of a
           // failed first try may land under the step before; a span over both tries pulled in unrelated traffic.
           // A first try's error can quote a typed password, e.g. a check that read the password field.
-          return retry ? { ...step, at: retry.at, retried: maskSecrets(retry.error, secrets) } : step
+          return retry ? { ...step, at: retry.at, retried: maskTypedPasswords(retry.error, test.steps) } : step
         }),
         session: handle?.session,
         network,
@@ -515,6 +513,12 @@ export class Controller {
       createdAt: Date.now()
     }
   }
+}
+
+/** Replaces the test's typed passwords in text such as an error, also as a check reads them back (whitespace collapsed). */
+export function maskTypedPasswords(text: string, steps: Step[]): string {
+  const secrets = steps.flatMap((s) => (s.type === 'fill' && s.secret ? [s, { ...s, value: normalizeText(s.value) }] : []))
+  return maskSecrets(text, secrets)
 }
 
 /** Replaces typed password values in a request body (raw, form-encoded or JSON-escaped). */
