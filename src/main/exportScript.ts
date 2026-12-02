@@ -460,7 +460,7 @@ const TEXT_OF = ${TEXT_OF}
 const STATE_PROBE = ${STATE_PROBE}
 const URL_ORIGIN = new RegExp(${lit(URL_ORIGIN)}, 'i')
 const SCROLL_GROWTH_WAIT = ${SCROLL_GROWTH_WAIT_MS} // how long a scroll waits for a list that's too short to load more
-/** Scrolls an element to a position, letting a list load more on the way: 'ok', or 'missing' or 'hidden' if it never appears or shows. */
+/** Scrolls an element to a position, letting a list load more on the way: 'ok', or 'missing', 'hidden' or 'fixed' if it never appears, shows or lets itself scroll there. */
 const SCROLL_TO = ${SCROLL_TO_SOURCE}
 
 const options = parseArgs(process.argv.slice(2))
@@ -606,6 +606,7 @@ async function scroll(selector, x, y) {
     }
   }
   if (result === 'hidden') throw new Error(\`Element not shown, so it can’t scroll: \${selector}\`)
+  if (result === 'fixed') throw new Error(\`Element doesn’t scroll that way (its overflow is visible or clipped): \${selector}\`)
   if (result !== 'ok') throw new Error(\`Element not found: \${selector}\`)
   await settle()
 }
@@ -1135,6 +1136,8 @@ def scroll(selector, x, y):
             page.wait_for_timeout(100)
     if result == "hidden":
         raise RuntimeError(f"Element not shown, so it can’t scroll: {selector}")
+    if result == "fixed":
+        raise RuntimeError(f"Element doesn’t scroll that way (its overflow is visible or clipped): {selector}")
     if result != "ok":
         raise RuntimeError(f"Element not found: {selector}")
     settle()
@@ -1376,7 +1379,7 @@ def check_state(selector, match, attribute, expected):
         page.wait_for_timeout(100)
 
 SCROLL_GROWTH_WAIT = ${SCROLL_GROWTH_WAIT_MS / 1000}  # seconds a scroll waits for a list that's too short to load more
-# Scrolls an element to a position, letting a list load more on the way: "ok", or "missing" or "hidden" if it never appears or shows.
+# Scrolls an element to a position, letting a list load more on the way: "ok", or "missing", "hidden" or "fixed" if it never appears, shows or lets itself scroll there.
 SCROLL_TO = """${SCROLL_TO_SOURCE}"""
 
 BETWEEN_PAGES = object()
@@ -1518,7 +1521,7 @@ const string UrlOrigin = ${lit(URL_ORIGIN)};
 const string StateProbe = """
     ${STATE_PROBE.split('\n').join('\n    ')}
     """;
-// Scrolls an element to a position, letting a list load more on the way: "ok", or "missing" or "hidden" if it never appears or shows.
+// Scrolls an element to a position, letting a list load more on the way: "ok", or "missing", "hidden" or "fixed" if it never appears, shows or lets itself scroll there.
 const string ScrollTo = """
     ${SCROLL_TO_SOURCE.split('\n').join('\n    ')}
     """;
@@ -1768,6 +1771,10 @@ async Task Scroll(string selector, int x, int y)
     if (result == "hidden")
     {
         throw new Exception($"Element not shown, so it can’t scroll: {selector}");
+    }
+    if (result == "fixed")
+    {
+        throw new Exception($"Element doesn’t scroll that way (its overflow is visible or clipped): {selector}");
     }
     if (result != "ok")
     {

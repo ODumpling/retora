@@ -604,6 +604,21 @@ describe('exported Node.js script', () => {
     expect(site.clicks - before).toBe(1)
   })
 
+  it('keeps scrolling a panel that stops matching its selector, and fails on one that never shows', async () => {
+    const ok = await run(
+      await save(testCase([{ type: 'navigate', url: site.url + 'feed' }, { type: 'scroll', selector: '#renaming', x: 0, y: 500 }], { name: 'Renaming' })),
+      []
+    )
+    expect(ok.err).toBe('')
+    expect(ok.code).toBe(0)
+    const hidden = await run(
+      await save(testCase([{ type: 'navigate', url: site.url + 'feed' }, { type: 'scroll', selector: '#closed', x: 0, y: 0, waitMs: 500 }], { name: 'Closed' })),
+      []
+    )
+    expect(hidden.code).toBe(1)
+    expect(hidden.err).toContain('Element not shown, so it can’t scroll: #closed')
+  })
+
   it('rejects unknown options', async () => {
     const r = await run(await save(buyMug()), ['--nope'])
     expect(r.code).toBe(2)

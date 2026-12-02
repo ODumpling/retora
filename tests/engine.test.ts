@@ -424,6 +424,16 @@ describe('record → judge → replay in Chrome', () => {
     // Nor does one that never shows pass, even at 0, where it already is.
     await c.updateTest(result.test.id, { ...edit, steps: [edit.steps[0], { type: 'scroll', selector: '#closed', x: 0, y: 0, at: 0, waitMs: 500 }] })
     expect(await c.replayTest(result.test.id)).toMatchObject({ ok: false, failedStepIndex: 1, error: 'Element not shown, so it can’t scroll: #closed' })
+    // Nor one whose overflow doesn't let it scroll.
+    await c.updateTest(result.test.id, { ...edit, steps: [edit.steps[0], { type: 'scroll', selector: '#clipped', x: 0, y: 100, at: 0, waitMs: 500 }] })
+    expect(await c.replayTest(result.test.id)).toMatchObject({
+      ok: false,
+      failedStepIndex: 1,
+      error: 'Element doesn’t scroll that way (its overflow is visible or clipped): #clipped'
+    })
+    // An element that stops matching its selector as it scrolls is still the one scrolled, until it's there.
+    await c.updateTest(result.test.id, { ...edit, steps: [edit.steps[0], { type: 'scroll', selector: '#renaming', x: 0, y: 500, at: 0 }] })
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
   })
 
   it('keeps the last typed value and masks passwords in reports', async () => {

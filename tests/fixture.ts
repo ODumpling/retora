@@ -40,13 +40,16 @@ go.addEventListener('click', () => fetch('/api/clicked'));
 // An infinite list in a panel: scrolling to its end loads 20 more items. Items past 20 exist only after scrolling.
 // The page itself also scrolls; #log is a chat whose Send button scrolls it to its end.
 // #side is a short panel with a scrollbar to drag; #notes scrolls on Page Down from the field in it; #closed is a
-// panel that never shows. Clicking an item reports how far the feed was scrolled then.
+// panel that never shows; #clipped clips its content, so it can't scroll; #renaming changes its id once scrolled to its
+// end, then grows. Clicking an item reports how far the feed was scrolled then.
 const FEED = `<!doctype html><body style="height:3000px;margin:0">
 <div id="log" style="height:60px;overflow:auto"><button id="send" style="display:block;height:40px" onclick="const l = document.getElementById('log'); setTimeout(() => (l.scrollTop = l.scrollHeight), 50)">Send</button><div style="height:300px">Log</div></div>
 <div id="side" style="height:100px;width:200px;overflow-y:scroll"><div style="height:1000px">Side</div></div>
 <div id="notes" style="height:80px;width:200px;overflow:auto"><input id="note" aria-label="Note"><div style="height:600px"></div></div>
 <div id="closed" style="display:none;height:80px;overflow:auto"><div style="height:600px"></div></div>
 <div id="feed" style="height:200px;width:300px;overflow:auto"></div>
+<div id="clipped" style="height:60px;width:200px;overflow:clip"><div style="height:600px"></div></div>
+<div id="renaming" style="height:60px;width:200px;overflow:auto"><div style="height:200px"></div></div>
 <script>
 const feed = document.getElementById('feed');
 let n = 0, loading = false;
@@ -60,6 +63,12 @@ const more = () => {
   }
 };
 more();
+const renaming = document.getElementById('renaming');
+renaming.addEventListener('scroll', () => {
+  if (renaming.id !== 'renaming' || renaming.scrollTop + renaming.clientHeight < renaming.scrollHeight - 5) return;
+  renaming.id = 'renamed';
+  setTimeout(() => renaming.firstElementChild.style.height = '1000px', 150);
+});
 feed.addEventListener('scroll', () => {
   if (loading || feed.scrollTop + feed.clientHeight < feed.scrollHeight - 5) return;
   loading = true;

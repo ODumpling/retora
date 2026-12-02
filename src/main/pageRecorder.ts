@@ -63,7 +63,8 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     if (!key) scrollerKeys.set(el, (key = `${docKey}:${Math.random().toString(36).slice(2)}`))
     return key
   }
-  type Scrolled = { el: Element; at: { selector: string; fallbacks?: unknown[] }; x: number; y: number; from: number; to: number }
+  /** `open`: a scroll of it now may still be the user's fling or smooth scroll going on. */
+  type Scrolled = { el: Element; at: { selector: string; fallbacks?: unknown[] }; x: number; y: number; from: number; to: number; open: boolean }
   let scrolled: Scrolled | null = null
   const flushScroll = (): void => {
     if (!scrolled) return
@@ -105,6 +106,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
   const otherInput = (): void => {
     scrollInputAt = -Infinity
     scrollInputTarget = null
+    if (scrolled) scrolled.open = false // its position stays, but a scroll after this (say, Escape resetting it) isn't the user's
   }
   window.addEventListener(
     'pointerdown',
@@ -152,11 +154,13 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     'scroll',
     (e) => {
       const el = e.target
-      if (!(el instanceof Element) || el === document.documentElement || el === document.body || el === document.scrollingElement) return
+      // The page scrolling fires on the document; in quirks mode, on the body. A body that scrolls by itself (the
+      // root element doesn't) is a panel like any other.
+      if (!(el instanceof Element) || el === document.documentElement || el === document.scrollingElement) return
       if (isTextField(el)) return // a field's own scrolling follows its text, which its fill step sets
       const t = now()
       // A fling or smooth scroll the user started goes on after their input stops.
-      const goingOn = scrolled?.el === el && t - scrolled.to < 300
+      const goingOn = scrolled?.el === el && scrolled.open && t - scrolled.to < 300
       const byUser = (scrollbarHeld || t - scrollInputAt <= 1000) && (!scrollInputTarget || el.contains(scrollInputTarget))
       if (!goingOn && !byUser) return
       if (scrolled?.el !== el) {
@@ -169,7 +173,8 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
         x: Math.round(el.scrollLeft),
         y: Math.round(el.scrollTop),
         from: scrolled?.from ?? t,
-        to: t
+        to: t,
+        open: true
       }
     },
     true

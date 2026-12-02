@@ -1071,33 +1071,45 @@ async function scrollTo(
   let size = ''
   let grewAt = Date.now()
   let lastError = ''
-  for (;;) {
-    if (closed()) throw tabClosedBefore(`${step.selector} was scrolled`)
-    const v = await evaluate<({ reached: boolean; shown: boolean; size: string } & Hit) | null>(
-      s,
-      `(() => {
-        const found = ${lookup(t)};
-        if (!found) return null;
-        return { ...(${SCROLL_ONCE_SOURCE})(found.el, ${JSON.stringify(step.x)}, ${JSON.stringify(step.y)}), via: found.via, selector: found.selector };
-      })()`
-    ).catch((err: Error) => {
-      lastError = err.message // usually the page is mid-navigation
-      return undefined
-    })
-    if (v) {
-      found(v)
-      if (v.reached) return
-      // Until it's shown (say, a panel still opening) it can't scroll, nor grow.
-      if (!v.shown) (size = ''), (grewAt = Date.now())
-      else if (v.size !== size) (size = v.size), (grewAt = Date.now())
-      else if (Date.now() - grewAt >= SCROLL_GROWTH_WAIT_MS) return
+  // The element found is kept in the page while it's there, as scrolling may change what finds it (say, its id).
+  const held = `window[Symbol.for('retora.scrolling')]`
+  const key = JSON.stringify(`${Date.now()}:${Math.random()}`)
+  try {
+    for (;;) {
+      if (closed()) throw tabClosedBefore(`${step.selector} was scrolled`)
+      const v = await evaluate<({ reached: boolean; shown: boolean; scrolls: boolean; size: string } & Hit) | null>(
+        s,
+        `(() => {
+          let found = ${held};
+          if (!found || found.key !== ${key} || !found.el.isConnected) {
+            const f = ${lookup(t)};
+            if (!f) return null;
+            found = ${held} = { key: ${key}, el: f.el, via: f.via, selector: f.selector };
+          }
+          return { ...(${SCROLL_ONCE_SOURCE})(found.el, ${JSON.stringify(step.x)}, ${JSON.stringify(step.y)}), via: found.via, selector: found.selector };
+        })()`
+      ).catch((err: Error) => {
+        lastError = err.message // usually the page is mid-navigation
+        return undefined
+      })
+      if (v) {
+        found(v)
+        if (v.reached) return
+        // Until it's shown (say, a panel still opening) and lets itself scroll, it can't get there, nor grow.
+        if (!v.shown || !v.scrolls) (size = ''), (grewAt = Date.now())
+        else if (v.size !== size) (size = v.size), (grewAt = Date.now())
+        else if (Date.now() - grewAt >= SCROLL_GROWTH_WAIT_MS) return
+      }
+      if (Date.now() >= deadline) {
+        if (v?.shown && v.scrolls) return
+        if (v?.shown) throw new Error(`Element doesn’t scroll that way (its overflow is visible or clipped): ${step.selector}`)
+        if (v) throw new Error(`Element not shown, so it can’t scroll: ${step.selector}`)
+        throw new Error(`Element not found: ${step.selector}${lastError && v === undefined ? ` (${lastError})` : ''}`)
+      }
+      await sleep(100)
     }
-    if (Date.now() >= deadline) {
-      if (v?.shown) return
-      if (v) throw new Error(`Element not shown, so it can’t scroll: ${step.selector}`)
-      throw new Error(`Element not found: ${step.selector}${lastError && v === undefined ? ` (${lastError})` : ''}`)
-    }
-    await sleep(100)
+  } finally {
+    await evaluate(s, `delete ${held}`).catch(() => undefined)
   }
 }
 
