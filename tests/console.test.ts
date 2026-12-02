@@ -183,7 +183,7 @@ describe('console errors', () => {
   })
 
   it('passes when the page handles a rejected promise soon after the last step', async () => {
-    const s = fakeSession('£10')
+    const s = fakeSession({ text: '£10' })
     const c = new ConsoleCapture(s)
     await c.start()
     const steps = [{ type: 'capture' as const, selector: '#total', name: 'total', value: '', at: 0 }]
@@ -209,7 +209,7 @@ describe('console errors', () => {
   it('fails the last step on an error logged just after it', async () => {
     const errors: ConsoleError[] = []
     const steps = [{ type: 'capture' as const, selector: '#total', name: 'total', value: '', at: 0 }]
-    const run = replay(fakeSession('£10'), steps, { consoleErrors: { errors } })
+    const run = replay(fakeSession({ text: '£10' }), steps, { consoleErrors: { errors } })
     setTimeout(() => errors.push({ kind: 'console', text: 'late', at: 0 }), 200)
     await expect(run).rejects.toMatchObject({ stepIndex: 0, message: 'The page logged a console error: “late”.' })
   })
