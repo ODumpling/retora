@@ -97,6 +97,16 @@ describe('recording tabs', () => {
     expect(r.activeTab.index).toBe(2)
     closeB()
     expect(r.activeTab.index).toBe(0)
+    // a popup C opens popup D: closing D goes back to C, and closing C then goes back to the first tab, not to A
+    let closeC = (): void => undefined
+    let closeD = (): void => undefined
+    expect(r.addTab(tab({ openedByPage: true, onClosed: (l) => void (closeC = l) }))).toBe(true)
+    expect(r.addTab(tab({ openedByPage: true, onClosed: (l) => void (closeD = l) }))).toBe(true)
+    expect(r.activeTab.index).toBe(4)
+    closeD()
+    expect(r.activeTab.index).toBe(3)
+    closeC()
+    expect(r.activeTab.index).toBe(0)
   })
 })
 

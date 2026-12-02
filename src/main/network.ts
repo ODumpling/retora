@@ -140,7 +140,6 @@ export class RequestLog {
     await s.send('Network.enable')
   }
 
-  /** Requests started at or after `from`, oldest first, with their resource type (Document, XHR, Image, …). */
   /** Forgets a tab's requests, and logs no more of them: it turned out not to be the page's. */
   drop(s: CdpSession): void {
     const tab = this.tabs.get(s)
@@ -149,6 +148,7 @@ export class RequestLog {
     this.list = this.list.filter((e) => this.tabOf.get(e) !== tab)
   }
 
+  /** Requests started at or after `from`, oldest first, with their resource type (Document, XHR, Image, …). */
   since(from: number): (LoggedRequest & { resourceType: string })[] {
     return this.list.filter((e) => e.startedAt >= from).map((e) => ({ ...e }))
   }

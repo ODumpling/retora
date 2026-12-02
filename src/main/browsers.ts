@@ -107,13 +107,17 @@ export async function launchExternal(
       const s = (await context.newCDPSession(p).catch(() => undefined)) as unknown as CdpSession | undefined
       // A tab that closed before Retora could attach still counts as the page's, as it will on replay.
       const info = s && (await targetOf(s))
-      if (!s || !info) return announce({ ...closedTab(), openedByPage: true, openedAt, id: p })
+      const detach = (): Promise<void> => (s as unknown as { detach(): Promise<void> }).detach().catch(() => undefined)
+      if (!s || !info) {
+        if (s) await detach()
+        return announce({ ...closedTab(), openedByPage: true, openedAt, id: p })
+      }
       // A tab the user opened themselves (with Ctrl+T, or by Ctrl/⌘-, Shift- or middle-clicking a link) has no
       // opener: it isn't the page's, and a replay won't open it. The browser's opener id stays once the opener has
       // closed, unlike Playwright's opener(), so a popup a closing sign-in window opened still counts.
       if (!info.openerId || ownTargets.has(info.openerId)) {
         if (info.targetId) ownTargets.add(info.targetId)
-        await (s as unknown as { detach(): Promise<void> }).detach().catch(() => undefined)
+        await detach()
         return
       }
       if (info.targetId) pages.set(info.targetId, p)
