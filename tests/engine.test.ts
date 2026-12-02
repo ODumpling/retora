@@ -206,12 +206,10 @@ describe('record → judge → replay in Chrome', () => {
     await page.waitForSelector('#order')
     await page.click('input[name=pin]')
     await page.keyboard.type('4321') // no blur, Enter or click before finishing
-    // a note can quote a typed password, as the default one does from a request check's address
-    const result = await c.finishRecording({ verdict: 'fail', qaNote: 'PIN rejected: GET /check?pin=4321' })
+    const result = await c.finishRecording({ verdict: 'fail', qaNote: 'PIN rejected' })
     if (result.kind !== 'report') throw new Error('expected a report')
     const report = JSON.parse(await readFile(join(dir, 'reports', result.report.id, 'report.json'), 'utf8'))
     expect(report.steps.at(-1)).toMatchObject({ type: 'fill', selector: 'input[name="pin"]', secret: true, value: '••••••' })
-    expect(report.qaNote).toBe('PIN rejected: GET /check?pin=••••••')
     const { span, at } = report.steps.at(-1)
     expect(span.from).toBeLessThanOrEqual(span.to) // typing time, for grouping requests
     expect(span.to).toBeLessThanOrEqual(at + 50)
@@ -515,6 +513,7 @@ describe('record → judge → replay in Chrome', () => {
     const page = lastHandle!.page!
     await page.waitForSelector('#login')
     await page.fill('input[name=email]', 'ada@example.com')
+    await page.fill('input[name=password]', 'hunter2')
     await page.click('button[type=submit]')
     await page.waitForSelector('#welcome')
     // the requests since the click, with network capture off, to pick from
@@ -549,6 +548,11 @@ describe('record → judge → replay in Chrome', () => {
     await page.click('#welcome')
     await expect(during).rejects.toThrow('A step was recorded while the check waited for its request.')
     expect(c['active']!.recorder.steps).toHaveLength(steps + 1)
+    c.removeStep(steps)
+    // a request's address can carry a typed password; the check keeps it masked, as a failed run's note quotes it
+    await page.evaluate(() => fetch('/api/stock?pw=hunter2'))
+    const masked = await c.addRequestCheck({ method: 'GET', url: '/api/stock?pw=*', status: 201 })
+    expect(masked).toMatchObject({ result: { ok: false, request: { url: `${site.url}api/stock?pw=••••••`, status: 200 } } })
     c.removeStep(steps)
     // pausing, as judging does, lets a check waiting for its request finish first
     site.loginBroken = true

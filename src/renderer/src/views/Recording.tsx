@@ -696,7 +696,7 @@ function RequestCheckForm(props: {
           <span id={listLabelId} className="text-[13px] font-semibold">
             Requests {since}
           </span>
-          <Button type="button" variant="ghost" size="xs" disabled={props.disabled} onClick={() => void props.onRefresh()}>
+          <Button type="button" variant="ghost" size="xs" disabled={props.disabled || saving} onClick={() => void props.onRefresh()}>
             Refresh
           </Button>
         </div>

@@ -236,7 +236,9 @@ export class Controller {
     if (this.requireLiveRecording() !== a) throw new Error('No recording in progress.')
     // A step recorded meanwhile would put the check after it, judged against its requests instead.
     if (a.recorder.steps.length !== count) throw new Error('A step was recorded while the check waited for its request. Add the check again.')
-    const step: Step = { type: 'request', ...fields, at: Date.now(), result }
+    // The address can carry a typed password, say in a GET form's query; a failed run's default note quotes it.
+    const shown = result.request && { ...result, request: { ...result.request, url: maskTypedPasswords(result.request.url, a.recorder.steps) } }
+    const step: Step = { type: 'request', ...fields, at: Date.now(), result: shown ?? result }
     a.recorder.add(step)
     return step
   }
@@ -297,7 +299,11 @@ export class Controller {
   async pauseRecording(): Promise<void> {
     this.picks++ // pausing ends a pick, including one still being set up
     const a = this.requireOpenRecording()
-    await a.adding?.catch(() => undefined) // say, judging right after adding a check that waits for its request
+    // Say, judging right after adding a check that waits for its request; a pick begun meanwhile ends too.
+    if (a.adding) {
+      await a.adding.catch(() => undefined)
+      this.cancelPick()
+    }
     if (!a.recorder.paused && !a.recorder.pausing) a.pauses.push({ from: Date.now() })
     await a.recorder.pause()
   }
@@ -603,8 +609,7 @@ export class Controller {
       browser: o.browser,
       startUrl: o.startUrl,
       ...(o.environment ? { environment: o.environment } : {}),
-      // The default note on a failed recording quotes unmet checks, whose request addresses can carry a typed password.
-      qaNote: maskTypedPasswords(o.qaNote, o.steps),
+      qaNote: o.qaNote,
       steps: o.steps.map((s) => {
         if (s.type === 'fill' && s.secret) return { ...s, value: '••••••' }
         // A request's address can carry a typed password, say in a GET form's query.
