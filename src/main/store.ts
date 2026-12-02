@@ -595,7 +595,8 @@ export class Store {
       const suites = await this.listSuites()
       const result = await change(suites)
       await mkdir(this.root, { recursive: true })
-      await writeWhole(this.suitesFile, JSON.stringify(suites, null, 2))
+      // It holds Slack webhooks, which anyone can post with: readable by this user only.
+      await writeWhole(this.suitesFile, JSON.stringify(suites, null, 2), 0o600)
       return result
     })
   }

@@ -32,7 +32,7 @@ export type Fetch = (
   text(): Promise<string>
 }>
 
-/** Longer alerts go out as several messages, as Slack cuts long ones short. */
+/** Longer alerts go out as several messages, so each stays well under Slack's limit; a message may pass this by one failure's line. */
 const MAX_TEXT = 3500
 const MAX_ERROR = 300
 const MAX_NAME = 200

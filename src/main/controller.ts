@@ -771,7 +771,8 @@ export class Controller {
         suite: suite.name,
         ...(env ? { env: env.name } : {}),
         results: tests.filter((t) => results.has(t.id)).map((t) => ({ testId: t.id, testName: t.name, result: results.get(t.id)! })),
-        total: tests.length,
+        // Tests deleted during the run don't count, so the alert doesn't call the run stopped.
+        total: tests.length - gone.size,
         stopped: results.size + gone.size < tests.length
       }
     } finally {
@@ -968,17 +969,19 @@ export class Controller {
   async alertSuiteRun(run: SuiteRunDone): Promise<boolean> {
     const suite = (await this.store.listSuites()).find((s) => s.id === run.suiteId)
     if (!suite?.slack) return false
-    const results = Array.isArray(run.results) ? run.results : []
-    if (!results.length || (results.every((r) => r.ok) && !suite.slack.notifyOnPass)) return false
     const tests = new Map((await this.store.listTests()).map((t) => [t.id, t]))
+    const given = Array.isArray(run.results) ? run.results : []
+    // A test deleted during the run didn't fail (its error would only say the file is gone), and isn't counted.
+    const results = given.filter((r) => tests.has(r.testId))
+    if (!results.length || (results.every((r) => r.ok) && !suite.slack.notifyOnPass)) return false
     const failures = await Promise.all(
       results
         .filter((r) => !r.ok)
         .map(async (r) => ({
-          test: tests.get(r.testId)?.name ?? 'A deleted test',
+          test: tests.get(r.testId)!.name,
           failedStepIndex: typeof r.failedStepIndex === 'number' ? r.failedStepIndex : undefined,
-          // An error can quote a typed password, such as a check that read the password field.
-          error: typeof r.error === 'string' ? maskTypedPasswords(r.error, tests.get(r.testId)?.steps ?? []) : undefined,
+          // Replay errors are masked already; this covers any other error the window sends, as Slack keeps what it's sent.
+          error: typeof r.error === 'string' ? maskTypedPasswords(r.error, tests.get(r.testId)!.steps) : undefined,
           report: r.reportId ? await this.store.reportName(r.reportId) : undefined
         }))
     )
@@ -990,7 +993,7 @@ export class Controller {
         suite: suite.name,
         group: run.groupId ? (suite.groups.find((g) => g.id === run.groupId)?.name ?? 'a group since deleted') : undefined,
         environment,
-        total: Math.max(Number(run.total) || 0, results.length),
+        total: Math.max((Number(run.total) || 0) - (given.length - results.length), results.length),
         ran: results.length,
         failures
       },
@@ -999,7 +1002,13 @@ export class Controller {
     for (const [i, message] of messages.entries()) {
       // Slack takes about one post a second per webhook.
       if (i) await new Promise((r) => setTimeout(r, SLACK_POST_GAP_MS))
-      await this.postSlack(suite.slack.webhookUrl, message)
+      try {
+        await this.postSlack(suite.slack.webhookUrl, message)
+      } catch (err) {
+        // Messages already posted are in the channel, so the error says how far it got.
+        if (!i) throw err
+        throw new Error(`Only ${i} of the alert’s ${messages.length} messages were sent. ${(err as Error).message}`)
+      }
     }
     return messages.length > 0
   }

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -271,6 +271,42 @@ describe('suite run alerts', () => {
     expect(await controller.alertSuiteRun({ suiteId: farm.id, total: 1, results: [{ testId: t.id, ok: true }] })).toBe(true)
     expect(posted.map((p) => p.text)).toEqual([':white_check_mark: *Farm House*: 1 test passed on the recorded site.'])
   })
+  it('leaves out tests deleted during the run, without calling it stopped', async () => {
+    const farm = await store.createSuite('Farm House')
+    await store.setSlackAlerts(farm.id, { webhookUrl: HOOK, notifyOnPass: false })
+    const a = await saveTest('Buy eggs', farm.id)
+    await controller.alertSuiteRun({
+      suiteId: farm.id,
+      total: 2,
+      results: [
+        { testId: a.id, ok: false, error: 'Timed out' },
+        { testId: 'deleted', ok: false, error: "ENOENT: no such file or directory, open '/home/someone/data/tests/deleted.json'" }
+      ]
+    })
+    expect(posted.map((p) => p.text)).toEqual([':x: *Farm House*: 1 of 1 test failed on the recorded site.\n• *Buy eggs* failed: Timed out\n    No report'])
+    // Only deleted tests failed: nothing to post.
+    expect(await controller.alertSuiteRun({ suiteId: farm.id, total: 2, results: [{ testId: a.id, ok: true }, { testId: 'deleted', ok: false, error: 'ENOENT' }] })).toBe(false)
+    expect(posted).toHaveLength(1)
+  })
+
+  it('says how much of a long alert went out when a later message fails', async () => {
+    const farm = await store.createSuite('Farm House')
+    await store.setSlackAlerts(farm.id, { webhookUrl: HOOK, notifyOnPass: false })
+    const tests = await Promise.all(Array.from({ length: 20 }, (_, i) => saveTest(`Test ${i}`, farm.id)))
+    let calls = 0
+    const c = new Controller(store, async () => ({}) as never, () => undefined, undefined, async () => {
+      if (++calls > 1) throw new Error('Slack didn’t answer in time.')
+    })
+    const results = tests.map((t) => ({ testId: t.id, ok: false, error: 'x'.repeat(300) }))
+    await expect(c.alertSuiteRun({ suiteId: farm.id, total: 20, results })).rejects.toThrow(/^Only 1 of the alert’s 2 messages were sent\. Slack didn’t answer in time\.$/)
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps suites.json, which holds the webhook, readable by this user only', async () => {
+    const farm = await store.createSuite('Farm House')
+    await store.setSlackAlerts(farm.id, { webhookUrl: HOOK, notifyOnPass: false })
+    expect((await stat(join(dir, 'suites.json'))).mode & 0o777).toBe(0o600)
+  })
+
   it('masks a typed password quoted in an error', async () => {
     const farm = await store.createSuite('Farm House')
     await store.setSlackAlerts(farm.id, { webhookUrl: HOOK, notifyOnPass: false })
