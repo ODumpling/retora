@@ -1,6 +1,6 @@
 import { isStateMatch, PAGE_URL, STATE_PROBE, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
 import { isCriterion } from '../shared/requests'
-import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, stepList } from '../shared/steps'
+import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, stepList, usesTabs } from '../shared/steps'
 import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { startsWithOrigin } from './urls'
 import type { BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment, UploadFile } from '../shared/types'
@@ -116,6 +116,7 @@ function secretName(selector: string): string {
 }
 
 function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
+  if (usesTabs(test.steps)) throw new Error('This test uses more than one tab, which exported scripts can’t follow yet.')
   const origin = new URL(test.startUrl).origin
   const site = origin === 'null' ? null : origin
   const secrets: Plan['secrets'] = []

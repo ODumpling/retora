@@ -16,7 +16,7 @@ import {
   requestResultText,
   type Criterion
 } from '../../../shared/requests'
-import { announceStep, describeStep } from '../../../shared/steps'
+import { announceStep, describeStep, usesTabs } from '../../../shared/steps'
 import type {
   CheckMatch,
   NewCheckStep,
@@ -280,7 +280,7 @@ function StepAnnouncer({ steps }: { steps: Step[] }) {
   const [text, setText] = useState('')
   const seen = useRef(steps.length)
   useEffect(() => {
-    if (steps.length > seen.current) setText(announceStep(steps.length, steps[steps.length - 1]))
+    if (steps.length > seen.current) setText(announceStep(steps.length, steps[steps.length - 1], usesTabs(steps)))
     // Cleared silently, so the same step recorded again still changes the text and is heard.
     else if (steps.length < seen.current) setText('')
     seen.current = steps.length
@@ -343,7 +343,7 @@ function StepsCard(props: { title: string; steps: Step[]; note?: string; childre
             <StepTag step={s} />
             <div className="min-w-0 flex-1 pt-px">
               <span className="desc font-mono text-[12.5px] [overflow-wrap:anywhere]">
-                <Tokens text={describeStep(s)} />
+                <Tokens text={describeStep(s, usesTabs(props.steps))} />
               </span>
               {isCriterion(s) && s.result && (
                 <span className={cn('block text-[12.5px]', s.result.ok ? 'ok text-success' : 'error text-destructive')}>
@@ -429,6 +429,8 @@ function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; dat
 
   // Reads a state check from the page as it's set up, so the form says whether it's met now.
   const stateCheck = picked?.mode === 'check' && isStateMatch(match)
+  // Read in the tab the element was picked in.
+  const pickedTab = picked?.el.tab
   useEffect(() => {
     setProbe(null)
     setProbeError('')
@@ -440,7 +442,7 @@ function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; dat
     // when it's added; a page mid-load can't be read, and is read again too.
     const read = (): void => {
       api
-        .invoke<{ ok: boolean; actual: string }>('record:probe', { selector, match, attribute: attribute.trim(), expected })
+        .invoke<{ ok: boolean; actual: string }>('record:probe', { selector, match, attribute: attribute.trim(), expected, tab: pickedTab })
         .then((r) => {
           if (!live) return
           setProbeError('')
@@ -458,7 +460,7 @@ function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; dat
       live = false
       clearTimeout(timer)
     }
-  }, [stateCheck, selector, match, attribute, expected])
+  }, [stateCheck, selector, match, attribute, expected, pickedTab])
 
   const switchKind = (kind: CheckKind): void => {
     if (!picked) return
@@ -501,13 +503,13 @@ function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; dat
 
   const save = async (): Promise<void> => {
     if (!picked) return
-    const { text, rect, fallbacks } = picked.el
+    const { text, rect, fallbacks, tab } = picked.el
     const step: NewCheckStep =
       picked.mode === 'capture'
-        ? { type: 'capture', selector: picked.el.selector, name, value: text, rect, fallbacks }
+        ? { type: 'capture', selector: picked.el.selector, name, value: text, rect, fallbacks, tab }
         : isStateMatch(match)
-          ? { type: 'check', selector, expected, match, attribute: match === 'attribute' ? attribute.trim() : undefined, actual: probe?.actual ?? '', rect, fallbacks }
-          : { type: 'check', selector: picked.el.selector, expected, match, actual: text, rect, fallbacks }
+          ? { type: 'check', selector, expected, match, attribute: match === 'attribute' ? attribute.trim() : undefined, actual: probe?.actual ?? '', rect, fallbacks, tab }
+          : { type: 'check', selector: picked.el.selector, expected, match, actual: text, rect, fallbacks, tab }
     setSaving(true)
     onError('')
     try {

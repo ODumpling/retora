@@ -1,5 +1,5 @@
 import type { Frame, NetworkEntry, Report, Step, StepRect } from '../shared/types'
-import { describeStep } from '../shared/steps'
+import { describeStep, usesTabs } from '../shared/steps'
 import { describeLocator } from '../shared/locators'
 import { checkSummary, resultText } from '../shared/checks'
 import { namesUsed, queryResultText, queryVerb } from '../shared/queries'
@@ -82,7 +82,7 @@ function requestsHtml(r: Report): string {
   const { groups, unrelated } = requestsByStep(r)
   const shown = groups.reduce((n, g) => n + g.requests.length, 0)
   const body = groups
-    .map((g) => `<h3 class="rq"><span class="n">${g.index + 1}</span> ${esc(describeStep(r.steps[g.index]))}</h3>${g.requests.map(networkRow).join('')}`)
+    .map((g) => `<h3 class="rq"><span class="n">${g.index + 1}</span> ${esc(describeStep(r.steps[g.index], usesTabs(r.steps)))}</h3>${g.requests.map(networkRow).join('')}`)
     .join('')
   const left = unrelated ? `<p class="muted">${unrelated} request${unrelated === 1 ? '' : 's'} not caused by an action ${unrelated === 1 ? 'is' : 'are'} not shown.</p>` : ''
   return `<h2>Requests by step (${shown})</h2>${body || '<p class="muted">No requests caused by an action.</p>'}${left}`
@@ -209,6 +209,7 @@ function consoleHtml(r: Report): string {
 
 function guideHtml(r: Report): string {
   const frames = r.frames ?? []
+  const tabs = usesTabs(r.steps)
   const items = r.steps.map((s, i) => {
     const failed = i === r.failedStepIndex || isUnmet(s)
     const result = criterionResult(s)
@@ -217,7 +218,7 @@ function guideHtml(r: Report): string {
     const box = rectPercent(s.rect)
     const hl = box ? `<span class="hl" style="left:${box.l}%;top:${box.t}%;width:${box.w}%;height:${box.h}%"></span>` : ''
     return `<li class="g${failed ? ' failed' : ''}${unreached ? ' skipped' : ''}${s.retried !== undefined ? ' retried' : ''}">
-  <div class="gh"><span class="n">${i + 1}</span><span class="gt">${esc(describeStep(s))}</span></div>
+  <div class="gh"><span class="n">${i + 1}</span><span class="gt">${esc(describeStep(s, tabs))}</span></div>
   ${s.foundBy ? `<div class="muted">Selector matched nothing; found by ${esc(describeLocator(s.foundBy))}.</div>` : ''}
   ${failed && r.error && i === r.failedStepIndex ? `<div class="err">${esc(r.error)}</div>` : result !== undefined ? `<div class="${isUnmet(s) ? 'err' : 'okc'}">${esc(result)}</div>` : ''}
   ${s.retried !== undefined ? `<div class="retry">${i === r.failedStepIndex ? 'Failed again on a retry.' : 'Passed on a retry.'} First try: ${esc(s.retried)}</div>` : ''}
@@ -236,6 +237,7 @@ export function videoTimeline(r: Report): {
   total: number
 } {
   const frames = r.frames ?? []
+  const tabs = usesTabs(r.steps)
   // One clock for frames and steps, so steps before the first frame keep their spacing.
   const clock = new Map<number, number>()
   const reached = r.steps.map((s, i) => ({ s, i })).filter(({ s }) => s.at)
@@ -250,7 +252,7 @@ export function videoTimeline(r: Report): {
   const steps = reached.map(({ s, i }) => ({
     t: clock.get(s.at)!,
     n: i + 1,
-    label: describeStep(s),
+    label: describeStep(s, tabs),
     failed: i === r.failedStepIndex || isUnmet(s),
     r: rectPercent(s.rect)
   }))

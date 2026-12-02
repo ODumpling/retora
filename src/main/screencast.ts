@@ -8,22 +8,46 @@ const MAX_BYTES = 12 * 1024 * 1024
 export class Screencast {
   private frames: (Frame & { pinned?: boolean })[] = []
   private bytes = 0
+  /** The tab whose frames are kept. */
+  private shown: CdpSession
+  /** Each tab's latest frame, shown or not, so switching to a tab starts with how it looks now. */
+  private latest = new Map<CdpSession, string>()
 
   constructor(
     private session: CdpSession,
     private maxBytes = MAX_BYTES
-  ) {}
+  ) {
+    this.shown = session
+  }
 
-  async start(): Promise<void> {
-    const s = this.session
+  start(): Promise<void> {
+    return this.add(this.session)
+  }
+
+  /** Records another tab too, such as a popup the page opened. Only the shown tab's frames are kept. */
+  async add(s: CdpSession): Promise<void> {
     s.on('Page.screencastFrame', (p) => {
       s.send('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => undefined)
-      this.frames.push({ at: Date.now(), data: p.data })
-      this.bytes += p.data.length
-      if (this.bytes > this.maxBytes) this.thin()
+      this.latest.set(s, p.data)
+      if (s === this.shown) this.keep(p.data)
     })
     await s.send('Page.enable')
     await s.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 1280 })
+  }
+
+  /** Keeps the frames of this tab from now on: the one the user or the replay is working in. */
+  show(s: CdpSession): void {
+    if (s === this.shown) return
+    this.shown = s
+    // A page that isn't changing sends no frames, so the tab's last one stands for it from now.
+    const data = this.latest.get(s)
+    if (data) this.keep(data)
+  }
+
+  private keep(data: string): void {
+    this.frames.push({ at: Date.now(), data })
+    this.bytes += data.length
+    if (this.bytes > this.maxBytes) this.thin()
   }
 
   /** Keeps the latest frame through thinning; the guide shows it for the step that just happened. */

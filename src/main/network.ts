@@ -11,13 +11,23 @@ export class NetworkCapture {
   private entries = new Map<string, NetworkEntry>()
   private startTs = new Map<string, number>()
 
+  /** Tabs being recorded, to tell their request ids apart. */
+  private tabs = 0
+
   constructor(private session: CdpSession) {}
 
-  async start(): Promise<void> {
-    const s = this.session
+  start(): Promise<void> {
+    return this.add(this.session)
+  }
+
+  /** Records another tab's requests too, such as a popup the page opened. */
+  async add(s: CdpSession): Promise<void> {
+    const tab = this.tabs++
+    const key = (requestId: string): string => `${tab}:${requestId}`
     s.on('Network.requestWillBeSent', (p) => {
-      if (this.entries.size >= MAX_ENTRIES && !this.entries.has(p.requestId)) return
-      this.entries.set(p.requestId, {
+      const id = key(p.requestId)
+      if (this.entries.size >= MAX_ENTRIES && !this.entries.has(id)) return
+      this.entries.set(id, {
         requestId: p.requestId,
         method: p.request.method,
         url: p.request.url,
@@ -27,10 +37,10 @@ export class NetworkCapture {
         // Retora's clock, like step times; the page announces an action before its requests arrive.
         startedAt: Date.now()
       })
-      this.startTs.set(p.requestId, p.timestamp)
+      this.startTs.set(id, p.timestamp)
     })
     s.on('Network.responseReceived', (p) => {
-      const e = this.entries.get(p.requestId)
+      const e = this.entries.get(key(p.requestId))
       if (!e) return
       e.status = p.response.status
       e.statusText = p.response.statusText
@@ -38,9 +48,9 @@ export class NetworkCapture {
       e.mimeType = p.response.mimeType
     })
     s.on('Network.loadingFinished', (p) => {
-      const e = this.entries.get(p.requestId)
+      const e = this.entries.get(key(p.requestId))
       if (!e) return
-      e.durationMs = Math.round((p.timestamp - (this.startTs.get(p.requestId) ?? p.timestamp)) * 1000)
+      e.durationMs = Math.round((p.timestamp - (this.startTs.get(key(p.requestId)) ?? p.timestamp)) * 1000)
       if (!BODY_TYPES.has(e.resourceType)) return
       s.send('Network.getResponseBody', { requestId: p.requestId })
         .then((b: { body: string; base64Encoded: boolean }) => {
@@ -49,7 +59,7 @@ export class NetworkCapture {
         .catch(() => undefined)
     })
     s.on('Network.loadingFailed', (p) => {
-      const e = this.entries.get(p.requestId)
+      const e = this.entries.get(key(p.requestId))
       if (e) e.failed = p.errorText
     })
     await s.send('Network.enable')
@@ -79,29 +89,37 @@ type Logged = LoggedRequest & { resourceType: string }
 export class RequestLog {
   private list: Logged[] = []
   private current = new Map<string, Logged>()
+  /** Tabs being logged, to tell their request ids apart. */
+  private tabs = 0
 
   constructor(private session: CdpSession) {}
 
-  async start(): Promise<void> {
-    const s = this.session
+  start(): Promise<void> {
+    return this.add(this.session)
+  }
+
+  /** Logs another tab's requests too, such as a popup the page opened. */
+  async add(s: CdpSession): Promise<void> {
+    const tab = this.tabs++
+    const key = (requestId: string): string => `${tab}:${requestId}`
     s.on('Network.requestWillBeSent', (p) => {
-      const prev = this.current.get(p.requestId)
+      const prev = this.current.get(key(p.requestId))
       if (prev && p.redirectResponse) prev.status = p.redirectResponse.status
       if (this.list.length >= MAX_LOGGED) this.list.splice(0, this.list.length - MAX_LOGGED + 1)
       const entry: Logged = { method: p.request.method, url: p.request.url, startedAt: Date.now(), resourceType: p.type ?? 'Other' }
-      this.current.set(p.requestId, entry)
+      this.current.set(key(p.requestId), entry)
       this.list.push(entry)
     })
     // The status the page got: a response revalidated from the cache counts as the cached 200, so a check doesn't depend on what's cached.
     s.on('Network.responseReceived', (p) => {
-      const e = this.current.get(p.requestId)
+      const e = this.current.get(key(p.requestId))
       if (e) e.status = p.response.status
     })
-    s.on('Network.loadingFinished', (p) => this.current.delete(p.requestId))
+    s.on('Network.loadingFinished', (p) => this.current.delete(key(p.requestId)))
     s.on('Network.loadingFailed', (p) => {
-      const e = this.current.get(p.requestId)
+      const e = this.current.get(key(p.requestId))
       if (e && e.status === undefined) e.failed = p.errorText
-      this.current.delete(p.requestId)
+      this.current.delete(key(p.requestId))
     })
     await s.send('Network.enable')
   }

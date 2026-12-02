@@ -146,6 +146,25 @@ describe('console errors', () => {
     expect(c.errors).toEqual([])
   })
 
+  it('watches a popup the page opened, telling its rejected promises apart from the first tab’s', async () => {
+    const first = fakeSession()
+    const popup = fakeSession()
+    const c = new ConsoleCapture(first)
+    await c.start()
+    await c.add(popup)
+    first.fire('Runtime.exceptionThrown', rejected(1))
+    popup.fire('Runtime.exceptionThrown', rejected(1))
+    popup.fire('Runtime.consoleAPICalled', logged('error', { type: 'string', value: 'Sign-in failed' }))
+    expect(c.errors.map((e) => e.text)).toEqual(['Sign-in failed', 'nope', 'nope'])
+    // the popup handles its promise; the first tab's, with the same id, still counts
+    popup.fire('Runtime.exceptionRevoked', { reason: 'Handler added to rejected promise', exceptionId: 1 })
+    expect(c.errors.map((e) => e.text)).toEqual(['Sign-in failed', 'nope'])
+    // the popup closes: the first tab's promise can still be handled
+    popup.fire('Runtime.executionContextsCleared', {})
+    first.fire('Runtime.exceptionRevoked', { reason: 'Handler added to rejected promise', exceptionId: 1 })
+    expect(c.errors.map((e) => e.text)).toEqual(['Sign-in failed'])
+  })
+
   it('names the first error on one line', () => {
     const e = (text: string, kind: ConsoleError['kind'] = 'console'): ConsoleError => ({ kind, text, at: 0 })
     expect(consoleFailure([e('\nFailed to save\nretrying')])).toBe('The page logged a console error: “Failed to save”.')

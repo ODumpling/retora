@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
 import { isStateMatch, PAGE, PAGE_URL } from '../../../shared/checks'
 import { namesUsed } from '../../../shared/queries'
-import { stepWaitMs } from '../../../shared/steps'
+import { runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
 import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit, TextMatch, UploadFile } from '../../../shared/types'
 import { formatBytes } from '../../../shared/uploads'
 import { api, errorText } from '@/lib/app'
@@ -46,6 +46,7 @@ export function TestEditor(props: {
   const change = (fn: (d: Draft) => Draft, group?: string): void => setHistory((h) => record(h, fn(h.present), group))
   const section = useRef<HTMLElement>(null)
   const steps = rows.map((r) => r.step)
+  const tabs = usesTabs(steps)
   const [saving, setSaving] = useState(false)
   /** Files being copied for upload steps; saving waits for them, or the edit would save without them and drop the copies. */
   const [copying, setCopying] = useState(0)
@@ -187,8 +188,9 @@ export function TestEditor(props: {
             {rows.map(({ key, step: s }, i) => (
               <li key={key} role="group" aria-label={`Step ${i + 1}`} className="flex items-start gap-3 border-t px-4 py-3 first:border-t-0">
                 <span className="w-5 shrink-0 pt-1.5 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>
-                <span className="pt-1">
+                <span className="flex flex-col items-center gap-1 pt-1">
                   <StepTag step={s} />
+                  {tabs && runsInTab(s) && <span className="text-[11px] text-muted-foreground">Tab {(s.tab ?? 0) + 1}</span>}
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
                   <StepFields first={i === 0} testId={test.id} step={s} onChange={(p) => update(key, p)} onCopying={(by) => setCopying((n) => n + by)} />

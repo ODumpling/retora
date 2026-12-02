@@ -13,6 +13,13 @@ describe('step announcements', () => {
     expect(announceStep(2, { ...check, result: { ...result, ok: false } })).toMatch(/\. Check not met$/)
     expect(announceStep(2, check)).not.toMatch(/Check (not )?met$/)
   })
+
+  it('says which tab a step ran in when the test uses more than one', () => {
+    const click = { type: 'click', selector: '#buy', at: 0 } as const
+    expect(announceStep(1, { ...click, tab: 1 })).toBe('Step 1: Tab 2 · Click (#buy)')
+    expect(announceStep(1, click, true)).toBe('Step 1: Tab 1 · Click (#buy)')
+    expect(announceStep(1, click)).toBe('Step 1: Click (#buy)')
+  })
 })
 
 describe('step lists', () => {

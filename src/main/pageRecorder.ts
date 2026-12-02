@@ -9,8 +9,10 @@ import { MAX_UPLOAD_BYTES } from '../shared/uploads'
 export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number): void {
   const w = window as unknown as Record<string, unknown>
   // Only the top frame is recorded; replay resolves selectors in the top document.
-  if (w.__retoraInstalled || window !== window.top) return
-  w.__retoraInstalled = true
+  // Marked on the document: a popup's first page can reuse the window of the blank page it opened on.
+  const doc = document as unknown as Record<string, unknown>
+  if (doc.__retoraInstalled || window !== window.top) return
+  doc.__retoraInstalled = true
   const kit = makeKit()
 
   const send = (step: Record<string, unknown>): void => {
@@ -127,6 +129,31 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
   )
   let lastLabel: HTMLLabelElement | null = null
   let enterForm: HTMLFormElement | null = null
+  /**
+   * A Ctrl/⌘-, Shift- or middle-click on a link, decided once the page has handled it. Left to the browser, it opens
+   * the link in a tab of the user's own, not a step: a replay's plain click wouldn't. Taken over by the page
+   * (it prevented the default, say to select a range), it's an action like any other: `step`, if it records one.
+   */
+  let ownClick: { e: Event; step?: Record<string, unknown> } | null = null
+  const settleOwnClick = (e: Event): void => {
+    if (!ownClick || ownClick.e !== e) return
+    const { step } = ownClick
+    ownClick = null
+    if (!e.defaultPrevented) send({ userTab: true })
+    else if (step) send(step)
+  }
+  const deferOwnClick = (e: Event, step?: Record<string, unknown>): void => {
+    ownClick = { e, step }
+    // Decided as the click bubbles to the window, before the browser opens a tab; or after it, if the page stopped it on the way.
+    setTimeout(() => settleOwnClick(e), 0)
+  }
+  window.addEventListener('click', settleOwnClick)
+  window.addEventListener('auxclick', settleOwnClick)
+  /** Whether the element is in a link a browser opens in a new tab: a web address, not mailto: or javascript:. */
+  const inWebLink = (el: Element): boolean => {
+    const link = el.closest('a[href],area[href]') as HTMLAnchorElement | HTMLAreaElement | null
+    return !!link && /^https?:$/.test(link.protocol)
+  }
   document.addEventListener(
     'click',
     (e) => {
@@ -148,7 +175,19 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
       }
       flush()
       const text = (el.textContent ?? '').trim().slice(0, 60)
-      send({ type: 'click', ...locate(el), text: text || undefined, rect: rectOf(el) })
+      const step = { type: 'click', ...locate(el), text: text || undefined, rect: rectOf(el) }
+      if ((e.ctrlKey || e.metaKey || e.shiftKey) && inWebLink(raw)) deferOwnClick(e, step)
+      else send(step)
+    },
+    true
+  )
+  // Middle-clicking a link opens it in a tab of the user's own too; a middle-click the page takes over isn't recorded.
+  document.addEventListener(
+    'auxclick',
+    (e) => {
+      if (!e.isTrusted || e.button !== 1 || !(e.target instanceof Element) || !inWebLink(e.target)) return
+      flush()
+      deferOwnClick(e)
     },
     true
   )

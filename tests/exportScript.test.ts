@@ -165,6 +165,11 @@ describe('exported scripts', () => {
     expect(script).toContain('# Environments of the Farm House suite:\n#   Staging  --base-url https://staging.farm.example')
   })
 
+  it('refuses a test that uses more than one tab', () => {
+    const popup = { ...login, steps: [...login.steps, { type: 'click' as const, selector: '#done', at: 0, tab: 1 }] }
+    expect(() => exportScript(popup, 'node')).toThrow('more than one tab')
+  })
+
   it('keeps user text from ending a comment', () => {
     const script = exportScript({ ...login, name: 'Line one\nprocess.exit(3)' }, 'node')
     expect(script).toContain('// Line one process.exit(3)')

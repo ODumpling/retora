@@ -163,6 +163,23 @@ const UPLOAD_REDESIGNS: Record<string, string> = {
   '/upload-wrong': `<!doctype html><form method="post" enctype="multipart/form-data" action="/upload">
   <input id="note" name="note" data-qa="docs"><button type="submit">Send</button></form>`
 }
+// Signing in happens in a popup that closes itself; terms open in a new tab.
+const ACCOUNT = `<!doctype html><h1>Account</h1>
+<button id="signin" onclick="window.open('/signin', 'signin', 'width=500,height=500')">Sign in</button>
+<p id="who">Signed out</p>
+<a id="terms" href="/shop" target="_blank">Terms</a>
+<a id="select" href="/shop" onclick="event.preventDefault(); this.textContent = 'Selected'">Select</a>`
+
+const SIGNIN = `<!doctype html><h1>Sign in</h1>
+<input id="name"><button id="done">Continue</button>
+<script>
+document.getElementById('done').addEventListener('click', async () => {
+  const name = document.getElementById('name').value;
+  await fetch('/api/signin?name=' + encodeURIComponent(name));
+  opener.document.getElementById('who').textContent = 'Signed in as ' + name;
+  window.close();
+});
+</script>`
 
 /**
  * Small site for recording tests. Records each submitted order and each /slow button click.
@@ -182,6 +199,8 @@ export async function startFixture(): Promise<{
   search: 'recorded' | 'renamed' | 'broken'
   /** Raw multipart bodies posted to /upload. */
   uploads: string[]
+  /** Names signed in with in the /popup sign-in window. */
+  signins: string[]
   close(): Promise<void>
 }> {
   const orders: string[] = []
@@ -193,8 +212,10 @@ export async function startFixture(): Promise<{
     loginBroken: boolean
     dropFlaky: number
     search: 'recorded' | 'renamed' | 'broken'
+    signins: string[]
   } = {
     clicks: 0,
+    signins: [],
     price: '£100.00',
     loginBroken: false,
     dropFlaky: 0,
@@ -217,6 +238,14 @@ export async function startFixture(): Promise<{
     if (req.url?.startsWith('/late?ms=')) {
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(LATE(Number(req.url.slice('/late?ms='.length))))
+    }
+    if (req.url === '/popup' || req.url === '/signin') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      return res.end(req.url === '/popup' ? ACCOUNT : SIGNIN)
+    }
+    if (req.url?.startsWith('/api/signin')) {
+      state.signins.push(new URL(req.url, 'http://x').searchParams.get('name') ?? '')
+      return res.end('ok')
     }
     if (req.url === '/login' || req.url === '/account') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -298,6 +327,7 @@ export async function startFixture(): Promise<{
     get clicks() {
       return state.clicks
     },
+    signins: state.signins,
     get price() {
       return state.price
     },

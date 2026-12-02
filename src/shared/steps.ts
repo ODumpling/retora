@@ -19,7 +19,26 @@ export function stepWaitMs(step: Step): number {
   return step.waitMs ?? (isCriterion(step) ? DEFAULT_CHECK_WAIT_MS : DEFAULT_WAIT_MS)
 }
 
-export function describeStep(step: Step): string {
+/** Whether the steps use more than one tab, so each step should say which tab it's in. */
+export function usesTabs(steps: Step[]): boolean {
+  return steps.some((s) => s.tab)
+}
+
+/** Whether the step acts on a page, so it runs in a tab. A network check watches every tab; a database check none. */
+export function runsInTab(step: Step): boolean {
+  return step.type !== 'request' && step.type !== 'query'
+}
+
+/**
+ * What the step does. With `tabs` (or for a step in a tab the page opened) a step on a page starts with its tab,
+ * numbered from 1 for the tab the test starts in.
+ */
+export function describeStep(step: Step, tabs = false): string {
+  const text = describeAction(step)
+  return (tabs || step.tab) && runsInTab(step) ? `Tab ${(step.tab ?? 0) + 1} · ${text}` : text
+}
+
+function describeAction(step: Step): string {
   switch (step.type) {
     case 'navigate':
       return `Go to ${step.url}`
@@ -45,8 +64,8 @@ export function describeStep(step: Step): string {
 }
 
 /** What a screen reader hears when a step is recorded: its number, what it does, and for a check, how it went. */
-export function announceStep(n: number, step: Step): string {
-  const text = `Step ${n}: ${describeStep(step)}`
+export function announceStep(n: number, step: Step, tabs = false): string {
+  const text = `Step ${n}: ${describeStep(step, tabs)}`
   if (!isCriterion(step) || !step.result) return text
   return `${text}. Check ${step.result.ok ? 'met' : 'not met'}`
 }

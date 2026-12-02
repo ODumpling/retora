@@ -1056,3 +1056,63 @@ it('runs a suite’s tests at once, each in its own headless browser', async () 
   expect(site.orders).toHaveLength(before + 4)
   for (const i of [0, 1, 2, 3]) await row(i).locator('.ok:has-text("Passed · 1 of 1 checks met")').waitFor()
 })
+
+it('records a sign-in popup in its own window and replays it there', async () => {
+  await tree('All tests').click()
+  await newRecording('Sign in through a popup', site.url + 'popup')
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#signin')
+  const before = new Set(app.windows())
+  await browserWin.click('#signin')
+  let popup: Page | undefined
+  for (const until = Date.now() + 15_000; !popup && Date.now() < until; await new Promise((r) => setTimeout(r, 50))) {
+    popup = app.windows().find((w) => !before.has(w) && w.url().endsWith('/signin'))
+  }
+  if (!popup) throw new Error('The popup did not open.')
+  await popup.waitForSelector('#name')
+  await popup.click('#name')
+  await popup.keyboard.type('Grace')
+  await popup.click('#done')
+  await browserWin.waitForSelector('#who:has-text("Signed in as Grace")')
+  // a link the user opens in a tab of their own isn't recorded, nor is what they do there
+  const shopWindow = async (seen: Set<Page>): Promise<Page> => {
+    for (const until = Date.now() + 15_000; Date.now() < until; await new Promise((r) => setTimeout(r, 50))) {
+      const w = app.windows().find((w) => !seen.has(w) && w.url().endsWith('/shop'))
+      if (w) return w
+    }
+    throw new Error('The tab did not open.')
+  }
+  let seen = new Set(app.windows())
+  await browserWin.click('#terms', { modifiers: ['Control'] })
+  const mine = await shopWindow(seen)
+  await mine.waitForSelector('#buy')
+  await mine.click('#price')
+  await mine.close()
+  // a link the page opens in a new tab is
+  seen = new Set(app.windows())
+  await browserWin.click('#terms')
+  const terms = await shopWindow(seen)
+  await terms.waitForSelector('#buy')
+  await terms.click('#buy')
+  await terms.waitForSelector('#total')
+  await ui.waitForSelector('.steps li:nth-child(7)')
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual([
+    `Tab 1 · Go to ${site.url}popup`,
+    'Tab 1 · Click “Sign in” (#signin)',
+    'Tab 2 · Click (#name)',
+    'Tab 2 · Type “Grace” into #name',
+    'Tab 2 · Click “Continue” (#done)',
+    'Tab 1 · Click “Terms” (#terms)',
+    'Tab 3 · Click “Buy now” (#buy)'
+  ])
+  if (shots) await ui.screenshot({ path: join(shots, '21-popup-recording.png') })
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Sign in through a popup' })
+  await row.waitFor()
+  expect(site.signins).toEqual(['Grace'])
+
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed")').waitFor()
+  expect(site.signins).toEqual(['Grace', 'Grace'])
+})

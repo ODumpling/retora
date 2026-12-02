@@ -14,7 +14,7 @@ import {
   textMatches,
   type Vars
 } from '../shared/checks'
-import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS } from '../shared/steps'
+import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, runsInTab } from '../shared/steps'
 import { queryResultText, type QueryStep } from '../shared/queries'
 import { isCriterion, judgeRequest, requestResultText, type RequestStep } from '../shared/requests'
 import type { CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch, UploadFile } from '../shared/types'
@@ -34,6 +34,8 @@ export interface ReplayOptions {
   /** Errors the page has logged; given when the test fails on them. The replay stops at the step during which one is logged. */
   consoleErrors?: { readonly errors: ConsoleError[] }
   onStep?: (index: number, step: Step) => void
+  /** Called when the replay moves to another tab, with its number and session: before the first step on a page, and on each switch. */
+  onTab?: (index: number, session: CdpSession) => void
   /** Called for each capture and check, including a check that fails. */
   onOutcome?: (index: number, outcome: StepOutcome) => void
   /** Tries a failing step once more before the replay fails, for flaky pages. */
@@ -69,6 +71,9 @@ export class StepError extends Error {
 /** A failure a retry can't change, such as an `excludes` check that saw the text it must not show. */
 class Definite extends Error {}
 
+/** The step's tab closed before it could finish; a retry can't reopen it. */
+const tabClosedBefore = (what: string): Definite => new Definite(`The tab closed before ${what}.`)
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 /** How long a retried step waits before its second try, giving a flaky page a moment. */
@@ -79,11 +84,33 @@ export const CONSOLE_QUIET_MS = 1000
 /** How long the check that the page is still open waits for an answer. */
 const CONSOLE_PROBE_MS = 500
 
+/** The browser's tabs by number: 0 is the first, then the tabs the page opened, in order. */
+export interface ReplayTabs {
+  /** The tab's session, waiting up to `timeoutMs` for the page to open it. Throws if it closed. */
+  get(index: number, timeoutMs: number): Promise<CdpSession>
+  isClosed(index: number): boolean
+  /** Calls `listener` with each tab the page opens from now on, as it opens. */
+  onOpen?(listener: (session: CdpSession) => void): void
+}
+
+/** A browser with only the one tab. */
+export function oneTab(session: CdpSession): ReplayTabs {
+  return {
+    get: async (index) => {
+      if (index === 0) return session
+      throw new Error(`The page didn’t open tab ${index + 1}.`)
+    },
+    isClosed: () => false
+  }
+}
+
 /**
- * Replays recorded steps through CDP. Throws StepError on the first failing step;
+ * Replays recorded steps through CDP, each in the tab it was recorded in; a step in a tab the page opens
+ * waits for it to open. Throws StepError on the first failing step;
  * with `retryFailedSteps`, a step fails only if its second try fails too, unless a retry can't change it.
  */
-export async function replay(session: CdpSession, steps: Step[], opts: ReplayOptions = {}): Promise<void> {
+export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], opts: ReplayOptions = {}): Promise<void> {
+  const tabs = 'get' in browser ? browser : oneTab(browser)
   const defaultTimeoutMs = opts.timeoutMs ?? DEFAULT_WAIT_MS
   const defaultCheckTimeoutMs = opts.checkTimeoutMs ?? DEFAULT_CHECK_WAIT_MS
   const vars: Vars = {}
@@ -91,14 +118,50 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
     const errors = opts.consoleErrors?.errors
     return errors?.length ? consoleFailure(errors) : undefined
   }
-  await session.send('Page.enable')
-  await session.send('Runtime.enable')
-  const requests = steps.some((s) => s.type === 'request') ? new RequestLog(session) : undefined
+  const first = await tabs.get(0, 0)
+  // A network check sees the requests of every tab, such as a sign-in popup's.
+  const requests = steps.some((s) => s.type === 'request') ? new RequestLog(first) : undefined
   await requests?.start()
+  tabs.onOpen?.((s) => void requests?.add(s).catch(() => undefined))
+  const ready = new Set<CdpSession>()
+  /** The tab the replay is in, and the tabs it has been in. */
+  let current: number | undefined
+  const entered = new Set<number>()
+  /** Moves the replay to the tab, once the page has opened it, and brings it to the front. */
+  const enter = async (tab: number, timeoutMs: number): Promise<CdpSession> => {
+    const session = await tabs.get(tab, timeoutMs)
+    if (!ready.has(session)) {
+      await session.send('Page.enable')
+      await session.send('Runtime.enable')
+      // A click that opens a file chooser mustn't show a dialog; upload steps set the files instead.
+      await session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)
+      ready.add(session)
+    }
+    if (tab !== current) {
+      if (current !== undefined) await session.send('Page.bringToFront').catch(() => undefined)
+      current = tab
+      entered.add(tab)
+      opts.onTab?.(tab, session)
+    }
+    return session
+  }
+  /** Once the tab the replay is in closes (say, a popup's last button closed it), it's back in the newest one still open. */
+  const leaveClosedTab = async (): Promise<void> => {
+    if (current === undefined || !tabs.isClosed(current)) return
+    const back = [...entered].sort((a, b) => b - a).find((t) => !tabs.isClosed(t))
+    const session = back === undefined ? undefined : await tabs.get(back, 0).catch(() => undefined)
+    if (back === undefined || !session) return
+    current = back
+    opts.onTab?.(back, session)
+  }
   /** When the last action began; a network check looks at requests made from then on. */
   let actionStartedAt = Date.now()
-  const attempt = async (i: number, step: Step, found: Found): Promise<void> => {
+  const attempt = async (i: number, step: Step, found: Found, start: () => void): Promise<void> => {
     const timeoutMs = step.waitMs ?? defaultTimeoutMs
+    const tab = step.tab ?? 0
+    // A step on a page starts once it's in its tab; a network or database check where the replay is.
+    const session = runsInTab(step) ? await enter(tab, timeoutMs) : first
+    start()
     if (step.type === 'request') {
       const result = await runRequestCheck(requests!, step, actionStartedAt, step.waitMs ?? defaultCheckTimeoutMs)
       opts.onOutcome?.(i, { result })
@@ -113,8 +176,9 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       if (!result.ok) throw sawUnwanted ? new Definite(queryResultText(step.match, result) + '.') : new Error(queryResultText(step.match, result) + '.')
       return
     }
+    const closed = (): boolean => tabs.isClosed(tab)
     if (step.type === 'capture') {
-      const value = await readText(session, target(step, timeoutMs), timeoutMs, (t) => t !== '', found).catch((err) => {
+      const value = await readText(session, target(step, timeoutMs), timeoutMs, (t) => t !== '', found, closed).catch((err) => {
         if (!(err instanceof ReadTimeout)) throw err
         throw new Error(`Nothing to capture as {{${step.name}}}: ${step.selector} was ${err.last === undefined ? 'not found' : 'empty'}.`)
       })
@@ -123,13 +187,13 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       return
     }
     if (step.type === 'check' && isStateMatch(step.match)) {
-      const { result, failure, definite } = await runStateCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs, found)
+      const { result, failure, definite } = await runStateCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs, found, closed)
       opts.onOutcome?.(i, { result })
       if (!result.ok) throw definite ? new Definite(failure) : new Error(failure)
       return
     }
     if (step.type === 'check') {
-      const result = await runCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs, found)
+      const result = await runCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs, found, closed)
       opts.onOutcome?.(i, { result })
       // Unwanted text that showed was really there, even if a retry would no longer see it.
       // (An excludes check also fails when the page stayed unreadable; a retry can help then.)
@@ -137,15 +201,27 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       if (!result.ok) throw sawUnwanted ? new Definite(checkFailure(step, result)) : new Error(checkFailure(step, result))
       return
     }
-    if (step.type === 'upload') await setFiles(session, step, timeoutMs, opts.uploadPath, found)
-    else await runStep(session, step, timeoutMs, found)
-    await settle(session, timeoutMs)
+    const acted = { done: false }
+    try {
+      if (step.type === 'upload') await setFiles(session, step, timeoutMs, opts.uploadPath, found, closed)
+      else await runStep(session, step, timeoutMs, found, acted, closed)
+    } catch (err) {
+      // A step that closes its tab once it acts, like a popup's last button, is done. The first tab closing
+      // is the browser closing, which fails the replay.
+      if (!acted.done || tab === 0) throw err
+      if (!closed()) await sleep(500)
+      if (!closed()) throw err
+    }
+    await settle(session, timeoutMs, closed)
   }
-  // A click that opens a file chooser mustn't show a dialog; upload steps set the files instead.
-  await session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]
-    opts.onStep?.(i, step)
+    let started = false
+    /** The step starts once it's in its tab, so the frame shown for it is that tab's. */
+    const start = (): void => {
+      if (!started) opts.onStep?.(i, step)
+      started = true
+    }
     // Which backup found the element, if any; the step's last lookup counts.
     let last: Hit | undefined
     const found: Found = (hit) => (last = hit)
@@ -157,8 +233,9 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
     // Set once per step, so requests from a first try still count after a retry.
     if (!isCriterion(step) && step.type !== 'capture') actionStartedAt = Date.now()
     try {
-      await attempt(i, step, found)
+      await attempt(i, step, found, start)
     } catch (err) {
+      start() // a step whose tab never opened still started, and failed
       if (!opts.retryFailedSteps || err instanceof Definite) throw failure(err)
       await sleep(RETRY_DELAY_MS)
       // Checked after the delay, so a rejected promise the page handles meanwhile doesn't stop the retry.
@@ -166,7 +243,7 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       opts.onRetry?.(i, (err as Error).message)
       last = undefined
       try {
-        await attempt(i, step, found)
+        await attempt(i, step, found, start)
       } catch (again) {
         throw failure(again)
       }
@@ -174,6 +251,7 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       const loc = last?.via === undefined ? undefined : step.fallbacks?.[last.via]
       if (loc) opts.onFoundBy?.(i, loc, last?.selector)
     }
+    await leaveClosedTab()
     if (opts.consoleErrors) {
       // An error caused by the last action may arrive a moment after it, and a rejected promise may yet be handled.
       if (i === steps.length - 1) {
@@ -182,6 +260,8 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
         // replay's window can be closed). Asked of the tab, so a navigation or an open dialog doesn't fail it;
         // a closed tab answers at once, so a busy one that's slow to answer is taken as still there (a crash is logged).
         if (!consoleError()) {
+          // The tab the replay ended in, or once that closed (a popup's last step may close it), the first.
+          const session = current !== undefined && !tabs.isClosed(current) ? await tabs.get(current, 0).catch(() => first) : first
           let stopWaiting = (): void => {}
           const closed = await Promise.race([
             Promise.resolve()
@@ -273,7 +353,14 @@ export const EXCLUDES_QUIET_MS = 1500
  * Waits up to `timeoutMs` for the element to show the expected text; the page may still be updating.
  * An `excludes` check passes once the text has stayed away for EXCLUDES_QUIET_MS; a missing element counts as not showing it.
  */
-export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeoutMs: number, found?: Found): Promise<CheckResult> {
+export async function runCheck(
+  s: CdpSession,
+  step: CheckStep,
+  vars: Vars,
+  timeoutMs: number,
+  found?: Found,
+  closed?: () => boolean
+): Promise<CheckResult> {
   const { text: expected, missing } = fillTemplate(step.expected, vars)
   if (missing.length) throw new Definite(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
   const result = (ok: boolean, actual: string | undefined): CheckResult => ({
@@ -289,6 +376,7 @@ export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeo
   let quietSince: number | undefined
   let source: number | undefined // what found the element once a backup has: the backup's index, or -1 for the selector
   for (;;) {
+    if (closed?.()) throw tabClosedBefore(`${targetName(step.selector)} could be checked`)
     const read = await readOnce(s, t)
     const text = step.selector === PAGE_URL && typeof read?.text === 'string' ? comparedUrl(read.text, expected) : read?.text
     if (typeof text === 'string') found?.(read)
@@ -339,7 +427,8 @@ export async function runStateCheck(
   step: CheckStep,
   vars: Vars,
   timeoutMs: number,
-  found?: Found
+  found?: Found,
+  closed?: () => boolean
 ): Promise<{ result: CheckResult; failure: string; definite: boolean }> {
   const { text: expected, missing } = fillTemplate(step.expected, vars)
   if (missing.length) throw new Definite(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
@@ -367,6 +456,7 @@ export async function runStateCheck(
   let quietSince: number | undefined
   let source: number | undefined // what found the element once a backup has: the backup's index, or -1 for the selector
   for (;;) {
+    if (closed?.()) throw tabClosedBefore(`${targetName(step.selector)} could be checked`)
     const now = await evaluateLookup<StateNow>(s, t, expr).catch(() => undefined) // undefined mid-navigation
     if (now) {
       const seen = now.actual !== NOT_FOUND
@@ -525,10 +615,18 @@ class ReadTimeout extends Error {
 }
 
 /** Polls the element's text until `accept` returns true. Throws ReadTimeout with the last text seen. */
-async function readText(s: CdpSession, t: Target, timeoutMs: number, accept: (text: string) => boolean, found: Found): Promise<string> {
+async function readText(
+  s: CdpSession,
+  t: Target,
+  timeoutMs: number,
+  accept: (text: string) => boolean,
+  found: Found,
+  closed: () => boolean
+): Promise<string> {
   const deadline = Date.now() + timeoutMs
   let last: string | undefined
   do {
+    if (closed()) throw tabClosedBefore(`${t.selector} was read`)
     const v = await readOnce(s, t)
     if (typeof v?.text === 'string') {
       last = v.text
@@ -540,21 +638,34 @@ async function readText(s: CdpSession, t: Target, timeoutMs: number, accept: (te
   throw new ReadTimeout(last === undefined ? `Element not found: ${t.selector}` : `Unexpected text in ${t.selector}`, last)
 }
 
-async function runStep(s: CdpSession, step: Step, timeoutMs: number, found: Found): Promise<void> {
+/**
+ * Runs an action. `acted.done` is set once it starts acting on the page, after its element is found;
+ * `closed` says whether its tab has closed, so it stops looking for the element.
+ */
+async function runStep(
+  s: CdpSession,
+  step: Step,
+  timeoutMs: number,
+  found: Found,
+  acted: { done: boolean },
+  closed: () => boolean
+): Promise<void> {
   switch (step.type) {
     case 'navigate': {
+      acted.done = true
       const res = await s.send('Page.navigate', { url: step.url })
       if (res.errorText) throw new Error(`Navigation to ${step.url} failed: ${res.errorText}`)
       return
     }
     case 'click': {
       const t = target(step, timeoutMs)
-      const hover = await waitFor<{ x: number; y: number } & Hit>(s, t, timeoutMs, 'center')
+      const hover = await waitFor<{ x: number; y: number } & Hit>(s, t, timeoutMs, 'center', closed)
       found(hover)
       await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hover.x, y: hover.y })
       // hovering can open overlays; check the target is still the one on top
-      const box = await waitFor<{ x: number; y: number } & Hit>(s, t, timeoutMs, 'center')
+      const box = await waitFor<{ x: number; y: number } & Hit>(s, t, timeoutMs, 'center', closed)
       found(box)
+      acted.done = true
       await s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 })
       await s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 })
       return
@@ -562,7 +673,8 @@ async function runStep(s: CdpSession, step: Step, timeoutMs: number, found: Foun
     case 'fill':
     case 'select': {
       const t = target(step, timeoutMs, step.type === 'select' ? 'select' : 'field')
-      await waitFor(s, t, timeoutMs, 'exists')
+      await waitFor(s, t, timeoutMs, 'exists', closed)
+      acted.done = true
       // The element is looked up again to act on; report what found it then.
       found(
         await evaluate<Hit>(
@@ -583,7 +695,8 @@ async function runStep(s: CdpSession, step: Step, timeoutMs: number, found: Foun
     }
     case 'press': {
       const t = target(step, timeoutMs, 'line')
-      await waitFor(s, t, timeoutMs, 'exists')
+      await waitFor(s, t, timeoutMs, 'exists', closed)
+      acted.done = true
       found(await evaluate<Hit>(s, `(() => { const found = ${lookup(t)}; found.el.focus(); return { via: found.via, selector: found.selector }; })()`))
       await s.send('Input.dispatchKeyEvent', {
         type: 'keyDown',
@@ -610,7 +723,8 @@ async function setFiles(
   step: Extract<Step, { type: 'upload' }>,
   timeoutMs: number,
   uploadPath: ReplayOptions['uploadPath'],
-  found: Found
+  found: Found,
+  closed: () => boolean
 ): Promise<void> {
   const files: string[] = []
   for (const f of step.files) {
@@ -621,7 +735,7 @@ async function setFiles(
   }
   // A file input is often hidden behind a styled button, so it need only exist; a backup must find a file input.
   const t = target(step, timeoutMs, 'file')
-  await waitFor(s, t, timeoutMs, 'exists')
+  await waitFor(s, t, timeoutMs, 'exists', closed)
   // The element is looked up again to act on, by reference, as DOM.setFileInputFiles needs a node; report what found it then.
   const objectGroup = 'retora-upload'
   try {
@@ -648,7 +762,13 @@ async function setFiles(
  * backup's index as `via`. In 'center' mode the element must also be visible, enabled and the
  * topmost element at its centre, so the click reaches it. Survives navigations mid-poll.
  */
-async function waitFor<T extends Hit>(s: CdpSession, t: Target, timeoutMs: number, mode: 'center' | 'exists'): Promise<T> {
+async function waitFor<T extends Hit>(
+  s: CdpSession,
+  t: Target,
+  timeoutMs: number,
+  mode: 'center' | 'exists',
+  closed: () => boolean
+): Promise<T> {
   const expr = (t: Target): string => `(() => {
     const found = ${lookup(t)};
     if (!found) return null;
@@ -666,6 +786,7 @@ async function waitFor<T extends Hit>(s: CdpSession, t: Target, timeoutMs: numbe
   const deadline = Date.now() + timeoutMs
   let lastError = ''
   while (Date.now() < deadline || !t.tried) {
+    if (closed()) throw tabClosedBefore(`${t.selector} was found`)
     try {
       const v = await evaluateLookup<T | null>(s, t, expr)
       if (v) return v
@@ -679,10 +800,10 @@ async function waitFor<T extends Hit>(s: CdpSession, t: Target, timeoutMs: numbe
 }
 
 /** Gives any navigation started by the last step time to begin, then waits for it to load. */
-async function settle(s: CdpSession, timeoutMs: number): Promise<void> {
+async function settle(s: CdpSession, timeoutMs: number, closed: () => boolean): Promise<void> {
   await sleep(300)
   const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !closed()) {
     try {
       if ((await evaluate<string>(s, 'document.readyState')) === 'complete') return
     } catch {
