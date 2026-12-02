@@ -22,6 +22,7 @@ import { evaluate, type CdpSession } from './cdp'
 import { consoleFailure } from './console'
 import { findExpression, type Control } from './locatorKit'
 import { RequestLog } from './network'
+import { SCROLL_GROWTH_WAIT_MS, SCROLL_ONCE_SOURCE } from '../shared/scroll'
 
 /** What a capture read, or how a check or network check went. */
 export type StepOutcome = { value: string } | { result: CheckResult } | { result: RequestResult }
@@ -812,6 +813,9 @@ async function runStep(
     }
     case 'drag':
       return drag(s, step, timeoutMs, found, acted, closed)
+    case 'scroll':
+      await scrollTo(s, step, timeoutMs, found, acted, closed)
+      return
     case 'upload':
     case 'capture':
     case 'check':
@@ -1045,6 +1049,53 @@ async function waitForDragEnds(
     await sleep(100)
   }
   throw new Error(`Can’t drag ${source.selector} onto ${onto.selector}: not found, or not both on screen${lastError ? ` (${lastError})` : ''}`)
+}
+
+/**
+ * Scrolls the step's element to its position. Setting the position again until it sticks lets an infinite list load
+ * more on the way; if the element stops growing short of it, it stays scrolled as far as it goes (a replay's window
+ * may be a different size than the recording's).
+ */
+async function scrollTo(
+  s: CdpSession,
+  step: Extract<Step, { type: 'scroll' }>,
+  timeoutMs: number,
+  found: Found,
+  acted: { done: boolean },
+  closed: () => boolean
+): Promise<void> {
+  const t = target(step, timeoutMs)
+  found(await waitFor(s, t, timeoutMs, 'exists', closed))
+  acted.done = true
+  const deadline = Date.now() + timeoutMs
+  let size = ''
+  let grewAt = Date.now()
+  let lastError = ''
+  for (;;) {
+    if (closed()) throw tabClosedBefore(`${step.selector} was scrolled`)
+    const v = await evaluate<({ reached: boolean; size: string } & Hit) | null>(
+      s,
+      `(() => {
+        const found = ${lookup(t)};
+        if (!found) return null;
+        return { ...(${SCROLL_ONCE_SOURCE})(found.el, ${step.x}, ${step.y}), via: found.via, selector: found.selector };
+      })()`
+    ).catch((err: Error) => {
+      lastError = err.message // usually the page is mid-navigation
+      return undefined
+    })
+    if (v) {
+      found(v)
+      if (v.reached) return
+      if (v.size !== size) (size = v.size), (grewAt = Date.now())
+      else if (Date.now() - grewAt >= SCROLL_GROWTH_WAIT_MS) return
+    }
+    if (Date.now() >= deadline) {
+      if (v) return
+      throw new Error(`Element not found: ${step.selector}${lastError && v === undefined ? ` (${lastError})` : ''}`)
+    }
+    await sleep(100)
+  }
 }
 
 /**

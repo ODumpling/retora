@@ -372,6 +372,14 @@ function StepFields({
           {field(step.targetText ? `Onto (“${step.targetText}”)` : 'Onto', step.target, 'target')}
         </>
       )
+    case 'scroll':
+      return row(
+        <>
+          {selector}
+          {field('Across (px)', String(step.x), 'x', { type: 'number' })}
+          {field('Down (px)', String(step.y), 'y', { type: 'number' })}
+        </>
+      )
     case 'capture':
       return row(
         <>

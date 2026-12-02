@@ -62,6 +62,8 @@ function describeAction(step: Step): string {
       return `Upload ${fileNames(step.files)} to ${step.selector}`
     case 'drag':
       return `Drag ${step.text ? `“${step.text}” ` : ''}(${step.selector}) onto ${step.targetText ? `“${step.targetText}” ` : ''}(${step.target})`
+    case 'scroll':
+      return `Scroll ${step.selector} to ${step.x ? `${step.x}px across, ` : ''}${step.y}px down`
     case 'capture':
       return `Remember “${step.value}” from ${step.selector} as {{${step.name}}}`
     case 'check':

@@ -37,6 +37,34 @@ go.addEventListener('mouseenter', () => {
 go.addEventListener('click', () => fetch('/api/clicked'));
 </script>`
 
+// An infinite list in a panel: scrolling to its end loads 20 more items. Items past 20 exist only after scrolling.
+// The page itself also scrolls; #log is a panel the page scrolls by itself, and #send scrolls it to its end, as a chat does.
+// #side is a short panel with a scrollbar to drag.
+const FEED = `<!doctype html><body style="height:3000px;margin:0">
+<div id="log" style="height:60px;overflow:auto"><div style="height:300px">Log</div></div>
+<button id="send" onclick="const l = document.getElementById('log'); setTimeout(() => (l.scrollTop = l.scrollHeight), 50)">Send</button>
+<div id="side" style="height:100px;width:200px;overflow-y:scroll"><div style="height:1000px">Side</div></div>
+<div id="feed" style="height:200px;width:300px;overflow:auto"></div>
+<script>
+const feed = document.getElementById('feed');
+let n = 0, loading = false;
+const more = () => {
+  for (let i = 0; i < 20; i++) {
+    const b = document.createElement('button');
+    b.textContent = 'Item ' + ++n;
+    b.style.cssText = 'display:block;height:40px;width:100%;margin:0;padding:0;border:0';
+    b.addEventListener('click', () => fetch('/api/clicked'));
+    feed.append(b);
+  }
+};
+more();
+feed.addEventListener('scroll', () => {
+  if (loading || feed.scrollTop + feed.clientHeight < feed.scrollHeight - 5) return;
+  loading = true;
+  setTimeout(() => { more(); loading = false; }, 150);
+});
+</script>`
+
 const SHOP = (price: string): string => `<!doctype html><h1>Blue mug</h1>
 <p class="price">Price: <span id="price">${price}</span></p>
 <a id="buy" href="/checkout">Buy now</a>`
@@ -378,7 +406,7 @@ card.addEventListener('pointerup', (e) => {
 </body>`
 
 /**
- * Small site for recording tests. Records each submitted order and each /slow button click.
+ * Small site for recording tests. Records each submitted order and each click of a /slow, /hover or /feed button.
  * /shop sells an item at `price`; /checkout shows `checkoutTotal`, or the price when it's unset.
  */
 export async function startFixture(): Promise<{
@@ -501,9 +529,9 @@ export async function startFixture(): Promise<{
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(STATE)
     }
-    if (req.url === '/slow' || req.url === '/hover') {
+    if (req.url === '/slow' || req.url === '/hover' || req.url === '/feed') {
       res.writeHead(200, { 'content-type': 'text/html' })
-      return res.end(req.url === '/slow' ? SLOW : HOVER)
+      return res.end(req.url === '/slow' ? SLOW : req.url === '/hover' ? HOVER : FEED)
     }
     if (req.url === '/drag') {
       res.writeHead(200, { 'content-type': 'text/html' })

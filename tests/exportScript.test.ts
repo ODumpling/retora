@@ -284,6 +284,18 @@ describe('exported scripts', () => {
     expect(() => exportScript(sendDocs, 'node', { files: new Map() })).toThrow('Step 2: no copy of “invoice.txt” is kept with the test.')
   })
 
+  it.each(LANGS)('scrolls a panel in the %s script', (lang) => {
+    const script = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'scroll', selector: '#feed', x: 0, y: 1200 }
+      ]),
+      lang
+    )
+    expect(script).toMatch(/[sS]croll\("#feed", 0, 1200\)/)
+    expect(script).toContain("el.scrollTo({ left: x, top: y, behavior: 'instant' });")
+  })
+
   it('declares Playwright for uv and dotnet run', () => {
     expect(exportScript(login, 'python')).toMatch(/^#!.*\n# \/\/\/ script\n# requires-python = ">=3.9"\n# dependencies = \["playwright>=/)
     expect(exportScript(login, 'dotnet')).toMatch(/^#:package Microsoft\.Playwright@\d/)
@@ -552,6 +564,26 @@ describe('exported Node.js script', () => {
     expect(r.out).toContain('  2. Drag “Egg” (#egg) onto “Basket” (#basket)')
     expect(site.drops).toEqual(['egg=basket', 'hen=coop', 'order=Two,Three,One', 'card=8', 'tile=tray', 'peg=hole', 'stack=A-C'])
   }, 120_000)
+
+  it('scrolls a panel so its list loads the item the next step clicks', async () => {
+    const before = site.clicks
+    const file = await save(
+      testCase(
+        [
+          { type: 'navigate', url: site.url + 'feed' },
+          { type: 'scroll', selector: '#feed', x: 0, y: 1000 },
+          { type: 'click', selector: '#feed > button:nth-of-type(30)', text: 'Item 30' }
+        ],
+        { name: 'Feed' }
+      )
+    )
+    const r = await run(file, [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('  2. Scroll #feed to 1000px down')
+    await new Promise((res) => setTimeout(res, 200))
+    expect(site.clicks - before).toBe(1)
+  })
 
   it('rejects unknown options', async () => {
     const r = await run(await save(buyMug()), ['--nope'])

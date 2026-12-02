@@ -44,7 +44,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
   const pending = new Map<Element, string>()
   const typing = new Map<Element, { from: number; to: number }>()
   const now = (): number => Math.round(performance.timeOrigin + performance.now())
-  const flush = (): void => {
+  const flushTyping = (): void => {
     pending.forEach((value, el) => {
       const secret = el instanceof HTMLInputElement && el.type === 'password'
       send({ type: 'fill', ...locate(el), value, ...(secret ? { secret: true } : {}), rect: rectOf(el), span: typing.get(el) })
@@ -52,11 +52,89 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     pending.clear()
     typing.clear()
   }
+
+  // Scrolling inside an element is recorded as one step per container with where it ended,
+  // flushed before any other step. Scrolling the page itself isn't a step.
+  let scrolled: { el: Element; x: number; y: number; from: number; to: number } | null = null
+  const flushScroll = (): void => {
+    if (!scrolled) return
+    const { el, x, y, from, to } = scrolled
+    scrolled = null
+    if (!el.isConnected) return // the container went away, so a replay couldn't scroll it
+    // Backups don't use what it shows: a list's content changes as it scrolls.
+    send({ type: 'scroll', ...locate(el, false), x, y, rect: rectOf(el), span: { from, to } })
+  }
+  // Only scrolling the user does counts, not the page scrolling itself (say, a chat jumping to its newest message
+  // after a click on Send): a scroll counts within a moment of the wheel, a touch, a scrolling key or a scrollbar drag.
+  let scrollInputAt = -Infinity
+  let scrollbarHeld = false
+  const scrollInput = (): void => {
+    scrollInputAt = now()
+  }
+  /** Whether the pointer went down on an element's own scrollbar, or with the middle button (autoscroll). */
+  const onScrollbar = (e: PointerEvent): boolean => {
+    if (e.button === 1) return true
+    const el = e.target
+    if (e.button !== 0 || !(el instanceof Element)) return false
+    const r = el.getBoundingClientRect()
+    const x = e.clientX - r.left - el.clientLeft
+    const y = e.clientY - r.top - el.clientTop
+    // The pointer is on the scroller itself (not its content), at the edge its scrollbar is on. Overlay scrollbars
+    // (macOS) take no room, so the edge is a scrollbar's width inside the content box; classic ones are past it.
+    const BAR = 16
+    const rtl = getComputedStyle(el).direction === 'rtl'
+    const vertical = el.scrollHeight > el.clientHeight && (rtl ? x < BAR : x >= el.clientWidth - BAR)
+    return vertical || (el.scrollWidth > el.clientWidth && y >= el.clientHeight - BAR)
+  }
+  const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', ' ']
+  window.addEventListener('wheel', scrollInput, { capture: true, passive: true })
+  window.addEventListener('touchmove', scrollInput, { capture: true, passive: true })
+  window.addEventListener('pointerdown', (e) => (scrollbarHeld = onScrollbar(e)) && scrollInput(), true)
+  const release = (): void => {
+    if (scrollbarHeld) scrollInput() // a smooth scroll goes on a moment after the scrollbar is let go
+    scrollbarHeld = false
+  }
+  window.addEventListener('pointerup', release, true)
+  window.addEventListener('pointercancel', release, true)
+  window.addEventListener('blur', (e) => e.target === window && release())
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      const el = e.target as Element | null
+      const editing = el instanceof HTMLElement && (isTextField(el) || el.isContentEditable || el instanceof HTMLSelectElement)
+      if (SCROLL_KEYS.includes(e.key) && !editing) scrollInput()
+    },
+    true
+  )
+  document.addEventListener(
+    'scroll',
+    (e) => {
+      const el = e.target
+      if (!(el instanceof Element) || el === document.documentElement || el === document.body || el === document.scrollingElement) return
+      if (isTextField(el)) return // a field's own scrolling follows its text, which its fill step sets
+      const t = now()
+      // A fling or smooth scroll the user started goes on after their input stops.
+      const goingOn = scrolled?.el === el && t - scrolled.to < 300
+      if (!scrollbarHeld && !goingOn && t - scrollInputAt > 1000) return
+      if (scrolled?.el !== el) {
+        flushScroll()
+        flushTyping()
+      }
+      scrolled = { el, x: Math.round(el.scrollLeft), y: Math.round(el.scrollTop), from: scrolled?.from ?? t, to: t }
+    },
+    true
+  )
+
+  const flush = (): void => {
+    flushTyping()
+    flushScroll()
+  }
   w.__retoraFlush = flush // called by Retora before it reads the steps
-  // Called when recording resumes: typing done while paused isn't a step.
+  // Called when recording resumes: typing or scrolling done while paused isn't a step.
   w.__retoraDiscard = (): void => {
     pending.clear()
     typing.clear()
+    scrolled = null
   }
 
   document.addEventListener(
@@ -64,6 +142,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     (e) => {
       const el = e.target as Element
       if (!el || !isTextField(el)) return
+      flushScroll()
       pending.set(el, el.value)
       typing.set(el, { from: typing.get(el)?.from ?? now(), to: now() })
     },
@@ -455,6 +534,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     },
     true
   )
+  // Leaving the page (say, for another tab) records what was done so far, so it comes before what's done there.
   window.addEventListener('blur', flush)
 
   // Pick mode: the next click chooses an element to capture or check instead of acting on the page.
@@ -495,6 +575,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
       block(e)
       const el = e.target instanceof Element ? e.target : target
       stop()
+      flush() // scrolling done while picking comes before the picked step
       if (el) {
         // Its attributes, to offer one for a check on an attribute.
         const attributes: Record<string, string> = {}

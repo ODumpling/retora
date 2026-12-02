@@ -4,6 +4,7 @@ import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, on
 import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { startsWithOrigin } from './urls'
 import type { BoxPoint, BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment, UploadFile } from '../shared/types'
+import { SCROLL_GROWTH_WAIT_MS, SCROLL_TO_SOURCE } from '../shared/scroll'
 
 export type { ScriptLanguage }
 
@@ -65,6 +66,7 @@ type Op =
   | { kind: 'upload'; selector: string; files: number[] }
   /** `from` and `to`: where in each element the mouse is pressed and let go; the centre if missing. */
   | { kind: 'drag'; selector: string; target: string; from?: BoxPoint; to?: BoxPoint }
+  | { kind: 'scroll'; selector: string; x: number; y: number }
   | { kind: 'capture'; selector: string; name: string }
   | { kind: 'check'; selector: string; match: string; expected: Part[] }
   /** A check on an element's state: visible, hidden, enabled, disabled, an attribute's value, or a count. */
@@ -188,6 +190,8 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
         }
         return { kind: 'upload', selector: step.selector, files: indexes }
       }
+      case 'scroll':
+        return { kind: 'scroll', selector: step.selector, x: step.x, y: step.y }
       case 'capture':
         return { kind: 'capture', selector: step.selector, name: step.name }
       case 'check': {
@@ -383,6 +387,8 @@ function body(
         return `${l.await}${l.fn('select_option')}(${lit(op.selector)}, ${lit(op.value)})`
       case 'upload':
         return `${l.await}${l.fn('upload')}(${lit(op.selector)}, [${op.files.join(', ')}])`
+      case 'scroll':
+        return `${l.await}${l.fn('scroll')}(${lit(op.selector)}, ${op.x}, ${op.y})`
       case 'capture':
         return `${l.values(op.name)} = ${l.await}${l.fn('capture')}(${lit(op.selector)}, ${lit(op.name)})`
       case 'check':
@@ -452,6 +458,9 @@ const TEXT_OF = ${TEXT_OF}
 /** How a check on an element's state stands now: { ok, actual, failure }. The same code Retora's replay runs. */
 const STATE_PROBE = ${STATE_PROBE}
 const URL_ORIGIN = new RegExp(${lit(URL_ORIGIN)}, 'i')
+const SCROLL_GROWTH_WAIT = ${SCROLL_GROWTH_WAIT_MS} // how long a scroll waits for a list that's too short to load more
+/** Scrolls an element to a position, letting a list load more on the way. False if the element never appears. */
+const SCROLL_TO = ${SCROLL_TO_SOURCE}
 
 const options = parseArgs(process.argv.slice(2))
 const secrets = readSecrets()
@@ -579,6 +588,14 @@ async function pointOn(el, at) {
 
 function selectOption(selector, value) {
   return act(selector, (el) => el.selectOption({ value }))
+}
+
+async function scroll(selector, x, y) {
+  actionStartedAt = Date.now()
+  if (!(await page.evaluate(SCROLL_TO, [selector, x, y, actionTimeout, SCROLL_GROWTH_WAIT]))) {
+    throw new Error(\`Element not found: \${selector}\`)
+  }
+  await settle()
 }
 
 function fill(selector, value) {
@@ -1091,6 +1108,14 @@ def select_option(selector, value):
     act(selector, lambda el: el.select_option(value=value))
 
 
+def scroll(selector, x, y):
+    global action_started_at
+    action_started_at = time.monotonic()
+    if not page.evaluate(SCROLL_TO, [selector, x, y, action_timeout * 1000, SCROLL_GROWTH_WAIT * 1000]):
+        raise RuntimeError(f"Element not found: {selector}")
+    settle()
+
+
 def fill(selector, value):
     def action(el):
         el.fill(value)
@@ -1326,6 +1351,10 @@ def check_state(selector, match, attribute, expected):
             raise RuntimeError(last["failure"] if last else f"Couldn’t check {selector}: the page didn’t settle, or the selector isn’t valid CSS.")
         page.wait_for_timeout(100)
 
+SCROLL_GROWTH_WAIT = ${SCROLL_GROWTH_WAIT_MS / 1000}  # seconds a scroll waits for a list that's too short to load more
+# Scrolls an element to a position, letting a list load more on the way. False if the element never appears.
+SCROLL_TO = """${SCROLL_TO_SOURCE}"""
+
 BETWEEN_PAGES = object()
 
 
@@ -1465,6 +1494,10 @@ const string UrlOrigin = ${lit(URL_ORIGIN)};
 const string StateProbe = """
     ${STATE_PROBE.split('\n').join('\n    ')}
     """;
+// Scrolls an element to a position, letting a list load more on the way. False if the element never appears.
+const string ScrollTo = """
+    ${SCROLL_TO_SOURCE.split('\n').join('\n    ')}
+    """;
 // Environment variables holding typed passwords.
 var secretFields = new Dictionary<string, string>
 {${p.secrets.map((s) => `\n    [${lit(s.env)}] = ${lit(s.field)},`).join('')}${p.secrets.length ? '\n' : ''}};
@@ -1472,6 +1505,7 @@ var secretFields = new Dictionary<string, string>
 const int ActionTimeout = ${ms(DEFAULT_WAIT_MS)}; // ms to wait for an element, unless the step sets its own
 const int CheckTimeout = ${ms(DEFAULT_CHECK_WAIT_MS)}; // ms a check waits for the page to show the expected text, unless it sets its own
 const int ExcludesQuiet = 1_500; // ms unwanted text must stay away
+const int ScrollGrowthWait = ${SCROLL_GROWTH_WAIT_MS}; // ms a scroll waits for a list that's too short to load more
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
@@ -1688,6 +1722,15 @@ async Task<(float X, float Y)> PointOn(IElementHandle el, float[]? at)
     return (box.X + box.Width * p[0], box.Y + box.Height * p[1]);
 }
 Task SelectOption(string selector, string value) => Act(selector, el => el.SelectOptionAsync(new SelectOptionValue { Value = value }));
+async Task Scroll(string selector, int x, int y)
+{
+    actionStartedAt = runClock.ElapsedMilliseconds;
+    if (!await page.EvaluateAsync<bool>(ScrollTo, new object[] { selector, x, y, actionTimeout, ScrollGrowthWait }))
+    {
+        throw new Exception($"Element not found: {selector}");
+    }
+    await Settle();
+}
 Task Fill(string selector, string value) => Act(selector, async el =>
 {
     await el.FillAsync(value);

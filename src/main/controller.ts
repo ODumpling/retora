@@ -147,6 +147,10 @@ export class Controller {
       screencast.pin()
       this.emit('record:step', step)
     })
+    recorder.onStepUpdated((index, step) => {
+      screencast.pin()
+      this.emit('record:step-updated', { index, step })
+    })
     recorder.onActiveTab((session) => screencast.show(session))
     // A window the user opened themselves, found out a moment late: its requests aren't the page's.
     recorder.onTabDropped((session) => {
@@ -946,6 +950,15 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
             at,
             ...fallbacks
           }
+        }
+        case 'scroll': {
+          const offset = (v: unknown, label: string): number => {
+            const px = typeof v === 'string' && v.trim() === '' ? NaN : Number(v)
+            // Across can be negative: a right-to-left element scrolls left from 0.
+            if (!Number.isFinite(px) || (label === 'down' && px < 0)) throw new Error(`Step ${n}: enter how far ${label} to scroll, in pixels.`)
+            return Math.round(px)
+          }
+          return { type: 'scroll', selector: selector(), x: offset(raw.x, 'across'), y: offset(raw.y, 'down'), at, ...fallbacks }
         }
         case 'capture': {
           const name = String(raw.name ?? '').trim()

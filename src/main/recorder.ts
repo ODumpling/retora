@@ -72,6 +72,7 @@ export class Recorder {
   private active: RecordedTab
   private lastActionAt = 0
   private listeners: ((step: Step) => void)[] = []
+  private updateListeners: ((index: number, step: Step) => void)[] = []
   private tabListeners: ((session: CdpSession) => void)[] = []
   private droppedListeners: ((session: CdpSession) => void)[] = []
   private resolvePick?: (picked: PickedElement | null) => void
@@ -102,6 +103,11 @@ export class Recorder {
 
   onStep(listener: (step: Step) => void): void {
     this.listeners.push(listener)
+  }
+
+  /** Called when a step already recorded changes: scrolling the same element again moves its scroll step. */
+  onStepUpdated(listener: (index: number, step: Step) => void): void {
+    this.updateListeners.push(listener)
   }
 
   /** Called when a tab that was being recorded turns out to be one the user opened themselves, with its session. */
@@ -537,8 +543,16 @@ export class Recorder {
     // came before this: the user answered them, then acted here.
     const fromOtherTab = step.type === 'dialog' ? undefined : this.answered.findLast((d) => (d.tab ?? 0) !== (step.tab ?? 0))
     if (fromOtherTab) this.addAnswered(fromOtherTab)
-    // Captures and checks only read the page, so they don't cause navigations.
-    if (step.type !== 'navigate' && step.type !== 'capture' && !isCriterion(step)) this.lastActionAt = step.at
+    // Captures and checks only read the page, and scrolling doesn't navigate, so they don't cause navigations.
+    if (step.type !== 'navigate' && step.type !== 'capture' && step.type !== 'scroll' && !isCriterion(step)) this.lastActionAt = step.at
+    // Scrolling the same element again with no step in between (say, after picking was cancelled, or a pause) is one step: where it ended.
+    const last = this.steps.at(-1)
+    if (step.type === 'scroll' && last?.type === 'scroll' && last.selector === step.selector && (last.tab ?? 0) === (step.tab ?? 0)) {
+      const merged: Step = { ...step, span: { from: last.span?.from ?? last.at, to: step.span?.to ?? step.at } }
+      this.steps[this.steps.length - 1] = merged
+      this.updateListeners.forEach((l) => l(this.steps.length - 1, merged))
+      return
+    }
     this.steps.push(step)
     this.listeners.forEach((l) => l(step))
   }
