@@ -46,8 +46,8 @@ export type Step = (
   | { type: 'fill'; selector: string; value: string; secret?: boolean; at: number }
   | { type: 'select'; selector: string; value: string; at: number }
   | { type: 'press'; selector: string; key: 'Enter'; at: number }
-  /** Sets the files chosen in an `<input type=file>`. The test keeps a copy of each file. */
-  | { type: 'upload'; selector: string; files: UploadFile[]; at: number }
+  /** Sets the files chosen in an `<input type=file>`. The test keeps a copy of each file. `multiple`: the input takes several. */
+  | { type: 'upload'; selector: string; files: UploadFile[]; multiple?: boolean; at: number }
   /** Remembers what the element shows as `{{name}}`. `value` is what it showed in this run. */
   | { type: 'capture'; selector: string; name: string; value: string; at: number }
   /**

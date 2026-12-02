@@ -47,14 +47,16 @@ export function TestEditor(props: {
   const section = useRef<HTMLElement>(null)
   const steps = rows.map((r) => r.step)
   const [saving, setSaving] = useState(false)
+  /** Files being copied for upload steps; saving waits for them, or the edit would save without them and drop the copies. */
+  const [copying, setCopying] = useState(0)
   const [error, setError] = useState('')
   const edit: TestEdit = { name, startUrl, browser, steps, noConsoleErrors }
   const dirty =
     JSON.stringify(edit) !==
     JSON.stringify({ name: test.name, startUrl: test.startUrl, browser: test.browser, steps: test.steps, noConsoleErrors: !!test.noConsoleErrors })
   useEffect(() => {
-    onState({ dirty, saving })
-  }, [dirty, saving, onState])
+    onState({ dirty, saving: saving || copying > 0 })
+  }, [dirty, saving, copying, onState])
 
   /** For each check and database check, the names it uses that no earlier step captures. */
   const captured = new Set<string>()
@@ -97,6 +99,7 @@ export function TestEditor(props: {
   }, [saving])
 
   const save = async (): Promise<void> => {
+    if (copying > 0) return
     setSaving(true)
     setError('')
     try {
@@ -150,8 +153,8 @@ export function TestEditor(props: {
             <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={saving}>
-              {saving ? 'Saving…' : 'Save changes'}
+            <Button type="submit" disabled={saving || copying > 0}>
+              {saving ? 'Saving…' : copying > 0 ? 'Copying files…' : 'Save changes'}
             </Button>
           </div>
         </header>
@@ -188,7 +191,7 @@ export function TestEditor(props: {
                   <StepTag step={s} />
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
-                  <StepFields first={i === 0} testId={test.id} step={s} onChange={(p) => update(key, p)} />
+                  <StepFields first={i === 0} testId={test.id} step={s} onChange={(p) => update(key, p)} onCopying={(by) => setCopying((n) => n + by)} />
                   {uncaptured[i].length > 0 && (
                     <p className="text-[12.5px] text-destructive" role="status">
                       No earlier step captures {uncaptured[i].map((n) => `{{${n}}}`).join(', ')}. Move this check after the capture.
@@ -273,7 +276,20 @@ function WaitField({ step, onChange }: { step: Step; onChange: (waitMs: number |
 }
 
 /** The editable fields of one step. The first step opens the start URL, so only its wait can change. */
-function StepFields({ first, testId, step, onChange }: { first: boolean; testId: string; step: Step; onChange: (patch: Partial<Step>) => void }) {
+function StepFields({
+  first,
+  testId,
+  step,
+  onChange,
+  onCopying
+}: {
+  first: boolean
+  testId: string
+  step: Step
+  onChange: (patch: Partial<Step>) => void
+  /** Told +1 when files start being copied for an upload step, -1 when that's done. */
+  onCopying: (by: 1 | -1) => void
+}) {
   const matchId = useId()
   const field = (label: string, value: string, key: string, opts: { type?: string; mono?: boolean } = {}) => (
     <Field label={label} className="flex-1">
@@ -341,7 +357,7 @@ function StepFields({ first, testId, step, onChange }: { first: boolean; testId:
       return row(
         <>
           {selector}
-          <UploadFiles testId={testId} files={step.files} onChange={(files) => onChange({ files })} />
+          <UploadFiles testId={testId} files={step.files} multiple={step.multiple ?? step.files.length > 1} onChange={(files) => onChange({ files })} onCopying={onCopying} />
         </>
       )
     case 'capture':
@@ -447,20 +463,35 @@ function StepFields({ first, testId, step, onChange }: { first: boolean; testId:
 }
 
 /** The files an upload step chooses, and a button to choose others. */
-function UploadFiles({ testId, files, onChange }: { testId: string; files: UploadFile[]; onChange: (files: UploadFile[]) => void }) {
+function UploadFiles({
+  testId,
+  files,
+  multiple,
+  onChange,
+  onCopying
+}: {
+  testId: string
+  files: UploadFile[]
+  /** Whether the input takes several files. */
+  multiple: boolean
+  onChange: (files: UploadFile[]) => void
+  onCopying: (by: 1 | -1) => void
+}) {
   const [choosing, setChoosing] = useState(false)
   const [error, setError] = useState('')
   const listId = useId()
   const choose = async (): Promise<void> => {
     setChoosing(true)
     setError('')
+    onCopying(1)
     try {
-      const chosen = await api.invoke<UploadFile[] | null>('tests:choose-upload', { testId, multiple: files.length > 1 })
+      const chosen = await api.invoke<UploadFile[] | null>('tests:choose-upload', { testId, multiple })
       if (chosen) onChange(chosen)
     } catch (err) {
       setError(errorText(err))
     } finally {
       setChoosing(false)
+      onCopying(-1)
     }
   }
   return (
@@ -478,7 +509,7 @@ function UploadFiles({ testId, files, onChange }: { testId: string; files: Uploa
           ))}
         </ul>
         <Button type="button" variant="outline" size="sm" disabled={choosing} onClick={() => void choose()}>
-          {choosing ? 'Choosing…' : files.length === 1 ? 'Replace file…' : 'Replace files…'}
+          {choosing ? 'Choosing…' : multiple ? 'Replace files…' : 'Replace file…'}
         </Button>
       </div>
       <ErrorText>{error}</ErrorText>

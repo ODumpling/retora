@@ -92,6 +92,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
       type: 'upload',
       ...locate(el),
       files: files.map((f) => ({ name: f.name, type: f.type, size: f.size })),
+      multiple: el.multiple,
       upload,
       rect: rectOf(el)
     })

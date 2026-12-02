@@ -1501,7 +1501,8 @@ describe('record → judge → replay in Chrome', () => {
       files: [
         { name: 'invoice.txt', type: 'text/plain', size: 10, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
         { name: 'photo.png', type: 'image/png', size: 8, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }
-      ]
+      ],
+      multiple: true
     })
     expect(await readFile(store.uploadPath(result.test.id, upload.files[0]), 'utf8')).toBe('Invoice 42')
     expect(site.uploads).toHaveLength(1)

@@ -175,13 +175,13 @@ export class Recorder {
     resolve?.(picked)
   }
 
-  private pushUpload(data: { selector?: unknown; fallbacks?: unknown; files?: unknown; upload?: unknown; rect?: UploadStep['rect'] }): void {
+  private pushUpload(data: { selector?: unknown; fallbacks?: unknown; files?: unknown; multiple?: unknown; upload?: unknown; rect?: UploadStep['rect'] }): void {
     // The page could send anything: ignore a malformed step or a reused upload id.
     if (typeof data.selector !== 'string' || typeof data.upload !== 'string' || !Array.isArray(data.files) || data.files.length === 0) return
     if (this.uploads.has(data.upload)) return
     const files: UploadFile[] = data.files.map((f) => ({ name: String(f?.name ?? ''), type: String(f?.type ?? ''), size: Number(f?.size) || 0 }))
     const fallbacks = cleanLocators(data.fallbacks)
-    const step: UploadStep = { type: 'upload', selector: data.selector, ...(fallbacks ? { fallbacks } : {}), files, at: Date.now(), ...(data.rect ? { rect: data.rect } : {}) }
+    const step: UploadStep = { type: 'upload', selector: data.selector, ...(fallbacks ? { fallbacks } : {}), files, ...(data.multiple === true ? { multiple: true } : {}), at: Date.now(), ...(data.rect ? { rect: data.rect } : {}) }
     this.uploads.set(data.upload, { step, contents: files.map(() => undefined) })
     this.push(step)
   }

@@ -615,7 +615,8 @@ async function setFiles(
   const files: string[] = []
   for (const f of step.files) {
     const path = f.sha256 ? await uploadPath?.(f).catch(() => undefined) : undefined
-    if (!path) throw new Error(`No copy of “${f.name}” is kept with the test. Choose the file again in the test editor.`)
+    // A retry can't bring the copy back.
+    if (!path) throw new Definite(`No copy of “${f.name}” is kept with the test. Choose the file again in the test editor.`)
     files.push(path)
   }
   // A file input is often hidden behind a styled button, so it need only exist; a backup must find a file input.

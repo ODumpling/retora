@@ -880,7 +880,7 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
             const sha256 = typeof f?.sha256 === 'string' && /^[0-9a-f]{64}$/.test(f.sha256) ? { sha256: f.sha256 } : {}
             return { name: safeFileName(String(f?.name ?? '')), type: String(f?.type ?? ''), size: Number(f?.size) || 0, ...sha256 }
           })
-          return { type: 'upload', selector: selector(), files, at, ...fallbacks }
+          return { type: 'upload', selector: selector(), files, ...(raw.multiple === true ? { multiple: true } : {}), at, ...fallbacks }
         }
         case 'capture': {
           const name = String(raw.name ?? '').trim()

@@ -1,6 +1,7 @@
 import { isStateMatch, PAGE_URL, STATE_PROBE, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
 import { isCriterion } from '../shared/requests'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, stepList } from '../shared/steps'
+import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { startsWithOrigin } from './urls'
 import type { BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment, UploadFile } from '../shared/types'
 
@@ -159,8 +160,15 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
           : { kind: 'fill', selector: step.selector, value: step.value }
       case 'select':
         return { kind: 'select', selector: step.selector, value: step.value }
-      case 'upload':
-        return { kind: 'upload', selector: step.selector, files: step.files.map((f) => fileFor(f, n)) }
+      case 'upload': {
+        const indexes = step.files.map((f) => fileFor(f, n))
+        // Playwright takes at most 50 MB of file contents in one call, as a recording keeps each file up to that size.
+        const total = step.files.reduce((sum, f) => sum + (ctx.files?.get(f.sha256!)?.length ?? 0), 0)
+        if (total > MAX_UPLOAD_BYTES) {
+          throw new Error(`Step ${n} uploads ${formatBytes(total)} in all, more than the ${formatBytes(MAX_UPLOAD_BYTES)} an exported script can upload in one step.`)
+        }
+        return { kind: 'upload', selector: step.selector, files: indexes }
+      }
       case 'capture':
         return { kind: 'capture', selector: step.selector, name: step.name }
       case 'check': {

@@ -210,6 +210,20 @@ describe('exported scripts', () => {
     for (const lang of LANGS) expect(exportScript(login, lang)).not.toMatch(/upload|filechooser|FileChooser/i)
   })
 
+  it('refuses to export a step uploading more than Playwright takes at once', () => {
+    const big = Buffer.alloc(30 * 1024 * 1024)
+    const files = [
+      { name: 'a.bin', type: '', size: big.length, sha256: 'a'.repeat(64) },
+      { name: 'b.bin', type: '', size: big.length, sha256: 'b'.repeat(64) }
+    ]
+    const test = testCase([{ type: 'navigate', url: 'https://shop.example/upload' }, { type: 'upload', selector: '#docs', files }])
+    const contents = new Map([
+      ['a'.repeat(64), big],
+      ['b'.repeat(64), big]
+    ])
+    expect(() => exportScript(test, 'node', { files: contents })).toThrow('Step 2 uploads 60 MB in all, more than the 50 MB an exported script can upload in one step.')
+  })
+
   it('refuses to export a file the test keeps no copy of', () => {
     expect(() => exportScript(sendDocs, 'node', { files: new Map() })).toThrow('Step 2: no copy of “invoice.txt” is kept with the test.')
   })
