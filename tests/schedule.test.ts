@@ -230,7 +230,7 @@ describe('failure notices', () => {
       { row: 2, values: { name: 'Grace' }, ok: false, ms: 1, error: 'Expected “Hopper”.', failedStepIndex: 3, reportId: 'r2' }
     ]
     expect(
-      failureNotice({ suite: 'Farm', stopped: false, results: [{ testId: 'a', testName: 'Order as', result: { ok: false, error: '1 of 2 rows failed: row 2.', rows } }] })
+      failureNotice({ suite: 'Farm', stopped: false, total: 1, results: [{ testId: 'a', testName: 'Order as', result: { ok: false, error: '1 of 2 rows failed: row 2.', rows } }] })
     ).toEqual({ title: 'Farm: 1 of 1 test failed', body: '“Order as” failed in row 2 at step 4: Expected “Hopper”.', reportId: 'r2' })
     // several failed rows: the first with a report, and how many more
     const more = [
@@ -242,6 +242,7 @@ describe('failure notices', () => {
       failureNotice({
         suite: 'Farm',
         stopped: false,
+        total: 2,
         results: [
           { testId: 'a', testName: 'Order as', result: { ok: false, error: '3 of 4 rows failed: rows 1, 2 and 3.', rows: more } },
           { testId: 'b', testName: 'Buy', result: { ok: false, error: 'Gone' } }
@@ -253,7 +254,7 @@ describe('failure notices', () => {
       reportId: 'r2'
     })
     expect(
-      failureNotice({ suite: 'Farm', stopped: false, results: [{ testId: 'a', testName: 'Order as', result: { ok: false, error: '…', rows: more } }] })?.body
+      failureNotice({ suite: 'Farm', stopped: false, total: 1, results: [{ testId: 'a', testName: 'Order as', result: { ok: false, error: '…', rows: more } }] })?.body
     ).toBe('“Order as” failed in row 2 at step 4: Expected “Hopper”. 2 more rows of it failed. See Reports.')
   })
 })
