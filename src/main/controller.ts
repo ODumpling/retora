@@ -1032,7 +1032,10 @@ export function validateEdit(
     /** Throws if the step uses a `{{name}}` that's neither a suite variable, captured before it, nor generated. */
     const requireKnown = (names: string[], verb: 'types' | 'checks'): void => {
       const random = names.filter(isUnknownRandom)
-      if (random.length) throw new Error(`Step ${n}: ${unknownRandomText(random)}`)
+      if (random.length) {
+        const literally = verb === 'types' ? ` To type it as it is, write \\{{${random[0]}}}.` : ''
+        throw new Error(`Step ${n}: ${unknownRandomText(random)}${literally}`)
+      }
       const missing = names.filter((v) => !captured.has(v) && !variables.includes(v) && !generatedKind(v))
       if (missing.length) {
         const what = missing.length === 1 ? 'which isn’t a suite variable or captured before it' : 'which aren’t suite variables or captured before it'

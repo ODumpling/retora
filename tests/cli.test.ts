@@ -128,6 +128,18 @@ describe('runCli', () => {
       'Report: /data/reports/r8/report.html'
     ])
   })
+  it('prints the values a replay generated, after its result', async () => {
+    const generated = [
+      { name: 'random.email', value: 'retora-abc@example.com' },
+      { name: 'now', value: '2026-12-02T09:30:00Z' }
+    ]
+    const r = await run('Buy a mug', { ok: false, error: 'Gone', failedStepIndex: 3, reportId: 'r8', generated })
+    expect(r.out.slice(1)).toEqual([
+      'Failed at step 4: Gone',
+      'Generated {{random.email}} = “retora-abc@example.com”, {{now}} = “2026-12-02T09:30:00Z”.',
+      'Report: /data/reports/r8/report.html'
+    ])
+  })
   it('says which steps were retried when it fails', async () => {
     const r = await run('Buy a mug', { ok: false, error: 'Gone', failedStepIndex: 3, retried: [1, 3], reportId: 'r8' })
     expect(r.code).toBe(1)
@@ -280,7 +292,14 @@ describe('runCli with a suite', () => {
     ])
   })
   it('runs on after a failure, exits 1 and writes JUnit and JSON results', async () => {
-    const failed: ReplayResult = { ok: false, error: 'Expected “£1” but saw “£2”', failedStepIndex: 2, reportId: 'r1', checks: { passed: 0, total: 1 } }
+    const failed: ReplayResult = {
+      ok: false,
+      error: 'Expected “£1” but saw “£2”',
+      failedStepIndex: 2,
+      reportId: 'r1',
+      checks: { passed: 0, total: 1 },
+      generated: [{ name: 'random.email', value: 'retora-abc@example.com' }]
+    }
     const r = await runSuite({ suite: 's1', junit: 'out/junit.xml', json: 'out/results.json' }, { t2: failed })
     expect(r.code).toBe(1)
     expect(r.replayed.map(([id]) => id)).toEqual(['t3', 't2', 't4', 't1'])
@@ -309,8 +328,10 @@ describe('runCli with a suite', () => {
       message: 'Failed at step 3 (0 of 1 checks passed): Expected “£1” but saw “£2”',
       checks: { passed: 0, total: 1 },
       failedStep: 3,
+      generated: { 'random.email': 'retora-abc@example.com' },
       report: '/data/reports/r1/report.html'
     })
+    expect(json.tests[0]).not.toHaveProperty('generated')
   })
   it('records a test that can’t be replayed as an error, and exits 2', async () => {
     const r = await runSuite({ suite: 'Farm House', group: 'Milk', junit: 'j.xml', json: 'r.json' }, { t1: new Error('EACCES: permission denied') })

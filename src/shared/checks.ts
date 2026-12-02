@@ -85,7 +85,7 @@ export function unknownNamesText(names: string[]): string {
   return [
     others.length ? `${list(others)} ${what} captured before this step.` : '',
     generated.length
-      ? `${list(generated)} ${generated.length === 1 ? 'is' : 'are'} generated when the test replays: add the steps that use ${generated.length === 1 ? 'it' : 'them'} in the test editor.`
+      ? `${list(generated)} ${generated.length === 1 ? 'is' : 'are'} generated when the test replays: check the text the page shows now, then change it to ${generated.length === 1 ? 'that name' : 'those names'} in the test editor.`
       : '',
     unknownRandomText(unique.filter(isUnknownRandom))
   ]
@@ -98,7 +98,7 @@ export function unknownRandomText(names: string[]): string {
   if (!names.length) return ''
   const list = names.map((n) => `{{${n}}}`).join(', ')
   const known = GENERATED_NAMES.map((n) => `{{${n}}}`).join(', ')
-  return `${list} ${names.length === 1 ? 'isn’t a value' : 'aren’t values'} Retora generates: use ${known}.`
+  return `${list} ${names.length === 1 ? 'isn’t a value' : 'aren’t values'} Retora generates: use ${known}. One label can follow random ones, as in {{random.email.seller}}.`
 }
 
 /** Names referenced by typed text or a check's expected text. */

@@ -341,6 +341,7 @@ export function jsonResults({ scope, env, startedAt, ms, runs }: RunResults): un
       ...(r.result?.checks ? { checks: r.result.checks } : {}),
       ...(r.result?.failedStepIndex !== undefined ? { failedStep: r.result.failedStepIndex + 1 } : {}),
       ...(r.result?.retried?.length ? { retriedSteps: r.result.retried.map((i) => i + 1) } : {}),
+      ...(r.result?.generated?.length ? { generated: Object.fromEntries(r.result.generated.map((g) => [g.name, g.value])) } : {}),
       report: r.report ?? null
     }))
   }

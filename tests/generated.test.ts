@@ -76,13 +76,13 @@ describe('generated values', () => {
   })
 
   it('name the ones that exist when a {{random.…}} isn’t one', () => {
-    expect(() => fillValues('{{random.mail}}', {})).toThrow('{{random.mail}} isn’t a value Retora generates: use {{random.email}}, {{random.number}}, {{now}}.')
+    expect(() => fillValues('{{random.mail}}', {})).toThrow('{{random.mail}} isn’t a value Retora generates: use {{random.email}}, {{random.number}}, {{now}}. One label can follow random ones, as in {{random.email.seller}}.')
     expect(unknownNamesText(['x', 'random.mail'])).toBe(
-      '{{x}} isn’t a suite variable or a value captured before this step. {{random.mail}} isn’t a value Retora generates: use {{random.email}}, {{random.number}}, {{now}}.'
+      '{{x}} isn’t a suite variable or a value captured before this step. {{random.mail}} isn’t a value Retora generates: use {{random.email}}, {{random.number}}, {{now}}. One label can follow random ones, as in {{random.email.seller}}.'
     )
     // while recording, nothing has been generated yet
     expect(unknownNamesText(['random.email'])).toBe(
-      '{{random.email}} is generated when the test replays: add the steps that use it in the test editor.'
+      '{{random.email}} is generated when the test replays: check the text the page shows now, then change it to that name in the test editor.'
     )
   })
 })
@@ -107,8 +107,9 @@ describe('editing a test that uses generated values', () => {
 
   it('refuses a {{random.…}} Retora doesn’t generate', () => {
     expect(() => validateEdit(edit([{ type: 'fill', selector: '#email', value: '{{random.mail}}' }]))).toThrow(
-      'Step 2: {{random.mail}} isn’t a value Retora generates: use {{random.email}}, {{random.number}}, {{now}}.'
+      'Step 2: {{random.mail}} isn’t a value Retora generates: use {{random.email}}, {{random.number}}, {{now}}. One label can follow random ones, as in {{random.email.seller}}. To type it as it is, write '
     )
+    expect(() => validateEdit(edit([{ type: 'check', selector: '#who', expected: '{{random.mail}}', match: 'contains' }]))).toThrow(/\{\{random\.email\.seller\}\}\.$/)
   })
 })
 
@@ -141,6 +142,9 @@ describe('tests saved before generated values', () => {
       // read once: saved again, it isn't escaped twice
       await store.saveTest(v2)
       expect(await store.getTest('v2')).toEqual(v2)
+      // nor is a test saved by a later version
+      await writeFile(join(dir, 'tests', 'v9.json'), JSON.stringify({ ...saved, id: 'v9', templates: 9 }))
+      expect((await store.getTest('v9')).steps).toEqual(steps)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

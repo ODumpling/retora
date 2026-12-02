@@ -217,7 +217,7 @@ export function TestEditor(props: {
               Steps <span className="font-medium text-muted-foreground">({rows.length})</span>
             </>
           }
-          aside={`Typed text and checks can use ${variables.length ? 'suite variables, ' : ''}earlier captures and generated values (${GENERATED_NAMES.map((n) => `{{${n}}}`).join(', ')}) as {{name}}`}
+          aside={`Typed text and checks can use ${variables.length ? 'suite variables, ' : ''}earlier captures and generated values (${GENERATED_NAMES.map((n) => `{{${n}}}`).join(', ')}) as {{name}}. Checks come after the captures they use.`}
         >
           <ol className="steps">
             {rows.map(({ key, step: s }, i) => (
@@ -239,6 +239,7 @@ export function TestEditor(props: {
                   {unknown[i].random.length > 0 && (
                     <p className="text-[12.5px] text-destructive" role="status">
                       {unknownRandomText(unknown[i].random)}
+                      {s.type === 'fill' && ` To type it as it is, write \\{{${unknown[i].random[0]}}}.`}
                     </p>
                   )}
                 </div>
