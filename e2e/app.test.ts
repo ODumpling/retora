@@ -1901,3 +1901,145 @@ it('posts a suite run’s failures to Slack, and a summary of a passing run when
     await hook.close()
   }
 }, 240_000)
+it('records and replays in the in-app browser at a phone’s screen size, then at one set in the editor', async () => {
+  await tree('All tests').click()
+  await newRecording('On a phone', site.url + 'screen')
+  await ui.getByRole('dialog').getByLabel('Screen').click()
+  await ui.getByRole('option', { name: 'iPhone 15 (393 × 659)' }).click()
+  if (shots) await ui.screenshot({ path: join(shots, '13-screen.png') })
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#size:has-text("x")')
+  expect(await browserWin.textContent('#size')).toBe('393x659 touch:true ua:iPhone')
+  // the same device signals as Chrome and Edge give it
+  expect(await browserWin.textContent('#device')).toBe('portrait-primary mobile:true')
+  expect(await browserWin.textContent('#hints')).toBe('?1 "iOS"')
+  if (shots) await browserWin.screenshot({ path: join(shots, '14-phone.png') })
+  await ui.getByRole('button', { name: 'Add a check' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  await browserWin.click('#size')
+  expect(await ui.getByLabel('Must show', { exact: true }).inputValue()).toBe('393x659 touch:true ua:iPhone')
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met')
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'On a phone' })
+  await row.waitFor()
+  await row.getByText('iPhone 15 (393 × 659)', { exact: false }).waitFor()
+
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  const result = row.locator('.ok, .error').first()
+  await result.waitFor({ timeout: 60_000 })
+  expect(await result.textContent()).toContain('Passed · 1 of 1 checks met')
+
+  // the editor shows the device; a custom size replaces it
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
+  expect(await editor.getByLabel('Screen').textContent()).toBe('iPhone 15 (393 × 659)')
+  await editor.getByLabel('Screen').click()
+  await ui.getByRole('option', { name: 'Custom size…' }).click()
+  await editor.getByLabel('Width (px)').fill('800')
+  await editor.getByLabel('Height (px)').fill('600')
+  if (shots) await ui.screenshot({ path: join(shots, '15-edit-screen.png') })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row.getByText('800 × 600', { exact: false }).waitFor()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.error:has-text("Failed at step 2")').waitFor()
+  const reportsDir = join(dataDir, 'reports')
+  const reports = await Promise.all(
+    (await readdir(reportsDir)).map(async (d) => JSON.parse(await readFile(join(reportsDir, d, 'report.json'), 'utf8')))
+  )
+  const report = reports.find((r) => r.testName === 'On a phone')
+  expect(report.screen).toEqual({ width: 800, height: 600 })
+  expect(report.error).toContain('it showed “800x600 touch:false ua:desktop”')
+})
+
+it('runs a popup at the test’s device in the in-app browser, recording and on replay', async () => {
+  await tree('All tests').click()
+  await newRecording('Phone popup', site.url + 'screen-popup')
+  await ui.getByRole('dialog').getByLabel('Screen').click()
+  await ui.getByRole('option', { name: 'iPhone 15 (393 × 659)' }).click()
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#open')
+  const before = new Set(app.windows())
+  await browserWin.click('#open')
+  let popup: Page | undefined
+  for (const until = Date.now() + 15_000; !popup && Date.now() < until; await new Promise((r) => setTimeout(r, 50))) {
+    popup = app.windows().find((w) => !before.has(w) && w.url().endsWith('/screen'))
+  }
+  if (!popup) throw new Error('The popup did not open.')
+  // the popup asked for 500 × 400, but runs at the phone's size, touch and user agent, as the first tab does
+  await popup.waitForSelector('#size:has-text("393x659 touch:true ua:iPhone")')
+  expect(await popup.textContent('#first')).toBe('393x659')
+  await ui.getByRole('button', { name: 'Add a check' }).click()
+  await popup.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  await popup.click('#size')
+  expect(await ui.getByLabel('Must show', { exact: true }).inputValue()).toBe('393x659 touch:true ua:iPhone')
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met')
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Phone popup' })
+  await row.waitFor()
+
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · 1 of 1 checks met")').waitFor()
+})
+
+it('fits a screen bigger than the display into the in-app browser while recording, at its full size', async () => {
+  await tree('All tests').click()
+  await newRecording('Wide screen', site.url + 'screen')
+  await ui.getByRole('dialog').getByLabel('Screen').click()
+  await ui.getByRole('option', { name: 'Custom size…' }).click()
+  await ui.getByRole('dialog').getByLabel('Width (px)').fill('3000')
+  await ui.getByRole('dialog').getByLabel('Height (px)').fill('2000')
+  const { page: browserWin } = await startRecording()
+  // the page lays out at 3000 × 2000, drawn smaller so the whole of it shows in a window the display can take
+  await browserWin.waitForSelector('#size:has-text("3000x2000 touch:false ua:desktop")')
+  const fits = await app.evaluate(({ BrowserWindow, screen }) => {
+    const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Retora – in-app browser')!
+    const b = win.getBounds()
+    const area = screen.getDisplayMatching(b).workArea
+    return b.width <= area.width && b.height <= area.height
+  })
+  expect(fits).toBe(true)
+  // picking in the smaller drawn page still finds the element under the pointer
+  await ui.getByRole('button', { name: 'Add a check' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  // A click as the user makes it, in the window's pixels, where the page is drawn smaller. (Playwright's click
+  // works in the page's own pixels, which the drawing scale doesn't apply to.)
+  const at = await browserWin.evaluate(() => {
+    const r = document.querySelector('#size')!.getBoundingClientRect()
+    return { x: r.x + 20, y: r.y + r.height / 2 }
+  })
+  await app.evaluate(({ BrowserWindow, webContents }, { x, y }) => {
+    const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Retora – in-app browser')!
+    const fit = win.getContentBounds().width / 3000
+    const page = webContents.getAllWebContents().find((w) => w.getURL().endsWith('/screen'))!
+    for (const type of ['mouseDown', 'mouseUp'] as const) page.sendInputEvent({ type, x: Math.round(x * fit), y: Math.round(y * fit), button: 'left', clickCount: 1 })
+  }, at)
+  await expect.poll(() => ui.getByLabel('Must show', { exact: true }).inputValue().catch(() => '')).toBe('3000x2000 touch:false ua:desktop')
+  if (shots) await ui.screenshot({ path: join(shots, '16-wide-recording.png') })
+  await ui.getByRole('button', { name: 'Discard' }).click()
+  await ui.getByRole('button', { name: 'New recording', exact: true }).waitFor()
+})
+
+it('gives a popup the page size it asks for at a desktop screen in the in-app browser, as Chrome does', async () => {
+  await tree('All tests').click()
+  await newRecording('Desktop popup', site.url + 'screen-popup')
+  await ui.getByRole('dialog').getByLabel('Screen').click()
+  await ui.getByRole('option', { name: '1280 × 800' }).click()
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#open')
+  const before = new Set(app.windows())
+  await browserWin.click('#open')
+  let popup: Page | undefined
+  for (const until = Date.now() + 15_000; !popup && Date.now() < until; await new Promise((r) => setTimeout(r, 50))) {
+    popup = app.windows().find((w) => !before.has(w) && w.url().endsWith('/screen'))
+  }
+  if (!popup) throw new Error('The popup did not open.')
+  // window.open asked for width=500,height=400: the page's size, not the window's with its frame
+  await popup.waitForSelector('#first:has-text("x")')
+  expect(await popup.textContent('#first')).toBe('500x400')
+  await ui.getByRole('button', { name: 'Discard' }).click()
+  await ui.getByRole('button', { name: 'New recording', exact: true }).waitFor()
+})

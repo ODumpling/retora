@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { Bell, Braces, CalendarClock, Ellipsis, Eye, Globe, Pencil, Play, Plus, Search, Tag, Trash2, X } from 'lucide-react'
 import { highlightParts, searchedUrl, searchTest, type TestMatch } from '../../../shared/search'
+import { screenLabel } from '../../../shared/screens'
 import { passedOnRetry, stepList } from '../../../shared/steps'
 import { generatedSummary } from '../../../shared/generated'
 import { dayName, describeSchedule, WEEK } from '../../../shared/schedule'
@@ -420,7 +421,8 @@ export function TestsView(props: {
             {placeText ? `${placeText} · ` : ''}
             {plural(t.steps.length, 'step')}
             {checkCount(t) ? ` · ${plural(checkCount(t), 'check')}` : ''}
-            {t.data ? ` · ${plural(t.data.rows.length, 'data row')}` : ''} · {browserLabel(t.browser)} · {formatDate(t.createdAt)}
+            {t.data ? ` · ${plural(t.data.rows.length, 'data row')}` : ''} · {browserLabel(t.browser)}
+            {t.screen ? ` · ${screenLabel(t.screen)}` : ''} · {formatDate(t.createdAt)}
           </div>
           {match?.url && (
             <div className="text-xs [overflow-wrap:anywhere] text-muted-foreground">

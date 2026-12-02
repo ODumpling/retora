@@ -4,7 +4,8 @@ import { isStateMatch, PAGE, PAGE_URL, unknownRandomText } from '../../../shared
 import { GENERATED_NAMES, generatedKind, isUnknownRandom } from '../../../shared/generated'
 import { namesUsed } from '../../../shared/queries'
 import { frameName, runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
-import type { BrowserKind, CheckMatch, Step, TestCase, TestData, TestEdit, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
+import type { BrowserKind, CheckMatch, ScreenSize, Step, TestCase, TestData, TestEdit, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
+import { validateScreen } from '../../../shared/screens'
 import { formatBytes } from '../../../shared/uploads'
 import { api, errorText } from '@/lib/app'
 import { endGroup, historyKey, record, redo, startHistory, undo } from '@/lib/history'
@@ -15,15 +16,26 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { BrowserPicker } from './NewRecording'
+import { BrowserPicker, ScreenPicker } from './NewRecording'
 import { Panel } from './Recording'
 
 const mac = navigator.userAgent.includes('Mac')
+
+/** The test's screen with its fields in the order the editor writes them, so picking it again leaves the test unchanged. */
+function savedScreen(test: TestCase): ScreenSize | null {
+  try {
+    return validateScreen(test.screen) ?? null
+  } catch {
+    return test.screen ?? null // saving says what's wrong with it
+  }
+}
 
 interface Draft {
   name: string
   startUrl: string
   browser: BrowserKind
+  /** The screen size or device the test runs at; null for the browser window's own size. */
+  screen: ScreenSize | null
   noConsoleErrors: boolean
   /** Name of the saved state the test starts from; empty for none. */
   startState: string
@@ -33,7 +45,7 @@ interface Draft {
   rows: { key: number; step: Step }[]
 }
 
-/** Edits a saved test: its name, start URL, browser, the state it starts from, and its steps. */
+/** Edits a saved test: its name, start URL, browser, screen, the state it starts from, and its steps. */
 export function TestEditor(props: {
   test: TestCase
   /** Names of the variables of the test's suite, which typed text and checks can use as `{{name}}`. */
@@ -52,13 +64,14 @@ export function TestEditor(props: {
       name: test.name,
       startUrl: test.startUrl,
       browser: test.browser,
+      screen: savedScreen(test),
       noConsoleErrors: !!test.noConsoleErrors,
       startState: test.startState ?? '',
       data: test.data ?? null,
       rows: test.steps.map((step, key) => ({ key, step }))
     })
   )
-  const { name, startUrl, browser, noConsoleErrors, startState, data, rows } = history.present
+  const { name, startUrl, browser, screen, noConsoleErrors, startState, data, rows } = history.present
   /** Applies an edit. Edits in a row with the same `group` (typing into one field) undo together. */
   const change = (fn: (d: Draft) => Draft, group?: string): void => setHistory((h) => record(h, fn(h.present), group))
   const section = useRef<HTMLElement>(null)
@@ -69,13 +82,14 @@ export function TestEditor(props: {
   /** Files being copied for upload steps; saving waits for them, or the edit would save without them and drop the copies. */
   const [copying, setCopying] = useState(0)
   const [error, setError] = useState('')
-  const edit: TestEdit = { name, startUrl, browser, steps, noConsoleErrors, startState, ...(data ? { data } : {}) }
+  const edit: TestEdit = { name, startUrl, browser, screen, steps, noConsoleErrors, startState, ...(data ? { data } : {}) }
   const dirty =
     JSON.stringify(edit) !==
     JSON.stringify({
       name: test.name,
       startUrl: test.startUrl,
       browser: test.browser,
+      screen: savedScreen(test),
       steps: test.steps,
       noConsoleErrors: !!test.noConsoleErrors,
       startState: test.startState ?? '',
@@ -201,6 +215,10 @@ export function TestEditor(props: {
           <div className="flex flex-col gap-1.5">
             <span className="text-[13px] font-semibold">Browser</span>
             <BrowserPicker value={browser} onChange={(b) => change((d) => ({ ...d, browser: b }))} />
+          </div>
+          <div className="@3xl:col-span-3">
+            {/* Typing a custom width or height undoes as one edit, as typing into a text field does. */}
+            <ScreenPicker value={screen ?? undefined} onChange={(s, typing) => change((d) => ({ ...d, screen: s ?? null }), typing && `screen-${typing}`)} />
           </div>
           <Field
             label="Start from"

@@ -4,6 +4,20 @@ export type { GeneratedValue }
 
 export type BrowserKind = 'chrome' | 'msedge' | 'inapp'
 
+/** The size a test's page runs at, and the phone or tablet it emulates, if any. */
+export interface ScreenSize {
+  /** Viewport in CSS pixels. */
+  width: number
+  height: number
+  /** The device emulated, such as "iPhone 15"; missing for a plain window size. */
+  device?: string
+  /** Device pixel ratio. Missing means 1. */
+  scale?: number
+  /** A phone or tablet: touch, the page's mobile viewport meta tag, and `userAgent`. */
+  mobile?: boolean
+  userAgent?: string
+}
+
 /** A language a test can be exported to, as a script to run from the command line. */
 export type ScriptLanguage = 'node' | 'python' | 'dotnet'
 
@@ -362,6 +376,8 @@ export interface TestCase {
   groupId?: string
   startUrl: string
   browser: BrowserKind
+  /** Screen size or device the test records and replays at. Missing: the browser's own window size. */
+  screen?: ScreenSize
   steps: Step[]
   capture: CaptureOptions
   /**
@@ -461,6 +477,8 @@ export interface Report {
   generated?: GeneratedValue[]
   /** The row of the test's data a replay ran with; missing for a test without data. */
   row?: DataRow
+  /** The screen size or device the run used; for a test without one, the size the browser had. Missing in older reports. */
+  screen?: ScreenSize
   screenshot?: string // base64 PNG
   /** Screencast of the run; written to report.html only. Unreached replay steps have `at: 0`. */
   frames?: Frame[]
@@ -502,6 +520,8 @@ export interface RecordStartRequest {
   place?: TestPlace
   startUrl: string
   browser: BrowserKind
+  /** Screen size or device to record at; missing for the browser's own size. */
+  screen?: ScreenSize
   capture: CaptureOptions
   /** Saved state to start from; the test keeps starting from it. */
   startState?: string
@@ -524,6 +544,8 @@ export interface TestEdit {
   name: string
   startUrl: string
   browser: BrowserKind
+  /** Missing or null: the browser's own size. */
+  screen?: ScreenSize | null
   steps: Step[]
   noConsoleErrors?: boolean
   /** Saved state to start from; missing to start from an empty browser. */

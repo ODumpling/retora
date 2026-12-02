@@ -5,8 +5,9 @@ import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { generatedKind, isUnknownRandom, type GeneratedKind } from '../shared/generated'
 import { rowValues } from '../shared/data'
 import { startsWithOrigin } from './urls'
-import type { BoxPoint, BrowserKind, ScriptLanguage, Step, SuiteVariable, TestCase, TestEnvironment, UploadFile } from '../shared/types'
+import type { BoxPoint, BrowserKind, ScreenSize, ScriptLanguage, Step, SuiteVariable, TestCase, TestEnvironment, UploadFile } from '../shared/types'
 import { SCROLL_GROWTH_WAIT_MS, SCROLL_TO_SOURCE, scrollOffset } from '../shared/scroll'
+import { POPUP_FULL_SCREEN, screenLabel } from '../shared/screens'
 
 export type { ScriptLanguage }
 
@@ -88,6 +89,8 @@ interface Plan {
   /** Origin of the site the test was recorded on; null when it opens a file. */
   site: string | null
   browser: 'chrome' | 'msedge'
+  /** Screen size or device the page runs at; missing for the window's own size (headless: 1280 × 800). */
+  screen?: ScreenSize
   /** `wait`: the step's own wait time in ms, if it has one. */
   steps: { n: number; title: string; op: Op; wait?: number }[]
   /** How to answer each dialog the page shows, by the number of its step. */
@@ -262,6 +265,7 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     file: scriptFileName(test.name, lang),
     site,
     browser: test.browser === 'msedge' ? 'msedge' : 'chrome',
+    ...(test.screen ? { screen: test.screen } : {}),
     steps,
     dialogs,
     readsOnly: test.steps.flatMap((s, i) => (readsOnly(s) ? [i + 1] : [])),
@@ -330,6 +334,7 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
     `${p.name}`,
     `Exported from Retora. Recorded in ${recordedIn}${p.site ? ` on ${p.site}` : ''}.`,
     `${p.steps.length} step${p.steps.length === 1 ? '' : 's'}${p.checks ? `, ${p.checks} check${p.checks === 1 ? '' : 's'}` : ''}.`,
+    ...(p.screen ? [screenLine(p.screen)] : []),
     '',
     ...run.how,
     '',
@@ -422,6 +427,17 @@ const GENERATED_DOC = 'Values made up as the run starts, used as {{name}}, and t
 
 /** A word for a POSIX shell, quoted when it needs to be. */
 const shellWord = (s: string): string => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`)
+/** Above the script that opens popups full screen, as Retora does on a phone or tablet. */
+const POPUP_COMMENT = {
+  '//': '// On a phone or tablet a popup opens full screen, whatever size it asks for, as in Retora.',
+  '#': '# On a phone or tablet a popup opens full screen, whatever size it asks for, as in Retora.'
+}
+
+/** The header's note of the screen the test runs at. */
+function screenLine(s: ScreenSize): string {
+  if (!s.device) return `Runs at ${screenLabel(s)}${s.scale ? `, scale ${s.scale}` : ''}.`
+  return `Runs as ${s.device}: ${s.width} × ${s.height}${s.scale ? `, scale ${s.scale}` : ''}${s.mobile ? ', touch' : ''}${s.userAgent ? ', its user agent' : ''}.`
+}
 
 function usage(p: Plan, lang: ScriptLanguage): string {
   return [`Usage: ${RUN[lang](p.file).usage}`, '', 'Options:', ...optionLines(p)].join('\n')
@@ -521,6 +537,31 @@ const camel = (name: string): string => name.replace(/_([a-z])/g, (_m, c: string
 const VARIABLES_DOC = 'Variables the steps use as {{name}}: the environment variable that sets each, and its value on the recorded site'
 const pascal = (name: string): string => camel(name).replace(/^[a-z]/, (c) => c.toUpperCase())
 
+function nodePageOptions(s: ScreenSize | undefined): string {
+  if (!s) return '{ viewport: options.headed ? null : { width: 1280, height: 800 } }'
+  const o = [`viewport: { width: ${s.width}, height: ${s.height} }`]
+  if (s.scale) o.push(`deviceScaleFactor: ${s.scale}`)
+  if (s.mobile) o.push('isMobile: true', 'hasTouch: true')
+  if (s.userAgent) o.push(`userAgent: ${lit(s.userAgent)}`)
+  return `{ ${o.join(', ')} }`
+}
+
+function pythonPageOptions(s: ScreenSize): string {
+  const o = [`viewport={"width": ${s.width}, "height": ${s.height}}`]
+  if (s.scale) o.push(`device_scale_factor=${s.scale}`)
+  if (s.mobile) o.push('is_mobile=True', 'has_touch=True')
+  if (s.userAgent) o.push(`user_agent=${lit(s.userAgent)}`)
+  return o.join(', ')
+}
+
+function dotnetPageOptions(s: ScreenSize): string {
+  const o = [`ViewportSize = new ViewportSize { Width = ${s.width}, Height = ${s.height} }`]
+  if (s.scale) o.push(`DeviceScaleFactor = ${s.scale}f`)
+  if (s.mobile) o.push('IsMobile = true', 'HasTouch = true')
+  if (s.userAgent) o.push(`UserAgent = ${lit(s.userAgent)}`)
+  return `new BrowserNewPageOptions { ${o.join(', ')} }`
+}
+
 function nodeScript(p: Plan, recordedIn: string): string {
   const steps = body(p, {
     await: 'await ',
@@ -576,7 +617,9 @@ const options = parseArgs(process.argv.slice(2))
 const secrets = readSecrets()
 const playwright = loadPlaywright()
 const browser = await launch()
-const page = await browser.newPage({ viewport: options.headed ? null : { width: 1280, height: 800 } })
+const page = await browser.newPage(${nodePageOptions(p.screen)})${p.screen?.mobile ? `
+${POPUP_COMMENT['//']}
+await page.context().addInitScript(${lit(POPUP_FULL_SCREEN)})` : ''}
 page.setDefaultTimeout(ACTION_TIMEOUT)${p.files.length ? "\npage.on('filechooser', () => {}) // upload steps choose the files, so no file chooser opens" : ''}
 /** Requests the page made, for network checks, and when the last action began. */
 const requests = []
@@ -1173,11 +1216,15 @@ def main():
             name = {"chrome": "Google Chrome", "msedge": "Microsoft Edge"}.get(options.browser, "Chromium")
             print(f"Could not start {name}. Is it installed? Try --browser chromium. ({first_line(err)})", file=sys.stderr)
             return 2
-        if options.headed:
-            page = browser.new_page(no_viewport=True)
-        else:
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
-        page.set_default_timeout(ACTION_TIMEOUT * 1000)${p.files.length ? '\n        page.on("filechooser", lambda chooser: None)  # upload steps choose the files, so no file chooser opens' : ''}
+${indent(
+          p.screen
+            ? `page = browser.new_page(${pythonPageOptions(p.screen)})`
+            : 'if options.headed:\n    page = browser.new_page(no_viewport=True)\nelse:\n    page = browser.new_page(viewport={"width": 1280, "height": 800})',
+          '        '
+        )}
+${p.screen?.mobile ? `        ${POPUP_COMMENT['#']}
+        page.context.add_init_script(script=${lit(POPUP_FULL_SCREEN)})
+` : ''}        page.set_default_timeout(ACTION_TIMEOUT * 1000)${p.files.length ? '\n        page.on("filechooser", lambda chooser: None)  # upload steps choose the files, so no file chooser opens' : ''}
         watch_requests()
         page.on("dialog", answer_dialog)
         try:
@@ -1836,10 +1883,16 @@ catch (PlaywrightException e)
     Console.Error.WriteLine($"Could not start {label}. Is it installed? Try --browser chromium. ({FirstLine(e)})");
     return 2;
 }
-var page = await browser.NewPageAsync(headed
+var page = await browser.NewPageAsync(${
+  p.screen
+    ? dotnetPageOptions(p.screen)
+    : `headed
     ? new BrowserNewPageOptions { ViewportSize = ViewportSize.NoViewport }
-    : new BrowserNewPageOptions { ViewportSize = new ViewportSize { Width = 1280, Height = 800 } });
-page.SetDefaultTimeout(ActionTimeout);${p.files.length ? '\npage.FileChooser += (_, _) => { }; // upload steps choose the files, so no file chooser opens' : ''}
+    : new BrowserNewPageOptions { ViewportSize = new ViewportSize { Width = 1280, Height = 800 } }`
+});
+${p.screen?.mobile ? `${POPUP_COMMENT['//']}
+await page.Context.AddInitScriptAsync(${lit(POPUP_FULL_SCREEN)});
+` : ''}page.SetDefaultTimeout(ActionTimeout);${p.files.length ? '\npage.FileChooser += (_, _) => { }; // upload steps choose the files, so no file chooser opens' : ''}
 // Requests the page made, for network checks, and when the last action began (ms on runClock).
 var requests = new List<SeenRequest>();
 var runClock = Stopwatch.StartNew();

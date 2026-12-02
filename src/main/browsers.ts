@@ -1,5 +1,6 @@
 import { chromium, type BrowserContext, type CDPSession, type Dialog, type Frame, type Page } from 'playwright-core'
-import type { BrowserKind } from '../shared/types'
+import { POPUP_FULL_SCREEN } from '../shared/screens'
+import type { BrowserKind, ScreenSize } from '../shared/types'
 import type { CdpSession } from './cdp'
 
 /** A tab or popup the page opened, such as a sign-in window. */
@@ -39,6 +40,8 @@ export interface LaunchOptions {
   headless: boolean
   /** For a replay: a dialog nobody answers is dismissed, as no user is there to answer it. */
   replay?: boolean
+  /** Screen size or device the page runs at; by default the window's own size (headless: HEADLESS_VIEWPORT). */
+  screen?: ScreenSize
 }
 
 /**
@@ -80,7 +83,7 @@ export function closedTab(): Pick<BrowserTab, 'session' | 'onClosed'> {
 /** Launches the user's installed Chrome or Edge. */
 export async function launchExternal(
   channel: 'chrome' | 'msedge',
-  opts: { headless?: boolean; replay?: boolean } = {}
+  opts: { headless?: boolean; replay?: boolean; screen?: ScreenSize } = {}
 ): Promise<BrowserHandle> {
   let browser
   try {
@@ -89,7 +92,21 @@ export async function launchExternal(
     const name = channel === 'chrome' ? 'Google Chrome' : 'Microsoft Edge'
     throw new Error(`Could not start ${name}. Is it installed? (${(err as Error).message.split('\n')[0]})`)
   }
-  const context = await browser.newContext({ viewport: opts.headless ? HEADLESS_VIEWPORT : null })
+  const { screen } = opts
+  const context = await browser.newContext(
+    screen
+      ? {
+          viewport: { width: screen.width, height: screen.height },
+          deviceScaleFactor: screen.scale ?? 1,
+          isMobile: !!screen.mobile,
+          hasTouch: !!screen.mobile,
+          ...(screen.userAgent ? { userAgent: screen.userAgent } : {})
+        }
+      : { viewport: opts.headless ? HEADLESS_VIEWPORT : null }
+  )
+  // On a phone or tablet a popup opens full screen, whatever size window.open asks for. Without the size, Playwright
+  // opens it at the test's screen from its first script; with it, at the size asked for.
+  if (screen?.mobile) await context.addInitScript(POPUP_FULL_SCREEN)
   const page = await context.newPage()
   // Playwright dismisses dialogs nobody listens for. Leave them to the user while recording and to the replayer,
   // in every tab; listening on the context catches a popup's dialog before Playwright has announced the popup.
@@ -258,4 +275,55 @@ export class Tabs {
   isClosed(index: number): boolean {
     return this.tabs[index]?.closed ?? false
   }
+}
+
+/**
+ * Makes the page run at the screen size, emulating a phone or tablet if it is one. Lasts across navigations.
+ * For browsers Retora drives through CDP alone (the in-app browser); Playwright does this for Chrome and Edge.
+ */
+export async function emulateScreen(session: CdpSession, screen: ScreenSize, fit = 1): Promise<void> {
+  const mobile = !!screen.mobile
+  // One touch point, as Playwright gives Chrome and Edge.
+  const touch = { enabled: true, maxTouchPoints: 1 }
+  // The size last: a page that has loaded already reads the rest again when it resizes.
+  if (screen.userAgent) {
+    await session.send('Emulation.setUserAgentOverride', { userAgent: screen.userAgent, userAgentMetadata: userAgentMetadata(screen.userAgent, mobile) })
+  }
+  if (mobile) {
+    await session.send('Emulation.setTouchEmulationEnabled', touch)
+    // Cross-site iframes run in processes of their own, which take touch separately (their size is the page's).
+    session.onFrameSession?.((frame) => void frame.send('Emulation.setTouchEmulationEnabled', touch).catch(() => undefined))
+  }
+  const portrait = screen.height >= screen.width
+  await session.send('Emulation.setDeviceMetricsOverride', {
+    width: screen.width,
+    height: screen.height,
+    deviceScaleFactor: screen.scale ?? 1,
+    mobile,
+    screenWidth: screen.width,
+    screenHeight: screen.height,
+    // Drawn smaller to fit a window that can't take the whole screen; the page still lays out at its size.
+    ...(fit < 1 ? { scale: fit } : {}),
+    // As Playwright sets it for Chrome and Edge, so a page sees the same device in every browser.
+    ...(mobile ? { screenOrientation: portrait ? { type: 'portraitPrimary', angle: 0 } : { type: 'landscapePrimary', angle: 90 } } : {})
+  })
+}
+
+/** What navigator.userAgentData says for a user agent, worked out as Playwright does for Chrome and Edge. */
+export function userAgentMetadata(
+  ua: string,
+  mobile: boolean
+): { mobile: boolean; model: string; architecture: string; platform: string; platformVersion: string } {
+  const metadata = { mobile, model: '', architecture: 'x86', platform: 'Windows', platformVersion: '' }
+  const android = /Android (\d+(\.\d+)?(\.\d+)?)/.exec(ua)
+  const ios = /iPhone OS (\d+(_\d+)?)/.exec(ua) ?? /iPad; CPU OS (\d+(_\d+)?)/.exec(ua)
+  const mac = /Mac OS X (\d+(_\d+)?(_\d+)?)/.exec(ua)
+  const windows = /Windows\D+(\d+(\.\d+)?(\.\d+)?)/.exec(ua)
+  if (android) Object.assign(metadata, { platform: 'Android', platformVersion: android[1], architecture: 'arm' })
+  else if (ios) Object.assign(metadata, { platform: 'iOS', platformVersion: ios[1], architecture: 'arm' })
+  else if (mac) Object.assign(metadata, { platform: 'macOS', platformVersion: mac[1], ...(ua.includes('Intel') ? {} : { architecture: 'arm' }) })
+  else if (windows) Object.assign(metadata, { platform: 'Windows', platformVersion: windows[1] })
+  else if (ua.toLowerCase().includes('linux')) metadata.platform = 'Linux'
+  if (ua.includes('ARM')) metadata.architecture = 'arm'
+  return metadata
 }

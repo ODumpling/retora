@@ -17,6 +17,7 @@ import { NOT_FOUND } from '../src/shared/checks'
 import { keptReplay } from '../src/shared/data'
 import { bindQuery } from '../src/shared/queries'
 import { describeStep } from '../src/shared/steps'
+import { DEVICES } from '../src/shared/screens'
 import { iframeSelector } from '../src/main/frames'
 import { locatorKit } from '../src/main/locatorKit'
 import type { DbConfig, Step, TestCase } from '../src/shared/types'
@@ -38,7 +39,7 @@ describe('record → judge → replay in Chrome', () => {
   const controller = (queries?: (db: DbConfig) => QueryRunner, channel: 'chrome' | 'msedge' = 'chrome'): Controller =>
     new Controller(
       store,
-      async () => (lastHandle = await launchExternal(channel, { headless: true })),
+      async (_kind, opts) => (lastHandle = await launchExternal(channel, { headless: true, screen: opts.screen })),
       () => undefined,
       queries
     )
@@ -3044,4 +3045,116 @@ describe('record → judge → replay in Chrome', () => {
     expect(() => validateEdit({ ...edit, startState: 'Ada' })).toThrow('A test that opens a file can’t save or start from a state.')
     expect(validateEdit(edit).startState).toBeUndefined()
   })
+  const sizeCheck = (expected: string): Step => ({ type: 'check', selector: '#size', expected, match: 'equals', at: 0 })
+
+  it('records and replays at the test’s device', async () => {
+    const c = controller()
+    const iphone = DEVICES.find((d) => d.device === 'iPhone 15')!
+    await c.startRecording({ name: 'On a phone', startUrl: site.url + 'screen', browser: 'chrome', screen: iphone, capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#size:has-text("x")')
+    expect(await page.textContent('#size')).toBe('393x659 touch:true ua:iPhone')
+    expect(await page.textContent('#device')).toBe('portrait-primary mobile:true')
+    expect(await page.textContent('#hints')).toBe('?1 "iOS"')
+    await page.click('#go')
+    const recorded = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (recorded.kind !== 'test') throw new Error('expected a test')
+    expect(recorded.test.screen).toEqual(iphone)
+
+    // the replay runs at the same device; a check sees the phone's size
+    const test = await store.getTest(recorded.test.id)
+    await store.saveTest({ ...test, steps: [...test.steps, sizeCheck('393x659 touch:true ua:iPhone')] })
+    expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+  })
+
+  it('runs a popup the page opens at the test’s device too', async () => {
+    const c = controller()
+    const test = {
+      id: Store.newId(),
+      name: 'Phone popup',
+      startUrl: site.url + 'screen-popup',
+      browser: 'chrome' as const,
+      screen: DEVICES.find((d) => d.device === 'iPhone 15'),
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate' as const, url: site.url + 'screen-popup', at: 0 },
+        { type: 'click' as const, selector: '#open', at: 0 },
+        { ...sizeCheck('393x659 touch:true ua:iPhone'), tab: 1 },
+        // it opened at that size, not the 500 × 400 it asked for
+        { type: 'check' as const, selector: '#first', expected: '393x659', match: 'equals' as const, at: 0, tab: 1 }
+      ]
+    }
+    await store.saveTest(test)
+    expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 2, total: 2 } })
+  })
+
+  it('notes the size a recording had in its report, even once its browser has closed', async () => {
+    const recorded: Step[] = []
+    const c = new Controller(
+      store,
+      async () => (lastHandle = await launchExternal('chrome', { headless: true })),
+      (channel, step) => channel === 'record:step' && recorded.push(step as Step)
+    )
+    await c.startRecording({ name: 'Closed early', startUrl: site.url + 'screen', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#size:has-text("x")')
+    await page.click('#go')
+    await expect.poll(() => recorded.some((s) => s.type === 'click')).toBe(true)
+    await lastHandle!.close()
+    const result = await c.finishRecording({ verdict: 'fail', qaNote: 'Closed' })
+    if (result.kind !== 'report') throw new Error('expected a report')
+    const report = JSON.parse(await readFile(join(dir, 'reports', result.report.id, 'report.json'), 'utf8'))
+    expect(report.screenshot).toBeUndefined()
+    expect(report.screen).toEqual({ width: 1280, height: 800 })
+
+    // with no step to measure, the size the page had as recording began
+    await c.startRecording({ name: 'Closed at once', startUrl: site.url + 'screen', browser: 'chrome', capture: { network: false, database: null } })
+    await lastHandle!.page!.waitForSelector('#size:has-text("x")')
+    await lastHandle!.close()
+    const early = await c.finishRecording({ verdict: 'fail', qaNote: 'Closed' })
+    if (early.kind !== 'report') throw new Error('expected a report')
+    expect(JSON.parse(await readFile(join(dir, 'reports', early.report.id, 'report.json'), 'utf8')).screen).toEqual({ width: 1280, height: 800 })
+  })
+
+  it('replays at an edited screen size, and reports the size used', async () => {
+    const c = controller()
+    const test = {
+      id: Store.newId(),
+      name: 'Sized',
+      startUrl: site.url + 'screen',
+      browser: 'chrome' as const,
+      screen: DEVICES.find((d) => d.device === 'iPhone 15'),
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [{ type: 'navigate' as const, url: site.url + 'screen', at: 0 }, sizeCheck('wide')]
+    }
+    await store.saveTest(test)
+    const report = async (id: string): Promise<{ json: { screen?: unknown }; html: string }> => ({
+      json: JSON.parse(await readFile(join(dir, 'reports', id, 'report.json'), 'utf8')),
+      html: await readFile(join(dir, 'reports', id, 'report.html'), 'utf8')
+    })
+
+    // a failing replay's report names the device
+    const phone = await c.replayTest(test.id)
+    expect(phone.error).toContain('it showed “393x659 touch:true ua:iPhone”')
+    const r1 = await report(phone.reportId!)
+    expect(r1.json.screen).toEqual(test.screen)
+    expect(r1.html).toContain('iPhone 15 (393 × 659)')
+
+    // a plain window size, set in the editor
+    const edit = { name: test.name, startUrl: test.startUrl, browser: 'chrome' as const, steps: test.steps }
+    await c.updateTest(test.id, { ...edit, screen: { width: 1024, height: 700 } })
+    const sized = await c.replayTest(test.id)
+    expect(sized.error).toContain('it showed “1024x700 touch:false ua:desktop”')
+    expect((await report(sized.reportId!)).html).toContain('1024 × 700 screen')
+
+    // without one, the report notes the size the browser had
+    await c.updateTest(test.id, { ...edit, screen: null })
+    expect((await store.getTest(test.id)).screen).toBeUndefined()
+    const unsized = await c.replayTest(test.id)
+    const r3 = await report(unsized.reportId!)
+    expect(r3.json.screen).toEqual({ width: 1280, height: 800 })
+    expect(r3.html).toContain('1280 × 800 screen')
+  }, 120_000)
 })

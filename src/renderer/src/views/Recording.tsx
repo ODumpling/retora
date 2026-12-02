@@ -1,3 +1,4 @@
+import { screenLabel } from '../../../shared/screens'
 import { useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { ArrowLeft, ArrowRight, ArrowLeftRight, Check, CircleAlert, Database, FileText, Link, ScanLine, X } from 'lucide-react'
 import {
@@ -151,7 +152,13 @@ export function RecordingView(props: {
           )}
         </div>
         <p className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
-          <span>{browserLabel(session.browser)}</span>·<span>Network requests: {session.capture.network ? 'on' : 'off'}</span>·
+          <span>{browserLabel(session.browser)}</span>·
+          {session.screen && (
+            <>
+              <span>Screen: {screenLabel(session.screen)}</span>·
+            </>
+          )}
+          <span>Network requests: {session.capture.network ? 'on' : 'off'}</span>·
           <span>Database snapshot: {session.capture.database ? 'on' : 'off'}</span>
           {session.startState && (
             <>
