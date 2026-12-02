@@ -16,7 +16,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { draftsKey, fromDrafts, MocksEditor, toDraft, type MockDraft } from './MocksEditor'
+import { draftsKey, fromDrafts, MocksEditor, savedDrafts, type MockDraft } from './MocksEditor'
 import { BrowserPicker, ScreenPicker } from './NewRecording'
 import { Panel } from './Recording'
 
@@ -72,12 +72,12 @@ export function TestEditor(props: {
       startState: test.startState ?? '',
       data: test.data ?? null,
       rows: test.steps.map((step, key) => ({ key, step })),
-      mocks: (test.mocks ?? []).map(toDraft)
+      mocks: savedDrafts(test)
     })
   )
   const { name, startUrl, browser, screen, noConsoleErrors, startState, data, rows, mocks } = history.present
   /** The saved mocks as the editor shows them, to tell whether they changed. */
-  const [savedMocks] = useState(() => draftsKey((test.mocks ?? []).map(toDraft)))
+  const [savedMocks] = useState(() => draftsKey(savedDrafts(test)))
   // Kept between renders: bodies can be large, and the editor renders on each keystroke.
   const mocksKey = useMemo(() => draftsKey(mocks), [mocks])
   /** Applies an edit. Edits in a row with the same `group` (typing into one field) undo together. */

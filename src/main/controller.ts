@@ -1045,7 +1045,7 @@ export class Controller {
             throw err
           })
         : undefined
-      handle = await this.launch(test.browser, { headless: !visible, replay: true, screen: test.screen })
+      handle = await this.launch(test.browser, { headless: !visible, replay: true, screen: test.screen, ...(test.mocks?.length ? { blockServiceWorkers: true } : {}) })
       // Without a screen setting, the size the browser opened at, for the report should the page stop answering.
       if (!test.screen) {
         viewport = positiveSize(

@@ -145,7 +145,9 @@ const VALUE_OPTIONS = new Set([
   '-A', '--user-agent', '-b', '--cookie', '-c', '--cookie-jar', '-d', '--data', '--data-raw', '--data-binary', '--data-ascii',
   '--data-urlencode', '--json', '-e', '--referer', '-F', '--form', '--form-string', '-H', '--header', '-o', '--output', '-u', '--user',
   '-x', '--proxy', '-X', '--request', '--url', '-T', '--upload-file', '-m', '--max-time', '--connect-timeout', '-w', '--write-out',
-  '-r', '--range', '-E', '--cert', '--key', '--cacert', '--resolve', '--retry', '-K', '--config', '--limit-rate', '-y', '-Y', '-z'
+  '-r', '--range', '-E', '--cert', '--key', '--cacert', '--resolve', '--retry', '-K', '--config', '--limit-rate', '-y', '-Y', '-z',
+  '-D', '--dump-header', '-U', '--proxy-user', '-C', '--continue-at', '--socks5', '--socks5-hostname', '--url-query', '--connect-to',
+  '--max-redirs', '--interface', '-P', '--ftp-port', '-Q', '--quote', '-t', '--telnet-option', '--trace', '--trace-ascii', '--stderr'
 ])
 const DATA_OPTIONS = new Set(['-d', '--data', '--data-raw', '--data-binary', '--data-ascii', '--data-urlencode', '--json', '-F', '--form', '--form-string'])
 
@@ -160,7 +162,12 @@ export function parseCurl(command: string): { method: string; url: string } {
   const urls: string[] = []
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]
-    const long = /^(--[a-z][a-z-]*)(?:=(.*))?$/s.exec(arg)
+    // After --, every word is a URL.
+    if (arg === '--') {
+      urls.push(...args.slice(i + 1))
+      break
+    }
+    const long = /^(--[a-z\d][a-z\d.-]*)(?:=(.*))?$/s.exec(arg)
     if (long) opts.push([long[1], long[2] ?? (VALUE_OPTIONS.has(long[1]) ? args[++i] : undefined)])
     else if (/^-[A-Za-z]/.test(arg)) {
       for (let j = 1; j < arg.length; j++) {
@@ -172,15 +179,17 @@ export function parseCurl(command: string): { method: string; url: string } {
         opts.push([opt, j + 1 < arg.length ? arg.slice(j + 1) : args[++i]])
         break
       }
-    } else urls.push(arg)
+    } else if (!arg.startsWith('-') || arg === '-') urls.push(arg)
+    // Other options, such as -4 or -#, take no value.
   }
   let method: string | undefined
   let url = urls[0]
   let head = false
   let get = false
   let upload = false
-  /** What -d and the like send, as -G adds it to the query. */
+  /** What -d and the like send, as -G adds it to the query; and what --url-query adds to it anyway. */
   const data: string[] = []
+  const query: string[] = []
   let sends = false
   for (const [opt, value = ''] of opts) {
     if (opt === '-X' || opt === '--request') method = value
@@ -188,19 +197,24 @@ export function parseCurl(command: string): { method: string; url: string } {
     else if (opt === '-I' || opt === '--head') head = true
     else if (opt === '-G' || opt === '--get') get = true
     else if (opt === '-T' || opt === '--upload-file') upload = true
-    else if (DATA_OPTIONS.has(opt)) {
+    else if (opt === '--url-query') {
+      // Read from a file (@file or name@file): its content isn't in the command.
+      if (!/^[^=]*@/.test(value)) query.push(value.startsWith('+') ? value.slice(1) : urlEncoded(value))
+    } else if (DATA_OPTIONS.has(opt)) {
       sends = true
-      if (opt === '--data-urlencode') data.push(urlEncoded(value))
-      else if (!['-F', '--form', '--form-string', '--json'].includes(opt) && !value.startsWith('@')) data.push(value)
+      if (opt === '--data-urlencode') {
+        if (!/^[^=]*@/.test(value)) data.push(urlEncoded(value))
+      } else if (!['-F', '--form', '--form-string', '--json'].includes(opt) && !value.startsWith('@')) data.push(value)
     }
   }
   if (!url) throw new Error('That curl command has no URL.')
   const scheme = /^[a-z][a-z\d+.-]*:\/\//i.test(url) ? url : `http://${url}` // curl's own default
   let full = mockUrl(scheme)
   // With -G, curl sends the data in the query instead of a body.
-  if (get && data.length) {
+  const added = [...query, ...(get ? data : [])]
+  if (added.length) {
     const u = new URL(full)
-    u.search = [u.search.slice(1), ...data].filter(Boolean).join('&')
+    u.search = [u.search.slice(1), ...added].filter(Boolean).join('&')
     full = u.toString()
   }
   const fallback = head ? 'HEAD' : upload ? 'PUT' : sends && !get ? 'POST' : 'GET'
@@ -300,7 +314,7 @@ function ansiEscape(c: string): string {
 
 /** Headers as “Name: value” lines, for editing. */
 export function headerLines(headers: MockHeader[]): string {
-  return headers.map((h) => `${h.name}: ${h.value}`).join('\n')
+  return headers.map((h) => `${h.name ?? ''}: ${h.value ?? ''}`).join('\n')
 }
 
 /** Headers from “Name: value” lines; blank lines are skipped. */

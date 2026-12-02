@@ -92,6 +92,7 @@ function requestsHtml(r: Report): string {
 
 /** How a mock answered a request: its status or a network error, and any delay. */
 export function mockOutcome(m: MockedRequest): string {
+  if (m.pending) return `no answer yet (delayed ${m.delayMs} ms)`
   const what = m.failed ? 'network error' : String(m.status)
   return m.delayMs ? `${what} after ${m.delayMs} ms` : what
 }

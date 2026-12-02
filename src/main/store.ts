@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/p
 import { basename, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { escapeRandomNames, isValidName, variableEnvName } from '../shared/checks'
+import { normalizedMocks } from '../shared/mocks'
 import { isUnmet } from '../shared/requests'
 import { validateSchedule } from '../shared/schedule'
 import {
@@ -988,7 +989,8 @@ function sameRun(a: RunFields, b: RunFields): boolean {
     JSON.stringify(a.data) === JSON.stringify(b.data) &&
     sortedJson(a.screen ?? null) === sortedJson(b.screen ?? null) &&
     // A replay with other mocked responses saw other answers.
-    sortedJson(a.mocks ?? []) === sortedJson(b.mocks ?? []) &&
+    // As replay reads them, so saving a hand-written test's mocks in the editor's form keeps its history.
+    sortedJson(normalizedMocks(a.mocks)) === sortedJson(normalizedMocks(b.mocks)) &&
     // The editor rebuilds each step, so its fields can come in another order than the recorder wrote them.
     sortedJson(a.steps) === sortedJson(b.steps)
   )

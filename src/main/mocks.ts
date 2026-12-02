@@ -61,37 +61,37 @@ export class ResponseMocks {
     let fetching: Promise<unknown> = Promise.resolve()
     if (!this.routed) {
       session.on('Fetch.requestPaused', (p: Paused) => void this.answer(session, p))
-      // Only mocked URLs pause; the method is checked when they do.
-      const patterns = [...new Set(this.mocks.map((m) => m.url))].map((url) => ({ urlPattern: urlPattern(url), requestStage: 'Request' }))
+      // Requests to the mocked sites pause, and are matched as findMock reads them: the browser can write a URL
+      // differently from mockUrl (say, a quote in the query), which an exact pattern would let past.
+      const origins = [...new Set(this.mocks.map((m) => new URL(m.url).origin))]
+      const patterns = origins.map((origin) => ({ urlPattern: `${urlPattern(origin)}/*`, requestStage: 'Request' }))
       fetching = session.send('Fetch.enable', { patterns })
     }
     session.onFrameSession?.((frame) => void this.add(frame).catch(() => undefined))
-    const bypass = session
-      .send('Network.enable')
-      .then(() => session.send('Network.setBypassServiceWorker', { bypass: true }))
-      .catch(() => undefined)
-    await Promise.all([fetching, bypass])
+    // Sent together, as the browser takes commands in order: no gap for a service worker to answer in.
+    const bypass = [session.send('Network.enable'), session.send('Network.setBypassServiceWorker', { bypass: true })].map((p) => p.catch(() => undefined))
+    await Promise.all([fetching, ...bypass])
   }
 
   /**
-   * The mock for a request, noted as answered, with how to note that the browser refused its answer; undefined if
-   * none answers it.
+   * The mock for a request, noted as answered, with how to note how the answer went; undefined if none answers it.
+   * A delayed answer is pending until it's given, so a report made while the request still waits says so.
    */
-  private hit(method: string, url: string): { mock: MockResponse; refused: () => void } | undefined {
+  private hit(method: string, url: string): { mock: MockResponse; answered: () => void; refused: () => void } | undefined {
     const mock = findMock(this.mocks, method, url)
     if (!mock) return undefined
-    // Kept before any delay, so a report made while the request still waits lists it.
-    const hit: MockedRequest = {
-      method: mock.method,
-      url: mock.url,
-      at: Date.now(),
-      ...(mock.fail ? { failed: true } : { status: mock.status }),
-      ...(mock.delayMs ? { delayMs: mock.delayMs } : {})
-    }
+    const outcome = mock.fail ? { failed: true } : { status: mock.status }
+    const hit: MockedRequest = { method: mock.method, url: mock.url, at: Date.now(), ...(mock.delayMs ? { delayMs: mock.delayMs, pending: true } : outcome) }
     this.hits.push(hit)
     return {
       mock,
+      answered: () => {
+        delete hit.pending
+        Object.assign(hit, outcome)
+      },
+      // The page or browser went away while the request waited, or the browser refused the answer.
       refused: () => {
+        delete hit.pending
         delete hit.status
         hit.failed = true
       }
@@ -105,9 +105,10 @@ export class ResponseMocks {
       if (!hit) return await route.fallback()
       const { mock } = hit
       if (mock.delayMs) await sleep(mock.delayMs)
-      if (mock.fail) return await route.abort('failed')
       // Playwright adds the CORS headers a cross-site request needs, unless the mock sets its own.
-      await route.fulfill({ status: mock.status, headers: headerObject(mock.headers), body: Buffer.from(mock.body, mock.base64 ? 'base64' : 'utf8') })
+      if (mock.fail) await route.abort('failed')
+      else await route.fulfill({ status: mock.status, headers: headerObject(mock.headers), body: Buffer.from(mock.body, mock.base64 ? 'base64' : 'utf8') })
+      hit.answered()
     } catch {
       // The page or browser went away while the request waited, or the browser refused the answer: fail the
       // request rather than leave it waiting, and don't report it as answered.
@@ -130,13 +131,16 @@ export class ResponseMocks {
       }
       const { mock } = hit
       if (mock.delayMs) await sleep(mock.delayMs)
-      if (mock.fail) return await s.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' })
-      await s.send('Fetch.fulfillRequest', {
-        requestId: p.requestId,
-        responseCode: mock.status,
-        responseHeaders: withCors(mock.headers, url, headers),
-        body: mock.base64 ? mock.body : Buffer.from(mock.body).toString('base64')
-      })
+      if (mock.fail) await s.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' })
+      else {
+        await s.send('Fetch.fulfillRequest', {
+          requestId: p.requestId,
+          responseCode: mock.status,
+          responseHeaders: withCors(mock.headers, url, headers),
+          body: mock.base64 ? mock.body : Buffer.from(mock.body).toString('base64')
+        })
+      }
+      hit.answered()
     } catch {
       // As for Playwright's routes: a request the browser won't take this answer for fails rather than waits.
       hit?.refused()

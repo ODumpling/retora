@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react'
 import { headerLines, mockUrl, parseCurl, parseHar, parseHeaderLines, type HarRequest } from '../../../shared/mocks'
-import type { MockResponse } from '../../../shared/types'
+import type { MockResponse, TestCase } from '../../../shared/types'
 import { errorText } from '@/lib/app'
 import { ErrorText, Field } from '@/components/common'
 import { Button } from '@/components/ui/button'
@@ -27,6 +27,12 @@ export interface MockDraft {
 
 let nextKey = 0
 
+/** A test's mocks as the editor holds them. A hand-written test file's entries that aren't mocks are left out. */
+export function savedDrafts(test: TestCase): MockDraft[] {
+  const mocks: unknown = test.mocks
+  return Array.isArray(mocks) ? mocks.filter((m) => m && typeof m === 'object').map(toDraft) : []
+}
+
 /** A mock as the editor holds it. Fields a hand-written test file left out start empty. */
 export function toDraft(m: MockResponse): MockDraft {
   return {
@@ -36,7 +42,7 @@ export function toDraft(m: MockResponse): MockDraft {
     status: m.status === undefined ? '200' : String(m.status),
     delayMs: m.delayMs ? String(m.delayMs) : '',
     fail: !!m.fail,
-    headers: headerLines(Array.isArray(m.headers) ? m.headers : []),
+    headers: headerLines(Array.isArray(m.headers) ? m.headers.filter((h) => h && typeof h === 'object') : []),
     body: typeof m.body === 'string' ? m.body : '',
     base64: !!m.base64
   }

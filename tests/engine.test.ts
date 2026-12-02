@@ -3758,6 +3758,15 @@ describe('record → judge → replay in Chrome', () => {
     expect(report.network.find((e: { url: string }) => e.url === stock).failed).toBeTruthy()
     expect(await readFile(join(dir, 'reports', r.reportId!, 'report.html'), 'utf8')).toContain('network error after 200 ms')
 
+    // a backend too slow for the check: the report says the page never got the answer
+    const impatient = { ...edit, steps: edit.steps.map((s, i) => (i === 2 ? { ...s, waitMs: 1000 } : s)) }
+    await c.updateTest(id, { ...impatient, mocks: [{ ...soldOut, delayMs: 8000 }] })
+    r = await c.replayTest(id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 2 })
+    report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.mocked).toEqual([{ method: 'GET', url: stock, at: expect.any(Number), delayMs: 8000, pending: true }])
+    expect(await readFile(join(dir, 'reports', r.reportId!, 'report.html'), 'utf8')).toContain('no answer yet (delayed 8000 ms)')
+
     // a change to the mocks clears the history, as other replays saw other answers
     expect((await store.getTest(id)).replays).toHaveLength(1)
     // mocks are checked when saved; an edit without them drops them
@@ -3805,7 +3814,7 @@ describe('record → judge → replay in Chrome', () => {
       else await mocks.add(handle.session)
       const page = handle.page!
       await page.goto(`${site.url}sw`)
-      await page.waitForSelector('#sw:not(:has-text("waiting"))')
+      await page.waitForSelector('#sw:has-text("controlled")')
       // without mocks, the worker now answers: a second browser shows it does
       const stock = (): Promise<string> => page.evaluate(() => fetch('/api/sw-stock').then((r) => r.text()))
       expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true)
@@ -3822,7 +3831,7 @@ describe('record → judge → replay in Chrome', () => {
     try {
       const page = handle.page!
       await page.goto(`${site.url}sw`)
-      await page.waitForSelector('#sw:not(:has-text("waiting"))')
+      await page.waitForSelector('#sw:has-text("controlled")')
       expect(await page.evaluate(() => fetch('/api/sw-stock').then((r) => r.text()))).toBe('from worker')
     } finally {
       await handle.close()

@@ -889,7 +889,10 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
     if (req.url === '/sw') {
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(`<!doctype html><p id="sw">waiting</p><script>
-navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => (document.getElementById('sw').textContent = navigator.serviceWorker.controller ? 'controlled' : 'ready'))
+const controlled = () => (document.getElementById('sw').textContent = 'controlled');
+navigator.serviceWorker.register('/sw.js');
+if (navigator.serviceWorker.controller) controlled();
+else navigator.serviceWorker.addEventListener('controllerchange', controlled);
 </script>`)
     }
     if (req.url === '/sw.js') {

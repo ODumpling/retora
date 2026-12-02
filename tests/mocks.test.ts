@@ -23,6 +23,17 @@ describe('mocked responses', () => {
     expect(parseCurl("curl -sH 'accept: x' https://api.example.com/order")).toEqual({ method: 'GET', url: 'https://api.example.com/order' })
     expect(parseCurl('curl -sI https://api.example.com/health')).toEqual({ method: 'HEAD', url: 'https://api.example.com/health' })
     expect(parseCurl('curl -T photo.jpg https://api.example.com/upload')).toEqual({ method: 'PUT', url: 'https://api.example.com/upload' })
+    // options it doesn't know, or that take a value, never stand in for the URL
+    for (const opts of ['--http2', '--http1.1', '--tlsv1.2', '-4', '-#', '-D -', '--dump-header h.txt', '-sS -o out.json']) {
+      expect(parseCurl(`curl ${opts} https://api.example.com/x`)).toEqual({ method: 'GET', url: 'https://api.example.com/x' })
+    }
+    expect(parseCurl('curl -X POST -- https://api.example.com/x')).toEqual({ method: 'POST', url: 'https://api.example.com/x' })
+    // --url-query adds to the query, with or without -G; values read from a file can't be known
+    expect(parseCurl("curl --url-query 'q=a b' --url-query +raw=1%2C2 --url-query name@file.txt https://api.example.com/s")).toEqual({
+      method: 'GET',
+      url: 'https://api.example.com/s?q=a%20b&raw=1%2C2'
+    })
+    expect(parseCurl("curl -G --data-urlencode q@query.txt -d page=2 https://api.example.com/s")).toEqual({ method: 'GET', url: 'https://api.example.com/s?page=2' })
     expect(() => parseCurl('wget https://example.com')).toThrow('starts with curl')
     expect(() => parseCurl("curl 'https://example.com")).toThrow('unclosed quote')
     expect(() => parseCurl('curl -H "a: b"')).toThrow('no URL')

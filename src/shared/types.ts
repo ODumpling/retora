@@ -508,10 +508,12 @@ export interface MockedRequest {
   url: string
   /** When the page sent it (Retora's clock); the answer came `delayMs` later. */
   at: number
-  /** The status served; missing when it failed the request. */
+  /** The status served; missing when it failed the request, or hadn't answered yet. */
   status?: number
   failed?: boolean
   delayMs?: number
+  /** Still waiting out its delay when the replay ended: the page never got the answer. */
+  pending?: true
 }
 
 /** One replay of a test, kept with the test so its history shows after the app restarts. */
