@@ -319,7 +319,7 @@ describe('record → judge → replay in Chrome', () => {
     on: () => undefined
   })
 
-  it('counts a popup that a closing window opened as the page’s, opened by that window', async () => {
+  it('counts a popup that a closing window opened as the page’s', async () => {
     const handle = await launchExternal('chrome', { headless: true })
     try {
       const tabs: BrowserTab[] = []
