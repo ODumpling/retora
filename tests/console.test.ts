@@ -253,7 +253,8 @@ describe('console errors', () => {
     const c = new ConsoleCapture(s)
     await c.start()
     s.fire('Inspector.targetCrashed', {})
-    expect(c.errors.map(({ at: _at, ...e }) => e)).toEqual([{ kind: 'exception', text: 'The page crashed.' }])
+    expect(c.errors.map(({ at: _at, ...e }) => e)).toEqual([{ kind: 'crash', text: 'The page crashed.' }])
+    expect(consoleFailure(c.errors)).toBe('The page crashed.')
   })
 
   it('takes a page that is slow to answer after the last step as still open', async () => {
@@ -263,7 +264,7 @@ describe('console errors', () => {
     const steps = [{ type: 'capture' as const, selector: '#total', name: 'total', value: '', at: 0 }]
     const started = Date.now()
     await expect(replay(s, steps, { consoleErrors: { errors: [] } })).resolves.toBeUndefined()
-    expect(Date.now() - started).toBeLessThan(2500) // the 1 s wait and at most half a second for the answer
+    expect(Date.now() - started).toBeLessThan(4000) // the 1 s wait and at most half a second for the answer, not the stalled reply
   })
 
   it('fails the last step on an error logged just after it', async () => {

@@ -183,7 +183,7 @@ function consoleHtml(r: Report): string {
   const notListed = r.consoleErrors.reduce((n, e) => n + (e.notListed ?? 0), 0)
   if (!list.length && !notListed) return '<h2>Console errors</h2><p class="muted">The page logged no errors.</p>'
   const items = list.map(({ error: e, step }) => {
-    const kind = e.kind === 'exception' ? 'Uncaught exception' : 'Console error'
+    const kind = e.kind === 'exception' ? 'Uncaught exception' : e.kind === 'crash' ? 'Crash' : 'Console error'
     const where = [step !== undefined ? `step ${step + 1}` : '', e.source ? esc(e.source) : ''].filter(Boolean).join(' · ')
     return `<li class="ce"><div><strong>${kind}</strong>${where ? ` <span class="muted">(${where})</span>` : ''}</div><pre>${esc(e.text)}</pre></li>`
   })

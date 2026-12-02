@@ -184,8 +184,8 @@ export interface NetworkEntry {
 
 /** Something the page logged as an error during a replay. */
 export interface ConsoleError {
-  /** A `console.error` call, or an exception the page didn't catch. */
-  kind: 'console' | 'exception'
+  /** A `console.error` call, an exception the page didn't catch, or the page crashing. */
+  kind: 'console' | 'exception' | 'crash'
   text: string
   /** Where it came from, such as https://shop.example/app.js:12. */
   source?: string

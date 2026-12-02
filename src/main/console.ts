@@ -58,7 +58,7 @@ export class ConsoleCapture {
       this.unkept.delete(p.exceptionId)
     })
     // A crashed page can't log what went wrong, and doesn't answer to show it's gone.
-    s.on('Inspector.targetCrashed', () => this.add('exception', 'The page crashed.'))
+    s.on('Inspector.targetCrashed', () => this.add('crash', 'The page crashed.'))
     // The page is gone, so its rejected promises can't be handled any more; and a new process reuses their ids.
     s.on('Runtime.executionContextsCleared', () => {
       this.list = this.list.map(({ exceptionId: _id, ...e }) => e)
@@ -166,7 +166,8 @@ export function consoleFailure(errors: ConsoleError[]): string {
   const total = listed.length + notListed
   const line = first.text.trim().split('\n')[0].trim()
   const short = line.length > 200 ? line.slice(0, 200) + '…' : line
-  const what = first.kind === 'exception' ? 'threw an uncaught exception' : 'logged a console error'
   const more = total > 1 ? ` (and ${total - 1} more)` : ''
+  if (first.kind === 'crash') return `The page crashed${more}.`
+  const what = first.kind === 'exception' ? 'threw an uncaught exception' : 'logged a console error'
   return `The page ${what}: “${short}”${more}.`
 }
