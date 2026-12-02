@@ -6,6 +6,7 @@ import {
   isStateMatch,
   normalizeText,
   NOT_FOUND,
+  PAGE,
   PAGE_URL,
   STATE_OF_SOURCE,
   STATE_PROBE,
@@ -18,16 +19,28 @@ import {
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, frameName, nextDialogStep, oneLine, readsOnly, runsInTab } from '../shared/steps'
 import { queryResultText, type QueryStep } from '../shared/queries'
 import { isCriterion, judgeRequest, requestResultText, type RequestStep } from '../shared/requests'
-import type { BoxPoint, CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch, UploadFile } from '../shared/types'
+import { shotResultText, shotTarget, type ShotStep } from '../shared/screenshots'
+import type { BoxPoint, CheckResult, ConsoleError, Locator, QueryResult, RequestResult, ScreenshotResult, ShotViewport, Step, TextMatch, UploadFile } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
 import { consoleFailure } from './console'
-import { FrameTracker, type FoundFrame } from './frames'
+import { FIND_IFRAME, FrameTracker, type FoundFrame } from './frames'
 import { findExpression, type Control } from './locatorKit'
 import { RequestLog } from './network'
 import { SCROLL_GROWTH_WAIT_MS, SCROLL_ONCE_SOURCE } from '../shared/scroll'
+import { capture, compareShots, pageClip, readPng, showAt, SHOT_STYLE, shotStyle, unhover, type ShotClip } from './screenshot'
 
-/** What a capture read, or how a check or network check went. */
-export type StepOutcome = { value: string } | { result: CheckResult } | { result: RequestResult }
+/** What a capture read, or how a check, network check or screenshot check went. */
+export type StepOutcome = { value: string } | { result: CheckResult } | { result: RequestResult } | { shot: ShotOutcome }
+
+/** What a screenshot check saw on replay, and the baseline it was compared with. */
+export interface ShotOutcome {
+  result: ScreenshotResult
+  baseline: Buffer
+  /** Which version of the baseline it was (see ReplayOptions.baseline), so its new picture replaces only that one. */
+  version?: string
+  actual?: Buffer
+  diffImage?: Buffer
+}
 
 export interface ReplayOptions {
   /** How long to wait for an element to appear. A step's own `waitMs` overrides it. */
@@ -56,6 +69,13 @@ export interface ReplayOptions {
   uploadPath?: (file: UploadFile) => Promise<string>
   /** The suite's variables for this run, for `{{name}}` in typed text and checks. A capture of the same name replaces one. */
   vars?: Vars
+  /** Reads a screenshot check's baseline picture (PNG) by its id. Without it, a screenshot check fails. */
+  baseline?: (id: string) => Promise<{ png: Buffer; version?: string }>
+  /**
+   * The test runs at a screen size or device of its own, which it was recorded at too: screenshot checks leave the
+   * page at it, rather than showing it at the size each picture was taken at.
+   */
+  screenSet?: boolean
 }
 
 /**
@@ -142,8 +162,9 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
   const requests = steps.some((s) => s.type === 'request') ? new RequestLog(first) : undefined
   await requests?.start()
   tabs.onOpen?.((s) => void requests?.add(s).catch(() => undefined))
-  // Cross-site iframes need sessions of their own, so they're followed only for a test with steps in iframes.
-  const iframes = steps.some((s) => s.frame?.length)
+  // Cross-site iframes need sessions of their own, so they're followed only for a test with steps in iframes, or with
+  // screenshot checks, whose pictures are taken as recorded in every iframe (no scrollbars, nothing hovered).
+  const iframes = steps.some((s) => s.frame?.length || s.type === 'screenshot')
   /** Each tab's frames, by its session, and the start of following them. */
   const trackers = new Map<CdpSession, { frames: FrameTracker; started: Promise<void> }>()
   // A click that opens a file chooser mustn't show a dialog, in an iframe either; upload steps set the files instead.
@@ -164,6 +185,17 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
   /** The tab the replay is in, and the tabs it has been in. */
   let current: number | undefined
   const entered = new Set<number>()
+  // Pictures only line up at the size and pixel ratio they were taken at, so each tab shows its page at that size.
+  const shotsIn = new Map<number, ShotViewport>()
+  for (const s of steps) if (s.type === 'screenshot' && !shotsIn.has(s.tab ?? 0)) shotsIn.set(s.tab ?? 0, s.viewport)
+  const shownAt = new Map<CdpSession, ShotViewport>()
+  const showFor = async (session: CdpSession, v: ShotViewport): Promise<void> => {
+    if (opts.screenSet) return
+    const now = shownAt.get(session)
+    if (now && now.width === v.width && now.height === v.height && now.scale === v.scale) return
+    await showAt(session, v)
+    shownAt.set(session, v)
+  }
   /** Moves the replay to the tab, once the page has opened it, and brings it to the front. */
   const enter = async (tab: number, timeoutMs: number): Promise<CdpSession> => {
     const session = await tabs.get(tab, timeoutMs).catch((err: Error) => {
@@ -178,6 +210,9 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
       t.started = follow(t.frames, session)
       await t.started
     }
+    // A tab with screenshot checks lays out at its first picture's size from the start, as it was recorded.
+    const shot = shotsIn.get(tab)
+    if (shot && !shownAt.has(session)) await showFor(session, shot)
     if (tab !== current) {
       if (current !== undefined) await session.send('Page.bringToFront').catch(() => undefined)
       current = tab
@@ -226,6 +261,19 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
       return
     }
     const closed = (): boolean => tabs.isClosed(tab)
+    if (step.type === 'screenshot') {
+      // A missing picture stays missing: a retry can't help.
+      if (!opts.baseline) throw new Definite('The baseline picture is missing.')
+      // Read on each try: a retry compares with the baseline as it is then, and says which version that was.
+      const { png, version } = await opts.baseline(step.baseline).catch(() => {
+        throw new Definite('The baseline picture is missing. Record the screenshot check again.')
+      })
+      await showFor(session, step.viewport)
+      const shot = await runShot(frames, step, png, step.waitMs ?? defaultCheckTimeoutMs, found, closed)
+      opts.onOutcome?.(i, { shot: { ...shot, ...(version ? { version } : {}) } })
+      if (!shot.result.ok) throw new Error(shotFailure(step, shot.result))
+      return
+    }
     if (step.type === 'capture') {
       const value = await readText(frames, target(step, timeoutMs), timeoutMs, (t) => t !== '', found, closed).catch((err) => {
         if (!(err instanceof ReadTimeout)) throw err
@@ -745,6 +793,306 @@ export function checkFailure(step: CheckStep, r: CheckResult): string {
     : `Expected ${target} ${how} “${r.expected}”, but it showed “${r.actual}”.`
 }
 
+function shotFailure(step: ShotStep, r: ScreenshotResult): string {
+  const text = shotResultText(r, step.threshold)
+  return `Expected ${step.frame?.length ? where(step) : shotTarget(step.selector)} to look like its baseline screenshot. ${text}${/[.!?]$/.test(text) ? '' : '.'}`
+}
+
+/** A picture taken, with what found its element (or for the page, where it was scrolled to); or why none could be. */
+type Shot = { png: Buffer; hit?: Hit; scroll?: { x: number; y: number } } | { missing: string }
+
+/** Where an element is in its frame's viewport (CSS px), scrolled into view, and what found it. */
+interface ElementBox extends Hit {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+/**
+ * Takes one picture of the step's element, or of the visible page for PAGE (scrolled to `scroll`), with nothing
+ * hovered and no scrollbars. An element in an iframe is pictured where it shows on the page, and only the part of an
+ * element that shows: what an ancestor (or its iframe) clips off isn't pictured. Throws when the page can't be read,
+ * as mid-navigation.
+ */
+async function shootOnce(frames: FrameTracker, t: Target, scroll?: { x: number; y: number }, recording = false): Promise<Shot> {
+  const top = frames.session
+  const sessions = [top, ...new Set(frames.iframes().map((f) => f.session))]
+  // A cross-site iframe keeps its own hover until it hears the mouse left it too.
+  await unhover(sessions).catch(() => undefined)
+  // A recording's page is in a window the user has left for Retora, and a replay's isn't: both show as focused.
+  await Promise.all(sessions.map((s) => s.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)))
+  // A headless browser draws no scrollbars, and a window does, so neither does for a picture: they'd narrow the page.
+  // Nor a text caret, which blinks.
+  const all = frames.frames()
+  await shotStyle(all, true)
+  await frames.everywhere(SHADOW_STYLE_ON)
+  // Each frame draws what changed (hover, scrollbars) before it's pictured; one that doesn't draw (hidden) isn't waited for.
+  await frames.everywhere(NEXT_FRAME)
+  try {
+    if (t.selector === PAGE && !t.frame?.length) {
+      t.tried = true // the page itself: there's nothing to look for
+      const clip = await pageClip(top, scroll)
+      return { png: await capture(top, clip), scroll: { x: clip.x, y: clip.y } }
+    }
+    return await shootElement(frames, t)
+  } finally {
+    await shotStyle(all, false)
+    await frames.everywhere(SHADOW_STYLE_OFF)
+    // A recording's page goes back to knowing it's in a window the user has left, as it would without the picture.
+    if (recording) await Promise.all(sessions.map((s) => s.send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => undefined)))
+  }
+}
+
+async function shootElement(frames: FrameTracker, t: Target): Promise<Shot> {
+  const top = frames.session
+  const name = capitalize(named(t))
+  const { value: box, shown } = await evaluateWithFrame<ElementBox | { hidden: true } | null>(frames, t, (t) => SHOWN_BOX(lookup(t), !!t.frame?.length))
+  if (!box) return { missing: `${name} was not found, so no picture was taken.` }
+  if ('hidden' in box || !shown) return { missing: `${name} is hidden, so no picture was taken.` }
+  // Where the iframe is now that the element has been scrolled into view, which may have scrolled the page too.
+  const place = t.frame?.length ? await frames.find(t.frame) : { offset: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, plain: true }
+  if (!place) return { missing: `${name} was not found, so no picture was taken.` }
+  if (!place.plain) return { missing: `${name} is in a rotated, mirrored or skewed iframe, so no picture could be taken.` }
+  // In the top page's viewport, less what cuts off each iframe on the way in the page it's in.
+  const shownBox = {
+    left: place.offset.x + place.scale.x * box.left,
+    top: place.offset.y + place.scale.y * box.top,
+    right: place.offset.x + place.scale.x * box.right,
+    bottom: place.offset.y + place.scale.y * box.bottom
+  }
+  const path = t.frame ?? []
+  for (let k = 0; k < path.length; k++) {
+    const parent = k === 0 ? { session: top, contextId: undefined, offset: { x: 0, y: 0 }, scale: { x: 1, y: 1 } } : await frames.find(path.slice(0, k))
+    if (!parent) return { missing: `${name} was not found, so no picture was taken.` }
+    const iframe = await evaluate<{ left: number; top: number; right: number; bottom: number } | null>(
+      parent.session,
+      `(() => { const el = (${FIND_IFRAME})(${JSON.stringify(path[k])}); if (!el) return null; const r = el.getBoundingClientRect(); return (${CLIP_SOURCE})(el, { left: r.left, top: r.top, right: r.right, bottom: r.bottom }); })()`,
+      parent.contextId
+    )
+    if (!iframe) return { missing: `${name} was not found, so no picture was taken.` }
+    shownBox.left = Math.max(shownBox.left, parent.offset.x + parent.scale.x * iframe.left)
+    shownBox.top = Math.max(shownBox.top, parent.offset.y + parent.scale.y * iframe.top)
+    shownBox.right = Math.min(shownBox.right, parent.offset.x + parent.scale.x * iframe.right)
+    shownBox.bottom = Math.min(shownBox.bottom, parent.offset.y + parent.scale.y * iframe.bottom)
+  }
+  const view = await evaluate<{ x: number; y: number; width: number; height: number }>(top, '({ x: scrollX, y: scrollY, width: innerWidth, height: innerHeight })')
+  // Whole pixels, so a picture of an element at a fractional position lines up from run to run.
+  const left = Math.round(shownBox.left)
+  const topY = Math.round(shownBox.top)
+  const width = Math.round(shownBox.right) - left
+  const height = Math.round(shownBox.bottom) - topY
+  if (width < 1 || height < 1) return { missing: `${name} has no size, or doesn’t show, so no picture was taken.` }
+  const beyond = left < 0 || topY < 0 || left + width > view.width || topY + height > view.height
+  const clip: ShotClip = { x: left + view.x, y: topY + view.y, width, height }
+  return { png: await capture(top, clip, beyond), hit: box.via === undefined ? undefined : { via: box.via, selector: box.selector } }
+}
+
+const NEXT_FRAME = 'new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 200) })'
+
+/**
+ * Puts the picture style (see shotStyle) in the page's open shadow roots too, which a document's style sheets don't
+ * reach, as a constructed style sheet (which a Content-Security-Policy doesn't block); SHADOW_STYLE_OFF takes it out.
+ */
+const SHADOW_STYLE_ON = `(() => {
+  const key = Symbol.for('retora.shotStyle');
+  const sheet = (window[key] ||= (() => { const s = new CSSStyleSheet(); s.replaceSync(${JSON.stringify(SHOT_STYLE)}); return s; })());
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      const r = el.shadowRoot;
+      if (!r) continue;
+      if (!r.adoptedStyleSheets.includes(sheet)) r.adoptedStyleSheets = [...r.adoptedStyleSheets, sheet];
+      walk(r);
+    }
+  };
+  walk(document);
+})()`
+const SHADOW_STYLE_OFF = `(() => {
+  const sheet = window[Symbol.for('retora.shotStyle')];
+  if (!sheet) return;
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      const r = el.shadowRoot;
+      if (!r) continue;
+      if (r.adoptedStyleSheets.includes(sheet)) r.adoptedStyleSheets = r.adoptedStyleSheets.filter((s) => s !== sheet);
+      walk(r);
+    }
+  };
+  walk(document);
+})()`
+
+/**
+ * Runs in a page: `box` (in the viewport) less what the boxes of `el`'s containing-block chain that clip their content
+ * (overflow other than visible) cut off, and for an element fixed to the viewport, what's outside it.
+ */
+const CLIP_SOURCE = `(el, box) => {
+  const up = (e) => e.parentElement || (e.getRootNode() instanceof ShadowRoot ? e.getRootNode().host : null);
+  // Whether a box is a containing block for what's absolutely positioned (when positioned) or fixed in it.
+  const holdsFixed = (cs) =>
+    cs.transform !== 'none' || cs.filter !== 'none' || cs.perspective !== 'none' || /paint|layout|strict|content/.test(cs.contain) || /transform|filter|perspective/.test(cs.willChange);
+  // Only boxes on the element's containing-block chain clip it: an absolutely positioned menu shows outside an
+  // overflow: hidden wrapper that isn't positioned, and a fixed element outside everything but the viewport.
+  const modeOf = (cs) => (cs.position === 'absolute' || cs.position === 'fixed' ? cs.position : 'flow');
+  let mode = modeOf(getComputedStyle(el));
+  for (let a = up(el); a && a !== document.body && a !== document.documentElement; a = up(a)) {
+    const cs = getComputedStyle(a);
+    // A box that isn't one (display: contents) or an inline one doesn't clip, whatever its overflow says.
+    if (cs.display === 'contents' || cs.display === 'inline') continue;
+    const contains = mode === 'flow' || (mode === 'absolute' && (cs.position !== 'static' || holdsFixed(cs))) || (mode === 'fixed' && holdsFixed(cs));
+    if (!contains) continue;
+    if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
+      const c = a.getBoundingClientRect();
+      // A scaled box (a CSS transform) clips at its drawn size, not its laid-out one.
+      const sx = a.offsetWidth ? c.width / a.offsetWidth : 1, sy = a.offsetHeight ? c.height / a.offsetHeight : 1;
+      const left = c.left + a.clientLeft * sx, top = c.top + a.clientTop * sy;
+      // overflow: clip lets content show overflow-clip-margin beyond the box.
+      const margin = (axis) => (axis === 'clip' ? parseFloat((/(-?[0-9.]+)px/.exec(cs.overflowClipMargin || '') || [])[1]) || 0 : 0);
+      const mx = margin(cs.overflowX) * sx, my = margin(cs.overflowY) * sy;
+      if (cs.overflowX !== 'visible') { box.left = Math.max(box.left, left - mx); box.right = Math.min(box.right, left + a.clientWidth * sx + mx); }
+      if (cs.overflowY !== 'visible') { box.top = Math.max(box.top, top - my); box.bottom = Math.min(box.bottom, top + a.clientHeight * sy + my); }
+    }
+    mode = modeOf(cs);
+  }
+  // What's fixed to the viewport shows only in it.
+  if (mode === 'fixed') {
+    box.left = Math.max(box.left, 0); box.top = Math.max(box.top, 0);
+    box.right = Math.min(box.right, innerWidth); box.bottom = Math.min(box.bottom, innerHeight);
+  }
+  return box;
+}`
+
+/**
+ * An expression for where the element `find` finds shows in its frame's viewport, scrolled into view, as an
+ * ElementBox: its box, less what clipping ancestors cut off (see CLIP_SOURCE), and for an element in an iframe
+ * (`inFrame`), what's outside the iframe's viewport. `{ hidden: true }` for an element that doesn't show (hidden, or
+ * see-through); null if nothing is found.
+ */
+const SHOWN_BOX = (find: string, inFrame: boolean): string => `(() => {
+  const found = ${find};
+  if (!found) return null;
+  const el = found.el;
+  if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return { hidden: true };
+  el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  const r = el.getBoundingClientRect();
+  const box = (${CLIP_SOURCE})(el, { left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+  if (${inFrame}) {
+    box.left = Math.max(box.left, 0); box.top = Math.max(box.top, 0);
+    box.right = Math.min(box.right, innerWidth); box.bottom = Math.min(box.bottom, innerHeight);
+  }
+  return { ...box, via: found.via, selector: found.selector };
+})()`
+
+/** Whether two pictures are the same size and differ nowhere. */
+const sameShot = (a: Buffer, b: Buffer): boolean => {
+  const c = compareShots(a, b)
+  return c.diff === 0 && !c.resized
+}
+
+const capitalize = (v: string): string => v.charAt(0).toUpperCase() + v.slice(1)
+
+/**
+ * A picture of an element (found by its selector, then its backups) or the visible page, taken now, as while
+ * recording; or why none could be taken.
+ */
+export async function takeShot(
+  frames: FrameTracker,
+  el: { selector: string; frame?: string[]; fallbacks?: Locator[] }
+): Promise<{ png: Buffer; scroll?: { x: number; y: number } } | string> {
+  return keepingScroll(frames, el, () => takeSteady(frames, el))
+}
+
+/**
+ * Runs `pictures`, then scrolls the page back to where it was: picturing an element scrolls it into view, and no step
+ * scrolled it there, so the steps after go on from the page as it was, while recording and on replay alike. A check
+ * on the page itself scrolls it as recorded, and leaves it so.
+ */
+async function keepingScroll<T>(frames: FrameTracker, el: { selector: string; frame?: string[] }, pictures: () => Promise<T>): Promise<T> {
+  const page = el.selector === PAGE && !el.frame?.length
+  const at = page ? undefined : await evaluate<{ x: number; y: number }>(frames.session, '({ x: scrollX, y: scrollY })').catch(() => undefined)
+  try {
+    return await pictures()
+  } finally {
+    if (at) await evaluate(frames.session, `scrollTo({ left: ${at.x}, top: ${at.y}, behavior: 'instant' })`).catch(() => undefined)
+  }
+}
+
+/** Takes the picture until two in a row are the same, up to a few times, so a page still settling doesn't become the baseline. */
+async function takeSteady(
+  frames: FrameTracker,
+  el: { selector: string; frame?: string[]; fallbacks?: Locator[] }
+): Promise<{ png: Buffer; scroll?: { x: number; y: number } } | string> {
+  let last: Exclude<Shot, { missing: string }> | undefined
+  for (let i = 0; i < 5; i++) {
+    const shot = await shootOnce(frames, target(el, 0), undefined, true)
+    if (!('png' in shot)) return shot.missing
+    if (last && sameShot(last.png, shot.png)) break
+    last = shot
+    await sleep(100)
+  }
+  return { png: last!.png, ...(last!.scroll ? { scroll: last!.scroll } : {}) }
+}
+
+/**
+ * Takes the picture again until it matches the baseline or `timeoutMs` passes; the page may still be loading.
+ * The page must already be shown at the baseline's size (see showAt). A pixel differs when its colour moved
+ * noticeably, not counting anti-aliasing; the check fails when more than `threshold` of them do, or the size changed.
+ */
+export async function runShot(
+  frames: FrameTracker,
+  step: ShotStep,
+  baseline: Buffer,
+  timeoutMs: number,
+  found?: Found,
+  closed?: () => boolean
+): Promise<ShotOutcome> {
+  let decoded: ReturnType<typeof readPng>
+  try {
+    decoded = readPng(baseline)
+  } catch {
+    throw new Definite('The baseline picture can’t be read. Record the screenshot check again.')
+  }
+  return keepingScroll(frames, step, () => compareUntil(frames, step, baseline, decoded, timeoutMs, found, closed))
+}
+
+async function compareUntil(
+  frames: FrameTracker,
+  step: ShotStep,
+  baseline: Buffer,
+  decoded: ReturnType<typeof readPng>,
+  timeoutMs: number,
+  found?: Found,
+  closed?: () => boolean
+): Promise<ShotOutcome> {
+  const deadline = Date.now() + timeoutMs
+  const t = target(step, timeoutMs)
+  let last: Buffer | undefined
+  let missing: string | undefined
+  let errors = 0
+  for (;;) {
+    if (closed?.()) throw tabClosedBefore(`${named(step)} could be pictured`)
+    const shot = await shootOnce(frames, t, step.scroll).catch(() => {
+      // Mid-navigation, say; a picture that keeps failing (an invalid selector) doesn't hold up the step.
+      if (++errors >= 3) t.tried = true
+      return undefined
+    })
+    if (shot && 'png' in shot) {
+      found?.(shot.hit)
+      ;[last, missing] = [shot.png, undefined]
+      const { diff, resized } = compareShots(decoded, shot.png)
+      if (!resized && diff <= step.threshold) return { result: { ok: true, diff }, baseline, actual: shot.png }
+    } else if (shot) {
+      ;[last, missing] = [undefined, shot.missing]
+    }
+    if (Date.now() >= deadline && t.tried) break
+    await sleep(250)
+  }
+  const unread = step.selector === PAGE && !step.frame?.length ? 'Couldn’t picture the page: it didn’t settle.' : `Couldn’t picture ${named(step)}: the page didn’t settle, or the selector isn’t valid CSS.`
+  if (!last) return { result: { ok: false, note: missing ?? unread }, baseline }
+  const { diff, resized, image } = compareShots(decoded, last, true)
+  const note = resized && `The picture is ${resized.to} pixels, but the baseline is ${resized.from}.`
+  return { result: { ok: false, diff, ...(note ? { note } : {}) }, baseline, actual: last, ...(image ? { diffImage: image } : {}) }
+}
+
 /** `{ text, via, selector }` for the element, or null if nothing matches; for a URL check, the page's URL. */
 const TEXT_OF = (t: Target): string =>
   t.selector === PAGE_URL
@@ -913,6 +1261,7 @@ async function runStep(
     case 'request':
     case 'query':
     case 'dialog':
+    case 'screenshot':
       return // handled by replay()
   }
 }

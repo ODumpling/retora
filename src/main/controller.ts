@@ -57,8 +57,13 @@ import type {
   TestEnvironment,
   TestPlace,
   TestSuite,
+  ShotImages,
+  ShotPreview,
+  ShotViewport,
   UploadFile
 } from '../shared/types'
+import { isBaselineId, validThreshold } from '../shared/screenshots'
+import { pngSize, viewportOf } from './screenshot'
 import { cleanLocators } from '../shared/locators'
 import { scrollOffset } from '../shared/scroll'
 import { parallelOf, runPool, SCHEDULED_RUN_BUSY, suiteTests } from '../shared/suiteRun'
@@ -72,7 +77,7 @@ import { exportScript, isScriptLanguage, scriptFileName, type ScriptLanguage } f
 import { isPageOrFetch, NetworkCapture, RequestLog } from './network'
 import { DIALOG_OPEN, Recorder, tabField } from './recorder'
 import { redactHeaders } from './report'
-import { probeState, readTextNow, replay, runQueryCheck, StepError, type QueryRunner, type StepOutcome } from './replayer'
+import { probeState, readTextNow, replay, runQueryCheck, StepError, takeShot, type QueryRunner, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
 import { KeychainError, missingSecrets } from './secrets'
 import { hasVideo, placeFields, reportSummary, stateName, Store } from './store'
@@ -104,6 +109,23 @@ interface ActiveRecording {
   suiteVars: Vars
   /** Every tab and popup open in the browser besides the first, recorded or not (one opened while paused, say). */
   otherTabs: Set<CdpSession>
+  /**
+   * Pictures taken for screenshot checks, by id, with the element they're of; those the steps use become baselines
+   * when the test is saved. `steps` is how many steps were recorded when one was taken, so a picture of a page since
+   * left isn't added.
+   */
+  shots: Map<string, RecordedShot>
+}
+
+/** A picture taken while recording, to become a screenshot check's baseline. */
+interface RecordedShot {
+  png: Buffer
+  el: Pick<PickedElement, 'selector' | 'frame' | 'fallbacks' | 'rect' | 'tab'>
+  viewport: ShotViewport
+  scroll?: { x: number; y: number }
+  steps: number
+  /** The last step when it was taken; with `steps`, tells a step removed and another recorded since. */
+  last?: Step
 }
 
 export { normalizeUrl } from './urls'
@@ -205,7 +227,7 @@ export class Controller {
     }
     const recorder = new Recorder(handle.session)
     const screencast = new Screencast(handle.session)
-    const active: ActiveRecording = { req, handle, recorder, requests: new RequestLog(handle.session), pauses: [], screencast, closed: false, suiteVars: {}, otherTabs: new Set() }
+    const active: ActiveRecording = { req, handle, recorder, requests: new RequestLog(handle.session), pauses: [], screencast, closed: false, suiteVars: {}, otherTabs: new Set(), shots: new Map() }
     this.active = active
     handle.onClosed(() => {
       active.closed = true
@@ -318,6 +340,37 @@ export class Controller {
     await a.recorder.flushToRead() // typing comes before the check
     const tab = a.recorder.activeTab
     return { selector: PAGE_URL, text: await readTextNow(tab.session, PAGE_URL), ...tabField(tab.index) }
+  }
+
+  /**
+   * Takes a picture of a picked element, or of the visible page for PAGE, to become a screenshot check's baseline.
+   * Kept until the recording ends or another picture is taken; add a screenshot step with its `shot` id to use it.
+   */
+  async screenshot(raw: Pick<PickedElement, 'selector' | 'frame' | 'fallbacks' | 'rect' | 'tab'>): Promise<ShotPreview> {
+    const a = this.requireLiveRecording()
+    const selector = String(raw?.selector ?? '')
+    if (!selector.trim() || selector === PAGE_URL) throw new Error('Pick an element, or the page, to take a picture of.')
+    await a.recorder.flushToRead() // typing comes before the check
+    const tab = validTab(raw.tab)
+    const frames = a.recorder.tabFrames(tab ?? 0)
+    if (!frames) throw new Error('The tab the element was picked in has closed.')
+    // The page is pictured as a whole: backups for an element don't apply to it.
+    const page = selector === PAGE && !inFrame(raw.frame).frame
+    const el: RecordedShot['el'] = { selector, ...inFrame(raw.frame), ...(page ? {} : located(raw)), ...(raw.rect ? { rect: raw.rect } : {}), ...tabField(tab) }
+    const [steps, last] = [a.recorder.steps.length, a.recorder.steps.at(-1)]
+    // The page's size as the user sees it; for the page, where it was scrolled to as it was pictured.
+    const viewport = await viewportOf(frames.session)
+    const taken = await takeShot(frames, el)
+    if (typeof taken === 'string') throw new Error(taken)
+    const { png } = taken
+    const scroll = page ? taken.scroll : undefined
+    if (this.requireLiveRecording() !== a) throw new Error('No recording in progress.')
+    // Only the newest picture can still become a check; those the steps use are kept as their baselines.
+    for (const id of a.shots.keys()) if (!a.recorder.steps.some((s) => s.type === 'screenshot' && s.baseline === id)) a.shots.delete(id)
+    const shot = Store.newId()
+    a.shots.set(shot, { png, el, viewport, ...(scroll ? { scroll } : {}), steps, last })
+    const { width, height } = pngSize(png)
+    return { shot, image: png.toString('base64'), width, height }
   }
 
   /** Requests made since the last action, for picking one to check. */
@@ -452,7 +505,28 @@ export class Controller {
     const a = this.requireLiveRecording()
     const vars = recordingValues(a)
     let step: Step
-    if (input.type === 'capture') {
+    if (input.type === 'screenshot') {
+      const shot = a.shots.get(String(input.shot))
+      if (!shot) throw new Error('Take the picture again.')
+      if (a.recorder.steps.some((s) => s.type === 'screenshot' && s.baseline === input.shot)) throw new Error('This picture is already a check.')
+      if (shot.steps !== a.recorder.steps.length || shot.last !== a.recorder.steps.at(-1)) throw new Error('Steps were recorded since the picture was taken. Take it again.')
+      const { el } = shot
+      step = {
+        type: 'screenshot',
+        selector: el.selector,
+        baseline: input.shot,
+        viewport: shot.viewport,
+        ...(shot.scroll ? { scroll: shot.scroll } : {}),
+        threshold: validThreshold(input.threshold),
+        at: Date.now(),
+        rect: el.rect,
+        ...located(el),
+        ...inFrame(el.frame),
+        ...tabField(el.tab),
+        // The baseline is this run's picture.
+        result: { ok: true, diff: 0 }
+      }
+    } else if (input.type === 'capture') {
       const name = input.name.trim()
       if (!isValidName(name)) throw new Error('Name the value with letters, digits, _ or -, starting with a letter.')
       // A capture may share a suite variable's name; from then on, the test uses what it captured.
@@ -650,6 +724,8 @@ export class Controller {
         ...(a.req.startState ? { startState: a.req.startState } : {}),
         createdAt: Date.now()
       }
+      // Pictures first, so a saved test always has its baselines.
+      for (const s of test.steps) if (s.type === 'screenshot') await this.store.saveBaseline(id, s.baseline, a.shots.get(s.baseline)!.png)
       await this.store.saveTest(test)
       if (verdict === 'pass') return { kind: 'test', test }
     }
@@ -662,6 +738,13 @@ export class Controller {
       screen: a.req.screen,
       qaNote: qaNote.trim(),
       steps: a.recorder.steps,
+      // A recording's screenshot checks show the picture each took as its baseline.
+      shots: Object.fromEntries(
+        a.recorder.steps.flatMap((s, i) => {
+          const shot = s.type === 'screenshot' ? a.shots.get(s.baseline) : undefined
+          return shot ? [[i, { baseline: shot.png.toString('base64') }]] : []
+        })
+      ),
       // The tab the user was in.
       session: a.closed || a.recorder.activeTab.closed ? undefined : a.recorder.activeTab.session,
       viewport: a.viewport,
@@ -709,7 +792,13 @@ export class Controller {
     const dialect = saved?.capture.database?.kind
     // Typed text and checks may use the suite's variables.
     const variables = (saved && (await this.suiteOf(saved))?.variables) ?? []
+    // A screenshot check keeps the baseline, page size and scroll position it was recorded with (see Store.editTest).
     return this.store.editTest(id, validateEdit(edit, dialect, variables.map((v) => v.name)))
+  }
+
+  /** Makes the picture a replay took for a failed screenshot check (step `index` of the report) the test's new baseline. */
+  acceptBaseline(reportId: string, index: number): Promise<void> {
+    return this.store.acceptBaseline(reportId, index)
   }
 
   /**
@@ -905,7 +994,7 @@ export class Controller {
     }
     const totalChecks = test.steps.filter(isCriterion).length
     const checks = (): ReplayResult['checks'] =>
-      totalChecks ? { passed: outcomes.filter((o) => 'result' in o && o.result.ok).length, total: totalChecks } : undefined
+      totalChecks ? { passed: outcomes.filter((o) => ('result' in o ? o.result.ok : 'shot' in o && o.shot.result.ok)).length, total: totalChecks } : undefined
     const retried = (): Pick<ReplayResult, 'retried'> => (retries.size ? { retried: [...retries.keys()].sort((a, b) => a - b) } : {})
     // Which row of the test's data, so a failed row's report says which values it ran with.
     const against = `${environment ? ` against ${environment.name}` : ''}${row ? ` with row ${row.row} of ${row.of} (${rowSummary(row.values)})` : ''}`
@@ -930,6 +1019,9 @@ export class Controller {
           // A first try's error can quote a typed password, e.g. a check that read the password field.
           return retry ? { ...step, at: retry.at, retried: maskTypedPasswords(retry.error, test.steps) } : step
         }),
+        shots: replayShots(outcomes),
+        // The version each check's picture was compared with, from the same try as the picture.
+        comparedWith: Object.fromEntries(outcomes.flatMap((o, i) => (o && 'shot' in o && o.shot.version ? [[i, o.shot.version]] : []))),
         // The tab the replay was in, or the first if that one closed.
         session: tab && !tabs?.isClosed(tab.index) ? tab.session : handle?.session,
         network,
@@ -997,7 +1089,9 @@ export class Controller {
           const path = this.store.uploadPath(id, file)
           await access(path)
           return path
-        }
+        },
+        baseline: (baselineId) => this.store.readBaseline(id, baselineId),
+        screenSet: !!test.screen
       })
       logged = consoleErrors?.errors
       const passed: ReplayResult = { ok: true, ...(totalChecks ? { checks: checks() } : {}), ...retried(), ...fallbacksUsed(), ...made() }
@@ -1143,6 +1237,8 @@ export class Controller {
     viewport?: ScreenSize
     qaNote: string
     steps: Step[]
+    shots?: Report['shots']
+    comparedWith?: Report['comparedWith']
     failedStepIndex?: number
     error?: string
     passed?: boolean
@@ -1196,6 +1292,8 @@ export class Controller {
         }
         return s
       }),
+      ...(o.shots && Object.keys(o.shots).length ? { shots: o.shots } : {}),
+      ...(o.comparedWith && Object.keys(o.comparedWith).length ? { comparedWith: o.comparedWith } : {}),
       failedStepIndex: o.failedStepIndex,
       error: o.error,
       ...(o.passed ? { passed: true } : {}),
@@ -1296,6 +1394,8 @@ export function validateEdit(
     throw new Error('The first step must open the start URL.')
   }
   const captured = new Set<string>()
+  /** Screenshot checks' baselines, with the step that has each: a picture is one check's. */
+  const baselines = new Map<string, number>()
   const steps = edit.steps.map((raw, i): Step => {
     const n = i + 1
     const at = Number(raw.at) || 0
@@ -1430,6 +1530,21 @@ export function validateEdit(
           requireKnown(queryStepNames(fields, dialect), 'checks')
           return { type: 'query', ...fields, at }
         }
+        case 'screenshot': {
+          if (!isBaselineId(raw.baseline)) throw new Error(`Step ${n} has no baseline picture.`)
+          if (baselines.has(raw.baseline)) throw new Error(`Step ${n} has the same baseline picture as step ${baselines.get(raw.baseline)! + 1}.`)
+          baselines.set(raw.baseline, i)
+          let threshold: number
+          try {
+            threshold = validThreshold(raw.threshold)
+          } catch (err) {
+            throw new Error(`Step ${n}: ${(err as Error).message}`)
+          }
+          const viewport = shotViewport(raw.viewport)
+          if (!viewport) throw new Error(`Step ${n} has no page size for its picture.`)
+          const scroll = scrollPoint(raw.scroll)
+          return { type: 'screenshot', selector: selector(), baseline: raw.baseline, viewport, ...(scroll ? { scroll } : {}), threshold, at, ...fallbacks }
+        }
         case 'dialog': {
           if (!DIALOG_KINDS.includes(raw.dialog)) throw new Error(`Step ${n} has an unknown kind of dialog.`)
           const accept = raw.dialog === 'alert' || !!raw.accept
@@ -1507,6 +1622,21 @@ function queryFields(raw: { query?: unknown; expected?: unknown; match?: unknown
   return { query, expected, match: raw.match as TextMatch }
 }
 
+/** A screenshot check's page size and pixel ratio, if well-formed. */
+function shotViewport(raw: unknown): ShotViewport | undefined {
+  const { width, height, scale } = (raw ?? {}) as Partial<Record<keyof ShotViewport, unknown>>
+  const size = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0 && (v as number) <= 10_000
+  const ratio = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 10
+  return size(width) && size(height) && ratio(scale) ? { width, height, scale } : undefined
+}
+
+/** Where a screenshot check's page was scrolled to, if well-formed. */
+function scrollPoint(raw: unknown): { x: number; y: number } | undefined {
+  const { x, y } = (raw ?? {}) as { x?: unknown; y?: unknown }
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+  return ok(x) && ok(y) ? { x, y } : undefined
+}
+
 /** A step's tab number, if it is a valid one other than the first. */
 function validTab(tab: unknown): number | undefined {
   return Number.isSafeInteger(tab) && (tab as number) > 0 ? (tab as number) : undefined
@@ -1545,5 +1675,18 @@ function withOutcome(step: Step, outcome: StepOutcome | undefined): Step {
   if (step.type === 'check' && 'result' in outcome) return { ...step, result: outcome.result as CheckResult }
   if (step.type === 'request' && 'result' in outcome) return { ...step, result: outcome.result as RequestResult }
   if (step.type === 'query' && 'result' in outcome) return { ...step, result: outcome.result as QueryResult }
+  if (step.type === 'screenshot' && 'shot' in outcome) return { ...step, result: outcome.shot.result }
   return step
+}
+
+/** Baseline, actual and diff pictures of the screenshot checks a replay reached, by step, for its report; a met check's baseline only. */
+function replayShots(outcomes: StepOutcome[]): Record<number, ShotImages> {
+  const out: Record<number, ShotImages> = {}
+  const b64 = (v: Buffer | undefined): string | undefined => v?.toString('base64')
+  outcomes.forEach((o, i) => {
+    if (!o || !('shot' in o)) return
+    // A met check's picture is its baseline's twin; leaving it out keeps the report small.
+    out[i] = o.shot.result.ok ? { baseline: b64(o.shot.baseline) } : { baseline: b64(o.shot.baseline), actual: b64(o.shot.actual), diff: b64(o.shot.diffImage) }
+  })
+  return out
 }

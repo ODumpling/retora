@@ -2043,3 +2043,69 @@ it('gives a popup the page size it asks for at a desktop screen in the in-app br
   await ui.getByRole('button', { name: 'Discard' }).click()
   await ui.getByRole('button', { name: 'New recording', exact: true }).waitFor()
 })
+
+it('checks how an element and the page look against baseline screenshots, and accepts a new baseline from the report', async () => {
+  Object.assign(site.look, { color: '#0891b2', width: 120 })
+  await newRecording('Badge looks right', site.url + 'look')
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#badge')
+  const screenshotKind = async (): Promise<void> => {
+    await ui.getByLabel('Check', { exact: true }).click()
+    await ui.getByRole('option', { name: 'Screenshot', exact: true }).click()
+    await ui.getByRole('listbox').waitFor({ state: 'detached' })
+  }
+
+  await ui.getByRole('button', { name: 'Add a check' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  await browserWin.click('#badge')
+  await screenshotKind()
+  await ui.getByRole('img', { name: 'Baseline picture of #badge' }).waitFor()
+  expect(await ui.getByLabel('Pixels allowed to differ (%)').inputValue()).toBe('1')
+  if (shots) await ui.screenshot({ path: join(shots, '20-screenshot-check.png') })
+  await ui.getByRole('button', { name: 'Add screenshot check' }).click()
+  await ui.waitForSelector('.steps li.met:nth-child(2)')
+  await ui.getByRole('button', { name: 'Check the whole page' }).click()
+  await screenshotKind()
+  await ui.getByRole('img', { name: 'Baseline picture of the page' }).waitFor()
+  await ui.getByRole('button', { name: 'Add screenshot check' }).click()
+  await ui.waitForSelector('.steps li.met:nth-child(3)')
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual([
+    `Go to ${site.url}look`,
+    'Check #badge looks like its baseline screenshot (up to 1% different)',
+    'Check the page looks like its baseline screenshot (up to 1% different)'
+  ])
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Badge looks right' })
+  await row.waitFor()
+
+  // the page, text and all, looks as recorded on replay, within 1%
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · 2 of 2 checks met")').waitFor()
+
+  // the editor lets the page's check allow any difference, so only the badge's check looks at the badge
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const check = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') }).getByRole('group', { name: 'Step 3' })
+  expect(await check.getByLabel('Pixels allowed to differ (%)').inputValue()).toBe('1')
+  await check.getByLabel('Pixels allowed to differ (%)').fill('100')
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+
+  // the badge turns red: all of it differs, more than 1% of the badge's pixels
+  site.look.color = '#b91c1c'
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.error:has-text("Failed at step 2")').waitFor()
+  expect(await row.locator('.error').textContent()).toContain('100% of pixels differ from the baseline, more than the 1% allowed')
+  if (shots) await ui.screenshot({ path: join(shots, '21-screenshot-failed.png') })
+
+  await nav('Reports').click()
+  const report = ui.locator('.list li:visible', { hasText: 'Badge looks right' }).first()
+  await report.getByRole('button', { name: 'Accept step 2 as new baseline' }).click()
+  await report.getByText('The picture from step 2 is now the baseline.').waitFor()
+  if (shots) await ui.screenshot({ path: join(shots, '22-baseline-accepted.png') })
+
+  await nav('Tests').click()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · 2 of 2 checks met")').waitFor()
+
+  site.look.color = '#0891b2'
+})

@@ -473,6 +473,20 @@ describe('exported scripts', () => {
     expect(exportScript({ ...login, screen: { width: 1440, height: 900 } }, lang)).not.toMatch(/add_?[iI]nit_?[sS]cript/)
   })
 
+  it.each(LANGS)('skips screenshot checks in the %s script', (lang) => {
+    const script = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        // in an iframe too, which other steps can't be exported in
+        { type: 'screenshot', selector: '#logo', frame: ['#brand'], baseline: 'b1', viewport: { width: 1280, height: 800, scale: 1 }, threshold: 0.01 }
+      ]),
+      lang
+    )
+    expect(script).toContain('Screenshot checks aren’t exported: their baseline pictures are kept in Retora, so the script skips step 2.')
+    expect(script).toContain('Step 2 is a screenshot check, which isn’t exported: Check #logo looks like its baseline screenshot (up to 1% different) in iframe #brand')
+    expect(script).not.toContain('Database checks aren’t exported')
+  })
+
   it('declares Playwright for uv and dotnet run', () => {
     expect(exportScript(login, 'python')).toMatch(/^#!.*\n# \/\/\/ script\n# requires-python = ">=3.9"\n# dependencies = \["playwright>=/)
     expect(exportScript(login, 'dotnet')).toMatch(/^#:package Microsoft\.Playwright@\d/)

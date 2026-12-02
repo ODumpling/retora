@@ -222,6 +222,7 @@ app.whenReady().then(() => {
   ipcMain.handle('reports:delete', (_e, id: string) => store.deleteReport(id))
   ipcMain.handle('reports:open', (_e, id: string) => shell.openPath(store.reportHtmlPath(id)))
   ipcMain.handle('reports:reveal', (_e, id: string) => shell.showItemInFolder(store.reportHtmlPath(id)))
+  ipcMain.handle('reports:accept-baseline', (_e, req: { id: string; index: number }) => controller.acceptBaseline(req.id, req.index))
   ipcMain.handle('record:start', (_e, req: RecordStartRequest) => controller.startRecording(req))
   ipcMain.handle('record:finish', (_e, req: RecordFinishRequest) => controller.finishRecording(req))
   ipcMain.handle('record:cancel', () => controller.cancelRecording())
@@ -229,6 +230,7 @@ app.whenReady().then(() => {
   ipcMain.handle('record:pick-cancel', () => controller.cancelPick())
   ipcMain.handle('record:page-text', () => controller.pageText())
   ipcMain.handle('record:page-url', () => controller.pageUrl())
+  ipcMain.handle('record:screenshot', (_e, el: Parameters<Controller['screenshot']>[0]) => controller.screenshot(el))
   ipcMain.handle('record:requests', () => controller.recentRequests())
   ipcMain.handle('record:add-step', (_e, step: NewCheckStep) =>
     step.type === 'request' ? controller.addRequestCheck(step) : step.type === 'query' ? controller.addQueryCheck(step) : controller.addStep(step)

@@ -1,6 +1,7 @@
 import { checkSummary } from './checks'
 import { describeQuery } from './queries'
 import { describeRequest, isCriterion } from './requests'
+import { shotSummary } from './screenshots'
 import type { BoxPoint, Step } from './types'
 import { fileNames } from './uploads'
 
@@ -81,6 +82,8 @@ function describeAction(step: Step): string {
       return `Check ${describeRequest(step)}`
     case 'query':
       return `Check ${describeQuery(step)}`
+    case 'screenshot':
+      return `Check ${shotSummary(step)}`
     case 'dialog': {
       const message = `“${dialogMessage(step.message)}”`
       if (step.dialog === 'alert') return `Close the alert ${message}`

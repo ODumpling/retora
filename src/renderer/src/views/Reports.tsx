@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { CircleAlert, RotateCw, X } from 'lucide-react'
 import type { ReportSummary } from '../../../shared/types'
-import { api, formatDate, plural } from '@/lib/app'
+import { api, errorText, formatDate, plural } from '@/lib/app'
 import { markSeen } from '@/lib/utils'
-import { PageHead, useConfirm } from '@/components/common'
+import { ErrorText, PageHead, useConfirm } from '@/components/common'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -30,6 +30,24 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
     if (markSeen(seen, reports.map((r) => r.id))) setFilter('all')
   }, [seen, reports])
   const [confirmDialog, confirm] = useConfirm()
+  /** Screenshot checks whose new picture was made the baseline, as `reportId/step`. */
+  const [accepted, setAccepted] = useState<Set<string>>(() => new Set())
+  const [error, setError] = useState('')
+  /** The picture being accepted, as `reportId/step`, so a second click doesn't send it again. */
+  const [accepting, setAccepting] = useState<string | null>(null)
+  const accept = async (r: ReportSummary, index: number): Promise<void> => {
+    if (accepting) return
+    setError('')
+    setAccepting(`${r.id}/${index}`)
+    try {
+      await api.invoke('reports:accept-baseline', { id: r.id, index })
+      setAccepted((prev) => new Set(prev).add(`${r.id}/${index}`))
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setAccepting(null)
+    }
+  }
   const count = (f: Filter): number => (f === 'all' ? reports.length : reports.filter((r) => r.source === f).length)
   const shown = filter === 'all' ? reports : reports.filter((r) => r.source === filter)
 
@@ -52,6 +70,7 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
           </ToggleGroup>
         )}
       </PageHead>
+      <ErrorText>{error}</ErrorText>
       {reports.length === 0 ? (
         <p className="py-8 text-muted-foreground">No reports. Failed runs, and replays that pass only after a retry, create one here.</p>
       ) : shown.length === 0 ? (
@@ -89,6 +108,25 @@ export function ReportsView({ reports, onChange }: { reports: ReportSummary[]; o
                     </li>
                   ))}
                 </ul>
+                {r.newBaselines?.map((index) =>
+                  accepted.has(`${r.id}/${index}`) ? (
+                    <p key={index} className="mt-2 text-xs text-success" role="status">
+                      The picture from step {index + 1} is now the baseline.
+                    </p>
+                  ) : (
+                    <Button
+                      key={index}
+                      variant="outline"
+                      size="xs"
+                      className="mt-2 mr-1.5"
+                      title="The screenshot check compares with this run’s picture from now on"
+                      disabled={accepting !== null}
+                      onClick={() => void accept(r, index)}
+                    >
+                      Accept step {index + 1} as new baseline
+                    </Button>
+                  )
+                )}
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 <Button size="sm" onClick={() => api.invoke('reports:open', r.id)}>

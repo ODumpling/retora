@@ -384,7 +384,7 @@ function StepFields({
   )
   const selectorLabel =
     'selector' in step
-      ? step.type === 'check' && step.selector === PAGE
+      ? (step.type === 'check' || step.type === 'screenshot') && step.selector === PAGE
         ? 'Selector (body is the whole page)'
         : step.type === 'check' && step.selector === PAGE_URL
           ? 'Selector (@url is the page’s URL)'
@@ -510,6 +510,13 @@ function StepFields({
         </>
       )
     }
+    case 'screenshot':
+      return row(
+        <>
+          {selector}
+          <ThresholdField threshold={step.threshold} onChange={(threshold) => onChange({ threshold })} />
+        </>
+      )
     case 'query':
       return (
         <div className="flex flex-col gap-3">
@@ -588,6 +595,33 @@ function StepFields({
         </>
       )
   }
+}
+
+/**
+ * A screenshot check's threshold, saved as a share of pixels but shown and typed as a percentage. The field keeps what's
+ * typed, say "0.0" on the way to "0.05"; text that isn't a percentage from 0 to 100 is kept for the save to reject.
+ */
+function ThresholdField({ threshold, onChange }: { threshold: number; onChange: (threshold: number) => void }) {
+  const shown = (t: number | string): string => (typeof t === 'number' ? String(Math.round(t * 1e6) / 1e4) : String(t))
+  const parse = (v: string): number | string => (/^(\d+\.?\d*|\.\d+)$/.test(v.trim()) && Number(v) <= 100 ? Number(v) / 100 : v)
+  const [text, setText] = useState(() => shown(threshold))
+  // Undo or redo sets another threshold: show it, unless it's what the typed text says.
+  useEffect(() => {
+    setText((typed) => (parse(typed) === threshold ? typed : shown(threshold)))
+  }, [threshold])
+  return (
+    <Field label="Pixels allowed to differ (%)" className="flex-none">
+      <Input
+        inputMode="decimal"
+        className="w-28 font-mono text-[12.5px]"
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value)
+          onChange(parse(e.target.value) as number)
+        }}
+      />
+    </Field>
+  )
 }
 
 /** The files an upload step chooses, and a button to choose others. */
