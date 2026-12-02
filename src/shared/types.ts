@@ -319,14 +319,17 @@ export interface TestCase {
   createdAt: number
   /** Fail a replay if the page logs a console error or throws an uncaught exception. */
   noConsoleErrors?: boolean
-  /** How the last replay went. Dropped when the steps are edited. */
-  lastReplay?: LastReplay
+  /**
+   * How its recent replays went, oldest first; the last is how the last replay went.
+   * Cleared when an edit changes what a replay runs, as they were of the old test.
+   */
+  replays?: PastReplay[]
   /** How the steps read `{{name}}`; set when saved. Missing: saved before suite variables, and read as then (see store.ts). */
   templates?: number
 }
 
-/** A test's last replay, kept with the test so it shows after the app restarts. */
-export interface LastReplay extends ReplayResult {
+/** One replay of a test, kept with the test so its history shows after the app restarts. */
+export interface PastReplay extends ReplayResult {
   /** The environment it ran against; missing when it used the recorded site. */
   env?: string
   /** When it finished. */

@@ -1555,14 +1555,14 @@ describe('record → judge → replay in Chrome', () => {
     await expect(c.updateTest(test.id, { ...edit, steps: swapped })).rejects.toThrow('Step 5 checks {{price}}, which isn’t a suite variable or captured before it.')
     await expect(c.updateTest(test.id, { ...edit, steps: updated.steps.slice(1) })).rejects.toThrow('first step')
     await expect(c.updateTest(test.id, { ...edit, name: ' ' })).rejects.toThrow('name')
-    expect((await store.getTest(test.id)).lastReplay).toMatchObject({ ok: true })
+    expect((await store.getTest(test.id)).replays?.at(-1)).toMatchObject({ ok: true })
     await expect(
       c.updateTest(test.id, { ...edit, steps: updated.steps.map((s, i) => (i === 5 ? { ...s, selector: ' ' } : s)) })
     ).rejects.toThrow('Step 6 needs a selector.')
 
     // an edited check that the page doesn't meet fails the replay
     await c.updateTest(test.id, { ...edit, steps: updated.steps.map((s, i) => (i === 6 ? { ...s, expected: 'Total: {{price}} incl. delivery' } : s)) })
-    expect((await store.getTest(test.id)).lastReplay).toBeUndefined() // it was for the old steps
+    expect((await store.getTest(test.id)).replays).toBeUndefined() // they were of the old steps
     expect(await c.replayTest(test.id)).toMatchObject({ ok: false, failedStepIndex: 6 })
   })
 
@@ -1658,8 +1658,8 @@ describe('record → judge → replay in Chrome', () => {
     expect(results[3]).toMatchObject({ ok: false, failedStepIndex: 1, reportId: expect.any(String) })
     const report = JSON.parse(await readFile(join(dir, 'reports', results[3].reportId!, 'report.json'), 'utf8'))
     expect(report).toMatchObject({ testId: broken.id, source: 'replay', failedStepIndex: 1 })
-    for (const t of passes) expect((await store.getTest(t.id)).lastReplay).toMatchObject({ ok: true })
-    expect((await store.getTest(broken.id)).lastReplay).toMatchObject({ ok: false, reportId: results[3].reportId })
+    for (const t of passes) expect((await store.getTest(t.id)).replays?.at(-1)).toMatchObject({ ok: true })
+    expect((await store.getTest(broken.id)).replays?.at(-1)).toMatchObject({ ok: false, reportId: results[3].reportId })
     expect(open).toBe(0)
     // once they're done, one can be watched, and nothing else runs alongside it
     const watched = c.replayTest(passes[0].id, { visible: true })
@@ -1996,7 +1996,7 @@ describe('record → judge → replay in Chrome', () => {
       ['#go-b', go],
       ['#out-b', results]
     ])
-    expect(updated.lastReplay?.foundBy).toBeUndefined()
+    expect(updated.replays?.at(-1)?.foundBy).toBeUndefined()
 
     // The next replay finds every element by its selector.
     expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
@@ -2068,7 +2068,7 @@ describe('record → judge → replay in Chrome', () => {
     const html = renderReportHtml(report)
     expect(html).toContain('Console errors (1)')
     expect(html).toContain('TypeError: basket.total is undefined')
-    expect((await store.getTest(basket.id)).lastReplay).toMatchObject({ ok: false, failedStepIndex: 1 })
+    expect((await store.getTest(basket.id)).replays?.at(-1)).toMatchObject({ ok: false, failedStepIndex: 1 })
 
     // a console.error while the page loads fails the first step
     const noisy = { ...basket, id: Store.newId(), name: 'Prices', startUrl: site.url + 'noisy', noConsoleErrors: true, steps: [{ type: 'navigate', url: site.url + 'noisy', at: 0 }] as Step[] }
@@ -2306,7 +2306,7 @@ describe('record → judge → replay in Chrome', () => {
       // the saved test still opens the recorded site, and keeps how the replay went
       const saved = await store.getTest(test.id)
       expect(saved.steps[0]).toMatchObject({ url: site.url })
-      expect(saved.lastReplay).toEqual({ ok: true, checks: { passed: 1, total: 1 }, env: 'Staging', at: expect.any(Number) })
+      expect(saved.replays).toEqual([{ ok: true, checks: { passed: 1, total: 1 }, env: 'Staging', at: expect.any(Number) }])
 
       const r = await c.replayTest(test.id, { environmentId: down.id })
       expect(r).toMatchObject({ ok: false, failedStepIndex: 0 })
@@ -2314,7 +2314,8 @@ describe('record → judge → replay in Chrome', () => {
       expect(report.environment).toEqual({ name: 'Down', baseUrl: 'http://127.0.0.1:9' })
       expect(report.startUrl).toBe('http://127.0.0.1:9/')
       expect(report.qaNote).toMatch(/^Automated replay against Down failed at step 1/)
-      expect((await store.getTest(test.id)).lastReplay).toEqual({ ...r, env: 'Down', at: expect.any(Number) })
+      expect((await store.getTest(test.id)).replays?.map((p) => p.env)).toEqual(['Staging', 'Down'])
+      expect((await store.getTest(test.id)).replays?.at(-1)).toEqual({ ...r, env: 'Down', at: expect.any(Number) })
 
       // an environment of another suite can't be used
       const other = await store.createEnvironment((await store.createSuite('Other')).id, { name: 'Elsewhere', baseUrl: staging.url })
@@ -2431,7 +2432,7 @@ describe('record → judge → replay in Chrome', () => {
     site.dropFlaky = 1
     const r = await c.replayTest(test.id)
     expect(r).toEqual({ ok: true, checks: { passed: 1, total: 1 }, retried: [0], reportId: expect.any(String) })
-    expect((await store.getTest(test.id)).lastReplay).toMatchObject({ ok: true, retried: [0] })
+    expect((await store.getTest(test.id)).replays?.at(-1)).toMatchObject({ ok: true, retried: [0] })
     const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
     expect(report).toMatchObject({ passed: true, qaNote: 'Automated replay passed after retrying step 1.' })
     expect(report.failedStepIndex).toBeUndefined()
@@ -2648,7 +2649,7 @@ describe('record → judge → replay in Chrome', () => {
     expect(a.now).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)
     expect(customer()).toBe(`Ada ${a['random.email']} #${a['random.number']} #${a['random.number.other']} at ${a.now}`)
     // shown with the test's last replay
-    expect((await store.getTest(test.id)).lastReplay?.generated).toEqual(first.generated)
+    expect((await store.getTest(test.id)).replays?.at(-1)?.generated).toEqual(first.generated)
 
     // new values on the next replay
     const second = await c.replayTest(test.id)

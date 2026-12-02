@@ -40,6 +40,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { TestEditor } from './TestEditor'
+import { FlakyBadge, RECENT, ReplayStrip, TestHistory } from './TestHistory'
 
 /** The part of the Tests tab in view, picked in the sidebar. */
 export type Scope = { kind: 'all' } | { kind: 'suite'; suiteId: string } | { kind: 'group'; suiteId: string; groupId: string } | { kind: 'none' }
@@ -85,7 +86,7 @@ export function TestsView(props: {
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set())
   /** The step each replaying test is on, by test id. */
   const [progress, setProgress] = useState<Record<string, { index: number; total: number }>>({})
-  /** Results of replays run since the app started, by test id; null once an edit clears one. Others come from `test.lastReplay`. */
+  /** Results of replays run since the app started, by test id; null once an edit clears one. Others come from the test's last saved replay. */
   const [results, setResults] = useState<Record<string, RunOutcome | null>>({})
   /** The environment picked in each suite, by suite id. Unset: the site each test was recorded on. */
   const [envChoice, setEnvChoice] = useState<Record<string, string>>({})
@@ -106,6 +107,8 @@ export function TestsView(props: {
   const reload = (): Promise<unknown> => (reloads.current = reloads.current.catch(() => undefined).then(onChange))
   const resultSeq = useRef(0)
   const [editing, setEditing] = useState<TestCase | null>(null)
+  /** The test whose page, with its replay history, is open. */
+  const [viewing, setViewing] = useState<string | null>(null)
   /** Whether the editor has unsaved changes, and is saving them. */
   const editorState = useRef({ dirty: false, saving: false })
   const [error, setError] = useState('')
@@ -115,6 +118,7 @@ export function TestsView(props: {
 
   /** Leaves the editor, asking first if it has unsaved changes, or if `quiet` staying without asking. Stays while it's saving. */
   const leaveEditor = async (quiet = false): Promise<boolean> => {
+    setViewing(null)
     if (!editing) return true
     if (editorState.current.saving) return false
     if (editorState.current.dirty && (quiet || !(await confirm({ title: 'Discard your changes to this test?', action: 'Discard changes' })))) return false
@@ -159,7 +163,8 @@ export function TestsView(props: {
     try {
       const r = await api.invoke<ReplayResult>('replay:run', { id: t.id, visible, ...(env ? { environmentId: env.id } : {}) })
       setResults((prev) => ({ ...prev, [t.id]: { ...r, env: env?.name, at: Date.now() } }))
-      if (r.reportId) await reload()
+      // The replay was added to the test's history. A failed refresh doesn't change how the replay went.
+      await reload().catch(() => undefined)
       return r.ok
     } catch (err) {
       setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err), env: env?.name, at: Date.now() } }))
@@ -246,7 +251,8 @@ export function TestsView(props: {
           onState={(s) => void (editorState.current = s)}
           onClose={() => void leaveEditor()}
           onSaved={async (t) => {
-            setResults((prev) => ({ ...prev, [t.id]: null })) // the last result was for the old steps
+            // The last result is the saved one, or gone if the edit changed what a replay runs.
+            setResults((prev) => ({ ...prev, [t.id]: t.replays?.at(-1) ?? null }))
             editorState.current = { dirty: false, saving: false }
             setEditing(null)
             await onChange()
@@ -258,17 +264,25 @@ export function TestsView(props: {
   }
 
   const row = (t: TestCase) => {
-    const r = t.id in results ? results[t.id] : t.lastReplay
+    const r = t.id in results ? results[t.id] : t.replays?.at(-1)
     const where = findPlace(suites, t)
     return (
       <li key={t.id} className="flex items-center gap-3 border-t px-4 py-3 first:border-t-0">
-        <span
-          className={cn('size-2 shrink-0 rounded-full', !r ? 'bg-border' : r.ok ? 'bg-success' : 'bg-destructive')}
-          aria-hidden
-          title={!r ? 'Not replayed yet' : r.at ? `Last replayed ${formatDate(r.at)}` : undefined}
-        />
+        <span className="flex w-[58px] shrink-0 justify-end">
+          <ReplayStrip replays={t.replays} limit={RECENT} />
+        </span>
         <div className="min-w-0 flex-1">
-          <div className="title truncate font-semibold">{t.name}</div>
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              id={`test-name-${t.id}`}
+              className="title truncate text-left font-semibold hover:underline"
+              title="Show replay history"
+              onClick={() => setViewing(t.id)}
+            >
+              {t.name}
+            </button>
+            <FlakyBadge replays={t.replays} />
+          </div>
           <div className="text-xs text-muted-foreground">
             {props.scope.kind === 'all' && where?.group ? `${where.group.name} · ` : ''}
             {plural(t.steps.length, 'step')}
@@ -305,7 +319,7 @@ export function TestsView(props: {
                           setResults(({ [t.id]: _stale, ...rest }) => rest)
                           throw err
                         })
-                        setResults((prev) => ({ ...prev, [t.id]: updated.lastReplay ?? null }))
+                        setResults((prev) => ({ ...prev, [t.id]: updated.replays?.at(-1) ?? null }))
                       })
                     } finally {
                       setUpdatingSelectors(false)
@@ -436,8 +450,21 @@ export function TestsView(props: {
   const { scope } = props
   const found = scope.kind === 'suite' || scope.kind === 'group' ? findPlace(suites, scope) : undefined
 
+  const viewed = viewing ? tests.find((t) => t.id === viewing) : undefined
   let page: ReactNode
-  if (found && (scope.kind === 'suite' || scope.kind === 'group')) {
+  if (viewed) {
+    page = (
+      <TestHistory
+        test={viewed}
+        reports={props.reports}
+        onBack={() => {
+          setViewing(null)
+          // Back to the test's name, where the page was opened from.
+          requestAnimationFrame(() => document.getElementById(`test-name-${viewed.id}`)?.focus())
+        }}
+      />
+    )
+  } else if (found && (scope.kind === 'suite' || scope.kind === 'group')) {
     const { suite, group } = found
     const all = inSuite(suite)
     const groupTests = group ? inGroup(group.id) : []

@@ -6,7 +6,7 @@ import { isUnmet } from '../shared/requests'
 import {
   MAX_PARALLEL,
   type BrowserStateData,
-  type LastReplay,
+  type PastReplay,
   type Report,
   type ReportSummary,
   type SavedState,
@@ -23,6 +23,7 @@ import {
 import { selectorUpdates } from '../shared/locators'
 import { formatBytes, MAX_UPLOAD_BYTES, safeFileName } from '../shared/uploads'
 import { oneLine } from '../shared/steps'
+import { addReplay } from '../shared/replays'
 import { renderReportHtml, requestsByStep } from './report'
 import { account, hasPlainSecrets, joinSecrets, keepUnresolved, KeychainError, slotsOf, splitSecrets, type SecretVault, type StoredTest } from './secrets'
 import { normalizeBaseUrl } from './urls'
@@ -135,7 +136,7 @@ export class Store {
       (await this.listStored()).map((stored) =>
         this.open(stored).catch((err) => {
           if (!(err instanceof KeychainError)) throw err
-          return joinSecrets(stored, async () => undefined).then(currentTemplates)
+          return joinSecrets(stored, async () => undefined).then(currentTest)
         })
       )
     )
@@ -166,7 +167,7 @@ export class Store {
       this.vault.get(account(id, slot)).catch((err: Error) => {
         throw new KeychainError(`Couldn't read a password or connection string from the keychain: ${err.message}`)
       })
-    return currentTemplates(await joinSecrets(stored ?? (await this.readStored(id)), read))
+    return currentTest(await joinSecrets(stored ?? (await this.readStored(id)), read))
   }
 
   /** Moves a test's plain-text secrets to the keychain. Queued, and reads the file again, so it can't undo an edit. */
@@ -192,15 +193,15 @@ export class Store {
   }
 
   /**
-   * Saves changes from the editor. The last replay was of the old steps, so it goes, and so do copies of
-   * files no step uploads any more.
+   * Saves changes from the editor. If they change what a replay runs, its replays were of the old test, so they go.
+   * Copies of files no step uploads any more go too.
    */
   editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors' | 'startState'>): Promise<TestCase> {
     // Queued, so a replay finishing as the edit is saved can't write the old steps back.
     return this.serial(async () => {
       // The edit says whether the test checks for console errors and which state it starts from; leaving either out drops it.
       const saved = await this.loadTest(id)
-      const { lastReplay: _last, noConsoleErrors: _check, startState: _state, ...test } = saved
+      const { replays, noConsoleErrors: _check, startState: _state, ...test } = saved
       // A password this computer's keychain doesn't have, left empty in the editor, keeps naming the slot it's in elsewhere.
       // The step is the saved one recorded at the same time, as steps may have moved; or else the one in its place with its selector.
       const secretFills = saved.steps.filter((s) => s.type === 'fill' && s.secret)
@@ -212,6 +213,8 @@ export class Store {
         if (was) keepUnresolved(was, s)
       })
       const edited: TestCase = { ...test, ...fields, id: test.id }
+      // A rename in the editor keeps the history.
+      if (replays && sameRun(saved, edited)) edited.replays = replays
       await this.writeTest(edited)
       await this.pruneUploads(edited).catch(() => undefined)
       return edited
@@ -276,21 +279,14 @@ export class Store {
   }
 
   /**
-   * Keeps how a replay of `ran` went with the test. Skipped if the test was deleted or its steps, browser,
+   * Adds how a replay of `ran` went to the test's history. Skipped if the test was deleted or its steps, browser,
    * console check or start state changed while it ran, as the result would describe a test it no longer is.
    */
-  saveLastReplay(id: string, ran: Pick<TestCase, 'steps' | 'browser' | 'noConsoleErrors' | 'startState'>, lastReplay: LastReplay): Promise<void> {
+  saveReplay(id: string, ran: RunFields, replay: PastReplay): Promise<void> {
     return this.serial(async () => {
       const test = await this.loadTest(id).catch(() => undefined)
-      if (
-        !test ||
-        test.browser !== ran.browser ||
-        !!test.noConsoleErrors !== !!ran.noConsoleErrors ||
-        test.startState !== ran.startState ||
-        JSON.stringify(test.steps) !== JSON.stringify(ran.steps)
-      )
-        return
-      await this.writeTest({ ...test, lastReplay })
+      if (!test || !sameRun(test, ran)) return
+      await this.writeTest({ ...test, replays: addReplay(test.replays, replay) })
     })
   }
 
@@ -303,10 +299,11 @@ export class Store {
     // Queued, and checked against the saved last replay, so it only changes the steps that replay ran.
     return this.serial(async () => {
       const test = await this.loadTest(id)
-      const saved = test.lastReplay ? selectorUpdates(test.lastReplay) : []
+      const lastReplay = test.replays?.at(-1)
+      const saved = lastReplay ? selectorUpdates(lastReplay) : []
       const same = (a: { stepIndex: number; selector: string }[], b: typeof a): boolean =>
         JSON.stringify(a.map((f) => [f.stepIndex, f.selector])) === JSON.stringify(b.map((f) => [f.stepIndex, f.selector]))
-      if (!Array.isArray(shown) || !shown.length || !test.lastReplay) throw new Error('No step’s selector needs updating. Replay the test, then try again.')
+      if (!Array.isArray(shown) || !shown.length || !lastReplay) throw new Error('No step’s selector needs updating. Replay the test, then try again.')
       if (!same(saved, shown)) throw new Error('The test was replayed again since this result. Update its selectors from the latest result.')
       const fixes = new Map(saved.map((f) => [f.stepIndex, f.selector]))
       const steps = test.steps.map((s, i) => {
@@ -316,9 +313,11 @@ export class Store {
         keepUnresolved(s, next)
         return next
       })
-      const { foundBy, ...last } = test.lastReplay
+      const { foundBy, ...last } = lastReplay
       const left = (foundBy ?? []).filter((f) => !fixes.has(f.stepIndex))
-      const updated: TestCase = { ...test, steps, lastReplay: { ...last, ...(left.length ? { foundBy: left } : {}) } }
+      // The history stays: the steps find the same elements, by the selectors those replays found them by.
+      const replays = [...test.replays!.slice(0, -1), { ...last, ...(left.length ? { foundBy: left } : {}) }]
+      const updated: TestCase = { ...test, steps, replays }
       await this.writeTest(updated)
       return updated
     })
@@ -741,6 +740,33 @@ export function currentTemplates(test: TestCase): TestCase {
     return s
   })
   return { ...test, steps, templates: TEMPLATES }
+}
+
+/** A test as this version reads it: see `currentTemplates`; and the one replay kept by tests saved before replay history, as its history. */
+function currentTest(test: TestCase): TestCase {
+  const { lastReplay, ...rest } = currentTemplates(test) as TestCase & { lastReplay?: PastReplay }
+  return lastReplay && !rest.replays ? { ...rest, replays: [lastReplay] } : rest
+}
+
+/** What a replay of a test runs. */
+type RunFields = Pick<TestCase, 'steps' | 'browser' | 'noConsoleErrors' | 'startState'>
+
+/** Whether a replay of `a` runs the same as one of `b`. */
+function sameRun(a: RunFields, b: RunFields): boolean {
+  return (
+    a.browser === b.browser &&
+    !!a.noConsoleErrors === !!b.noConsoleErrors &&
+    a.startState === b.startState &&
+    // The editor rebuilds each step, so its fields can come in another order than the recorder wrote them.
+    sortedJson(a.steps) === sortedJson(b.steps)
+  )
+}
+
+/** JSON with each object's keys sorted, so the same value compares equal whatever order its fields were set in. */
+function sortedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))) : v
+  )
 }
 
 export interface VariableInput {

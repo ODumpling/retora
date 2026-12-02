@@ -1,11 +1,13 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MemoryVault } from '../src/main/secrets'
+import { validateEdit } from '../src/main/controller'
 import { Store } from '../src/main/store'
-import type { LastReplay, NetworkEntry, Report, Step, TestCase } from '../src/shared/types'
+import { HISTORY_LIMIT } from '../src/shared/replays'
+import type { PastReplay, NetworkEntry, Report, Step, TestCase } from '../src/shared/types'
 
 let dir: string
 let store: Store
@@ -45,38 +47,96 @@ it('lists the environment a replay ran against, and none for older reports', asy
   expect(older).not.toHaveProperty('environment')
 })
 
-describe('last replay', () => {
-  const last: LastReplay = { ok: false, error: 'No element', failedStepIndex: 0, checks: { passed: 0, total: 1 }, env: 'Staging', reportId: 'r1', at: 5 }
+describe('replay history', () => {
+  const last: PastReplay = { ok: false, error: 'No element', failedStepIndex: 0, checks: { passed: 0, total: 1 }, env: 'Staging', reportId: 'r1', at: 5 }
+  const pass: PastReplay = { ok: true, at: 6 }
+  const file = (): Promise<TestCase & { lastReplay?: PastReplay }> => readFile(join(dir, 'tests', `${test.id}.json`), 'utf8').then(JSON.parse)
 
-  it('keeps the last replay with the test, through renames', async () => {
-    await store.saveLastReplay(test.id, test, last)
-    expect((await store.listTests())[0].lastReplay).toEqual(last)
-    expect((await store.renameTest(test.id, 'Checkout 2')).lastReplay).toEqual(last)
-    expect((await new Store(dir, new MemoryVault()).getTest(test.id)).lastReplay).toEqual(last)
+  it('adds each replay to the test’s history, kept through renames and restarts', async () => {
+    await store.saveReplay(test.id, test, last)
+    await store.saveReplay(test.id, test, pass)
+    expect((await store.listTests())[0].replays).toEqual([last, pass])
+    expect((await store.renameTest(test.id, 'Checkout 2')).replays).toEqual([last, pass])
+    expect((await new Store(dir, new MemoryVault()).getTest(test.id)).replays).toEqual([last, pass])
   })
 
-  it('drops it when the test is edited', async () => {
-    await store.saveLastReplay(test.id, test, last)
+  it('keeps only the newest replays', async () => {
+    for (let at = 1; at <= HISTORY_LIMIT + 2; at++) await store.saveReplay(test.id, test, { ok: true, at })
+    const { replays } = await store.getTest(test.id)
+    expect(replays).toHaveLength(HISTORY_LIMIT)
+    expect(replays![0].at).toBe(3)
+    expect(replays!.at(-1)!.at).toBe(HISTORY_LIMIT + 2)
+  })
+
+  it('reads the one replay kept by tests saved before history as their history', async () => {
+    await writeFile(join(dir, 'tests', `${test.id}.json`), JSON.stringify({ ...test, lastReplay: last }))
+    expect(await store.getTest(test.id)).toEqual({ ...test, replays: [last], templates: 3 })
+    expect((await store.listTests())[0]).toEqual({ ...test, replays: [last], templates: 3 })
+    await store.saveReplay(test.id, test, pass)
+    expect(await file()).toEqual({ ...test, replays: [last, pass], templates: 3 })
+  })
+
+  it('prefers the history to an old last replay in the same file, and drops the old one on save', async () => {
+    await writeFile(join(dir, 'tests', `${test.id}.json`), JSON.stringify({ ...test, lastReplay: last, replays: [pass] }))
+    expect(await store.getTest(test.id)).toEqual({ ...test, replays: [pass], templates: 3 })
+    await store.renameTest(test.id, test.name)
+    expect(await file()).toEqual({ ...test, replays: [pass], templates: 3 })
+  })
+
+  it('drops it when an edit changes what a replay runs', async () => {
+    await store.saveReplay(test.id, test, last)
     const steps: Step[] = [...test.steps, { type: 'click', selector: '#buy', at: 1 }]
-    expect((await store.editTest(test.id, { name: 'Renamed', startUrl: test.startUrl, browser: test.browser, steps })).lastReplay).toBeUndefined()
-    expect((await store.getTest(test.id)).lastReplay).toBeUndefined()
+    expect((await store.editTest(test.id, { name: 'Renamed', startUrl: test.startUrl, browser: test.browser, steps })).replays).toBeUndefined()
+    expect((await store.getTest(test.id)).replays).toBeUndefined()
+    await store.saveReplay(test.id, { ...test, steps }, last)
+    expect((await store.editTest(test.id, { name: 'Renamed', startUrl: test.startUrl, browser: 'msedge', steps })).replays).toBeUndefined()
+    await store.saveReplay(test.id, { ...test, steps, browser: 'msedge' }, last)
+    const edit = { name: 'Renamed', startUrl: test.startUrl, browser: 'msedge', steps } as const
+    expect((await store.editTest(test.id, { ...edit, noConsoleErrors: true })).replays).toBeUndefined()
+    await store.saveReplay(test.id, { ...test, ...edit, noConsoleErrors: true }, last)
+    expect((await store.editTest(test.id, { ...edit, noConsoleErrors: true, startState: 'Ada' })).replays).toBeUndefined()
+  })
+
+  it('keeps it through an edit that only renames the test', async () => {
+    await store.saveReplay(test.id, test, last)
+    await store.saveReplay(test.id, test, pass)
+    expect((await store.editTest(test.id, { name: 'Renamed', startUrl: test.startUrl, browser: test.browser, steps: test.steps })).replays).toEqual([last, pass])
+    expect((await store.getTest(test.id)).replays).toEqual([last, pass])
+  })
+
+  it('keeps it through a rename in the editor, which rebuilds each recorded step in its own field order', async () => {
+    // as the recorder writes steps: `at` and backups before the action's own fields
+    const recorded: TestCase = {
+      ...test,
+      steps: [
+        { at: 0, type: 'navigate', url: 'https://example.com/' },
+        { at: 1, fallbacks: [{ kind: 'text', tag: 'input', text: 'Name' }], type: 'fill', selector: '#name', value: 'Ada' },
+        { at: 2, type: 'click', selector: '#buy', text: 'Buy' }
+      ] as Step[]
+    }
+    await store.saveTest(recorded)
+    await store.saveReplay(test.id, recorded, pass)
+    const edit = validateEdit({ name: 'Renamed', startUrl: 'https://example.com/', browser: recorded.browser, steps: recorded.steps })
+    expect(JSON.stringify(edit.steps)).not.toBe(JSON.stringify(recorded.steps))
+    expect((await store.editTest(test.id, edit)).replays).toEqual([pass])
+    expect((await store.getTest(test.id)).replays).toEqual([pass])
   })
 
   it('skips a result for steps or a browser the test no longer has, or a deleted test', async () => {
     const steps: Step[] = [...test.steps, { type: 'click', selector: '#buy', at: 1 }]
     await store.editTest(test.id, { name: test.name, startUrl: test.startUrl, browser: test.browser, steps })
-    await store.saveLastReplay(test.id, test, last)
-    expect((await store.getTest(test.id)).lastReplay).toBeUndefined()
-    await store.saveLastReplay(test.id, { steps, browser: 'msedge' }, last)
-    expect((await store.getTest(test.id)).lastReplay).toBeUndefined()
+    await store.saveReplay(test.id, test, last)
+    expect((await store.getTest(test.id)).replays).toBeUndefined()
+    await store.saveReplay(test.id, { steps, browser: 'msedge' }, last)
+    expect((await store.getTest(test.id)).replays).toBeUndefined()
     // nor for the console check turned on while it ran
     await store.editTest(test.id, { name: test.name, startUrl: test.startUrl, browser: test.browser, steps, noConsoleErrors: true })
-    await store.saveLastReplay(test.id, { steps, browser: test.browser }, last)
-    expect((await store.getTest(test.id)).lastReplay).toBeUndefined()
-    await store.saveLastReplay(test.id, { steps, browser: test.browser, noConsoleErrors: true }, last)
-    expect((await store.getTest(test.id)).lastReplay).toEqual(last)
+    await store.saveReplay(test.id, { steps, browser: test.browser }, last)
+    expect((await store.getTest(test.id)).replays).toBeUndefined()
+    await store.saveReplay(test.id, { steps, browser: test.browser, noConsoleErrors: true }, last)
+    expect((await store.getTest(test.id)).replays).toEqual([last])
     await store.deleteTest(test.id)
-    await store.saveLastReplay(test.id, { steps, browser: test.browser }, last)
+    await store.saveReplay(test.id, { steps, browser: test.browser }, last)
     expect(await store.listTests()).toEqual([])
   })
 })
@@ -134,7 +194,8 @@ describe('updating selectors after a backup found the element', () => {
 
   it('rewrites only the steps a backup found, keeps their backups, and clears them from the last replay', async () => {
     await store.saveTest(ran)
-    await store.saveLastReplay(test.id, ran, {
+    await store.saveReplay(test.id, ran, { ok: false, error: 'Timed out', at: 4 })
+    await store.saveReplay(test.id, ran, {
       ok: true,
       at: 5,
       foundBy: [
@@ -144,13 +205,14 @@ describe('updating selectors after a backup found the element', () => {
     })
     const updated = await store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])
     expect(updated.steps).toEqual([steps[0], { ...steps[1], selector: '#name-b' }, steps[2], steps[3]])
-    expect(updated.lastReplay).toEqual({ ok: true, at: 5, foundBy: [{ stepIndex: 2, locator: buy }] })
+    // the earlier replays stay in the history
+    expect(updated.replays).toEqual([{ ok: false, error: 'Timed out', at: 4 }, { ok: true, at: 5, foundBy: [{ stepIndex: 2, locator: buy }] }])
     expect(await store.getTest(test.id)).toEqual(updated)
   })
 
   it('leaves the step a failed replay stopped at', async () => {
     await store.saveTest(ran)
-    await store.saveLastReplay(test.id, ran, {
+    await store.saveReplay(test.id, ran, {
       ok: false,
       error: 'Expected text',
       failedStepIndex: 2,
@@ -162,13 +224,13 @@ describe('updating selectors after a backup found the element', () => {
     })
     const updated = await store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])
     expect(updated.steps).toEqual([steps[0], { ...steps[1], selector: '#name-b' }, steps[2], steps[3]])
-    expect(updated.lastReplay?.foundBy).toEqual([{ stepIndex: 2, locator: buy, selector: '#buy-b' }])
+    expect(updated.replays?.at(-1)?.foundBy).toEqual([{ stepIndex: 2, locator: buy, selector: '#buy-b' }])
   })
 
   it('refuses when the last replay has no selector to take', async () => {
     await store.saveTest(ran)
     await expect(store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])).rejects.toThrow('No step’s selector needs updating.')
-    await store.saveLastReplay(test.id, ran, { ok: true, at: 5, foundBy: [{ stepIndex: 2, locator: buy }] })
+    await store.saveReplay(test.id, ran, { ok: true, at: 5, foundBy: [{ stepIndex: 2, locator: buy }] })
     await expect(store.updateSelectors(test.id, [])).rejects.toThrow('No step’s selector needs updating.')
     // a later replay, say from the command line, found every element by its selector
     await expect(store.updateSelectors(test.id, [{ stepIndex: 2, selector: '#buy-b' }])).rejects.toThrow('The test was replayed again since this result.')
@@ -178,7 +240,7 @@ describe('updating selectors after a backup found the element', () => {
   it('refuses when another replay has run since the result on screen', async () => {
     await store.saveTest(ran)
     // shown: step 1 from an earlier replay; saved: a later one (say, from the command line) that found step 2
-    await store.saveLastReplay(test.id, ran, { ok: true, at: 6, foundBy: [{ stepIndex: 2, locator: buy, selector: '#buy-b' }] })
+    await store.saveReplay(test.id, ran, { ok: true, at: 6, foundBy: [{ stepIndex: 2, locator: buy, selector: '#buy-b' }] })
     await expect(store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])).rejects.toThrow('The test was replayed again since this result.')
     expect((await store.getTest(test.id)).steps).toEqual(steps)
   })

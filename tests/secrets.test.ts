@@ -69,7 +69,7 @@ it('writes nothing to the keychain when a save leaves the secrets as they were',
   const set = vault.set.bind(vault)
   vault.set = (a, v) => (writes++, set(a, v))
   await store.renameTest(login.id, 'Sign in')
-  await store.saveLastReplay(login.id, login, { ok: true, at: 5 })
+  await store.saveReplay(login.id, login, { ok: true, at: 5 })
   expect(writes).toBe(0)
   expect(await slots()).toEqual(before)
   expect((await store.getTest(login.id)).steps).toEqual(login.steps)
@@ -169,7 +169,7 @@ describe('secrets this computer’s keychain doesn’t have, as in a test file f
   it('keeps naming their slots through saves and edits that leave them empty, so they read back once the keychain has them', async () => {
     const saved = await slots()
     await store.renameTest(login.id, 'Sign in')
-    await store.saveLastReplay(login.id, await store.getTest(login.id), { ok: false, error: 'Wrong password', at: 5 })
+    await store.saveReplay(login.id, await store.getTest(login.id), { ok: false, error: 'Wrong password', at: 5 })
     const opened = await store.getTest(login.id)
     await edit(opened.steps.map((s) => ({ ...s })))
     expect(await slots()).toEqual(saved)
@@ -190,7 +190,7 @@ describe('secrets this computer’s keychain doesn’t have, as in a test file f
     expect(edited.steps.map((s: { keychain?: string }) => s.keychain)).toEqual([undefined, saved.pin, saved.password])
 
     const ran = await store.getTest(login.id)
-    await store.saveLastReplay(login.id, ran, { ok: true, at: 5, foundBy: [{ stepIndex: 2, locator: { kind: 'role', role: 'textbox', name: 'Password' }, selector: '#pass' }] })
+    await store.saveReplay(login.id, ran, { ok: true, at: 5, foundBy: [{ stepIndex: 2, locator: { kind: 'role', role: 'textbox', name: 'Password' }, selector: '#pass' }] })
     await store.updateSelectors(login.id, [{ stepIndex: 2, selector: '#pass' }])
     expect(JSON.parse(await file()).steps[2]).toMatchObject({ selector: '#pass', keychain: saved.password })
   })
@@ -227,10 +227,10 @@ describe('a keychain that can’t be read, say as access to it was denied', () =
     await expect(store.renameTest(login.id, 'Sign in')).rejects.toThrow(message)
     await expect(edit(login.steps)).rejects.toThrow(message)
     // a replay's result isn't kept for a test that can't be read
-    await store.saveLastReplay(login.id, login, { ok: true, at: 5 })
+    await store.saveReplay(login.id, login, { ok: true, at: 5 })
     expect(vault.entries).toEqual(entries)
     expect(JSON.parse(await file())).toMatchObject({ name: 'Log in', steps: [{}, {}, { keychain: expect.any(String) }, { keychain: expect.any(String) }] })
-    expect(JSON.parse(await file()).lastReplay).toBeUndefined()
+    expect(JSON.parse(await file()).replays?.at(-1)).toBeUndefined()
   })
 
   it('still lists every test, that one without its secrets', async () => {
