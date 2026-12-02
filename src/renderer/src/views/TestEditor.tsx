@@ -74,8 +74,8 @@ export function TestEditor(props: {
         d.rows.some((r) => r.key === key)
           ? { ...d, rows: d.rows.map((r) => (r.key === key ? { ...r, step: { ...r.step, ...patch, ...('selector' in patch ? { fallbacks: undefined } : {}) } as Step } : r)) }
           : d,
-      // Picking a match or files is one edit; typing into a field is one edit until something else changes.
-      'match' in patch || 'files' in patch ? undefined : `${key}:${Object.keys(patch).join()}`
+      // Picking a match, files or a dialog's answer is one edit; typing into a field is one edit until something else changes.
+      'match' in patch || 'files' in patch || 'accept' in patch ? undefined : `${key}:${Object.keys(patch).join()}`
     )
   const move = (i: number, by: -1 | 1): void =>
     change((d) => {
@@ -277,6 +277,8 @@ function WaitField({ step, onChange }: { step: Step; onChange: (waitMs: number |
   )
 }
 
+const DIALOG_LABEL = { alert: 'Alert', confirm: 'Confirm', prompt: 'Prompt' } as const
+
 /** The editable fields of one step. The first step opens the start URL, so only its wait can change. */
 function StepFields({
   first,
@@ -293,6 +295,7 @@ function StepFields({
   onCopying: (by: 1 | -1) => void
 }) {
   const matchId = useId()
+  const answerId = useId()
   const field = (label: string, value: string, key: string, opts: { type?: string; mono?: boolean } = {}) => (
     <Field label={label} className="flex-1">
       <Input
@@ -460,6 +463,35 @@ function StepFields({
           </Field>
           {wait}
         </div>
+      )
+    case 'dialog':
+      return row(
+        <>
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <span className="text-[13px] font-semibold">{DIALOG_LABEL[step.dialog]}</span>
+            <p className="py-1.5 break-words whitespace-pre-wrap">{step.message || 'No message'}</p>
+          </div>
+          {step.dialog !== 'alert' && (
+            <Field label="Answer" htmlFor={answerId} className="flex-none">
+              <Select
+                value={step.accept ? 'accept' : 'dismiss'}
+                onValueChange={(v) =>
+                  // Cancel keeps a prompt's typed text for switching back to OK; saving drops it.
+                  onChange(v === 'accept' ? { accept: true, ...(step.dialog === 'prompt' ? { text: step.text ?? '' } : {}) } : { accept: false })
+                }
+              >
+                <SelectTrigger id={answerId} className="w-32">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="accept">OK</SelectItem>
+                  <SelectItem value="dismiss">Cancel</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
+          {step.dialog === 'prompt' && step.accept && field('Text typed into the prompt', step.text ?? '', 'text', { mono: false })}
+        </>
       )
   }
 }

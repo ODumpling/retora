@@ -108,6 +108,79 @@ describe('recording tabs', () => {
     closeC()
     expect(r.activeTab.index).toBe(0)
   })
+
+  it('keeps a dialog answered in a popup before an action in another tab, while a second dialog holds the popup up', async () => {
+    const first = fakeSession()
+    const r = new Recorder(first)
+    await r.start('https://shop.test/')
+    const fake = fakeSession()
+    // The popup's second dialog stops its page, so flushing it for the first answer never finishes.
+    const popup: typeof fake = { ...fake, send: async (method: string) => (method === 'Runtime.evaluate' ? new Promise(() => undefined) : {}) } as typeof fake
+    expect(r.addTab(tab({ session: popup, openedByPage: true }))).toBe(true)
+    await sleep(0)
+    const record = (s: typeof fake, step: object): void => s.fire('Runtime.bindingCalled', { name: '__retoraRecord', payload: JSON.stringify(step) })
+    record(popup, { type: 'click', selector: '#delete' })
+    popup.fire('Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete?' })
+    popup.fire('Page.javascriptDialogClosed', { result: true })
+    popup.fire('Page.javascriptDialogOpening', { type: 'confirm', message: 'Really?' })
+    await sleep(0)
+    record(first, { type: 'click', selector: '#elsewhere' })
+    expect(r.steps.map(({ at: _at, ...s }) => s)).toEqual([
+      { type: 'navigate', url: 'https://shop.test/' },
+      { type: 'click', selector: '#delete', tab: 1 },
+      { type: 'dialog', dialog: 'confirm', message: 'Delete?', accept: true, tab: 1 },
+      { type: 'click', selector: '#elsewhere' }
+    ])
+  })
+
+  it('keeps each tab’s dialogs in order with its actions, though another tab’s dialog is stuck', async () => {
+    const first = fakeSession()
+    const r = new Recorder(first)
+    await r.start('https://shop.test/')
+    const fake = fakeSession()
+    const popup: typeof fake = { ...fake, send: async (method: string) => (method === 'Runtime.evaluate' ? new Promise(() => undefined) : {}) } as typeof fake
+    expect(r.addTab(tab({ session: popup, openedByPage: true }))).toBe(true)
+    await sleep(0)
+    // The popup's answered dialog waits on its page, held up by a second dialog.
+    popup.fire('Page.javascriptDialogOpening', { type: 'confirm', message: 'Leave?' })
+    popup.fire('Page.javascriptDialogClosed', { result: true })
+    popup.fire('Page.javascriptDialogOpening', { type: 'alert', message: 'Bye' })
+    // Meanwhile, in the first tab: an action, its dialog, then another action.
+    const record = (step: object): void => first.fire('Runtime.bindingCalled', { name: '__retoraRecord', payload: JSON.stringify(step) })
+    record({ type: 'click', selector: '#delete' })
+    first.fire('Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete?' })
+    first.fire('Page.javascriptDialogClosed', { result: false })
+    await sleep(0)
+    record({ type: 'click', selector: '#next' })
+    expect(r.steps.map(({ at: _at, ...s }) => s)).toEqual([
+      { type: 'navigate', url: 'https://shop.test/' },
+      { type: 'dialog', dialog: 'confirm', message: 'Leave?', accept: true, tab: 1 },
+      { type: 'click', selector: '#delete' },
+      { type: 'dialog', dialog: 'confirm', message: 'Delete?', accept: false },
+      { type: 'click', selector: '#next' }
+    ])
+  })
+
+  it('flushes a tab that can run while another shows a dialog, and doesn’t wait on the other', async () => {
+    const fake = fakeSession()
+    const flushed: string[] = []
+    const first: typeof fake = {
+      ...fake,
+      send: async (method: string, params?: { expression?: string }) => {
+        if (method === 'Runtime.evaluate') flushed.push(String(params?.expression))
+        return {}
+      }
+    } as typeof fake
+    const r = new Recorder(first)
+    await r.start('https://shop.test/')
+    const popup = fakeSession()
+    expect(r.addTab(tab({ session: popup, openedByPage: true }))).toBe(true)
+    await sleep(0)
+    popup.fire('Page.javascriptDialogOpening', { type: 'confirm', message: 'Sure?' })
+    flushed.length = 0
+    await r.flush()
+    expect(flushed).toEqual(['window.__retoraFlush?.()'])
+  })
 })
 
 describe('request log', () => {

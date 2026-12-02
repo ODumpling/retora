@@ -1000,8 +1000,8 @@ describe('record → judge → replay in Chrome', () => {
     expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
     expect(site.orders.at(-1)).toBe('customer=Ada&pin=&size=s')
     expect(await c.replayTest(result.test.id, { visible: true })).toEqual({ ok: true })
-    // recording shows the browser; replays run headless unless watched
-    expect(launches).toEqual([{ headless: false }, { headless: true }, { headless: false }])
+    // recording shows the browser; replays run headless unless watched, and dismiss dialogs no one answers
+    expect(launches).toEqual([{ headless: false }, { headless: true, replay: true }, { headless: false, replay: true }])
   })
 
   it('refuses a pick asked for while pausing', async () => {

@@ -158,6 +158,37 @@ describe('exported scripts', () => {
     expect(script).toMatch(lang === 'python' ? /^CHECKS = 1$/m : lang === 'node' ? /of 1 checks met/ : /const int Checks = 1;/)
   })
 
+  it.each(LANGS)('answers dialogs as recorded in the %s script', (lang) => {
+    const script = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'click', selector: '#rename' },
+        { type: 'dialog', dialog: 'prompt', message: 'New\nname?', accept: true, text: 'Cup "2"' },
+        { type: 'dialog', dialog: 'confirm', message: 'Sure?', accept: false }
+      ]),
+      lang
+    )
+    // The handler knows each answer before the step that opens the dialog runs.
+    expect(script).toContain('"New name?"')
+    expect(script).toContain('"Cup \\"2\\""')
+    expect(script).toMatch(/[dD]ialog\(3\)/)
+    expect(script).toMatch(/[dD]ialog\(4\)/)
+    // A dialog step may come after checks and captures, which a dialog can't belong to.
+    const late = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'click', selector: '#save' },
+        { type: 'capture', selector: '#id', name: 'id', value: '7' },
+        { type: 'check', selector: '#msg', expected: 'Saved', match: 'contains' },
+        { type: 'dialog', dialog: 'alert', message: 'Saved!', accept: true }
+      ]),
+      lang
+    )
+    expect(late).toMatch(lang === 'python' ? /^READS_ONLY = set\(\[3, 4\]\)/m : lang === 'node' ? /^const READS_ONLY = new Set\(\[3, 4\]\)$/m : /new HashSet<int> \{ 3, 4 \};/)
+    expect(script).toMatch(lang === 'python' ? /^READS_ONLY = set\(\[\]\)/m : lang === 'node' ? /^const READS_ONLY = new Set\(\[\]\)$/m : /new HashSet<int> \{\};/)
+    expect(script).toMatch(lang === 'python' ? /4: \{"kind": "confirm", "message": "Sure\?", "accept": False, "text": None\}/ : /4\]? ?[:=] .*"confirm", .*"Sure\?", .*false, .*null/)
+  })
+
   it('lists the suite’s environments in the header', () => {
     const script = exportScript(login, 'python', {
       suite: { name: 'Farm House', environments: [{ id: 'e1', name: 'Staging', baseUrl: 'https://staging.farm.example' }] }
@@ -419,6 +450,60 @@ describe('exported Node.js script', () => {
     expect(r.out).toContain('  2. Upload “invoice.txt” to #docs')
     expect(site.uploads).toHaveLength(before + 1)
     expect(Buffer.from(site.uploads.at(-1)!, 'latin1').toString('utf8')).toContain(`filename="invoice.txt"\r\nContent-Type: text/plain\r\n\r\n${content}`)
+  })
+
+  const renameMug = (): TestCase =>
+    testCase(
+      [
+        { type: 'navigate', url: site.url + 'dialogs' },
+        { type: 'click', selector: '#del', text: 'Delete' },
+        { type: 'dialog', dialog: 'confirm', message: 'Delete the mug?', accept: false },
+        { type: 'click', selector: '#rename', text: 'Rename' },
+        { type: 'dialog', dialog: 'prompt', message: 'New name?', accept: true, text: 'Cup' },
+        { type: 'click', selector: '#greet', text: 'Greet' },
+        { type: 'dialog', dialog: 'alert', message: 'Hello!', accept: true },
+        { type: 'check', selector: '#log', expected: 'kept;named Cup;greeted;', match: 'equals' }
+      ],
+      { name: 'Rename mug' }
+    )
+
+  it('answers dialogs as recorded, and fails at a dialog the page doesn’t show', async () => {
+    const file = await save(renameMug())
+    const r = await run(file, [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('  5. Type “Cup” into the prompt “New name?” and click OK')
+    expect(r.out).toContain('Passed: Rename mug (1 of 1 checks met)')
+
+    site.dialogsOff = true
+    const off = await run(file, [])
+    site.dialogsOff = false
+    expect(off.code).toBe(1)
+    expect(off.err).toContain('Failed at step 3: Expected the page to show the confirm “Delete the mug?”, but it showed no dialog.')
+
+    const wrongKind = renameMug()
+    wrongKind.steps[6] = { ...wrongKind.steps[6], dialog: 'confirm' } as Step
+    const wrong = await run(await save(wrongKind), [])
+    expect(wrong.code).toBe(1)
+    expect(wrong.err).toContain('Failed at step 7: Expected the page to show the confirm “Hello!”, but it showed the alert “Hello!”.')
+
+    // Recorded after a check: the alert came late, but it's the click's.
+    const late = await run(
+      await save(
+        testCase(
+          [
+            { type: 'navigate', url: site.url + 'dialogs' },
+            { type: 'click', selector: '#greet', text: 'Greet' },
+            { type: 'check', selector: '#log', expected: 'greeted;', match: 'equals' },
+            { type: 'dialog', dialog: 'alert', message: 'Hello!', accept: true }
+          ],
+          { name: 'Greet late' }
+        )
+      ),
+      []
+    )
+    expect(late.err).toBe('')
+    expect(late.code).toBe(0)
   })
 
   it('rejects unknown options', async () => {

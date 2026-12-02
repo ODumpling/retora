@@ -65,6 +65,11 @@ export type Step = (
    * must match `expected`. `{{name}}`s in the query are sent as parameters, so a captured value can't change the SQL.
    */
   | { type: 'query'; query: string; expected: string; match: TextMatch; at: number; result?: QueryResult }
+  /**
+   * An alert, confirm or prompt the page showed, and how it was answered: accepted (OK) or dismissed (Cancel),
+   * with the text typed into a prompt. Replay answers it the same way.
+   */
+  | { type: 'dialog'; dialog: DialogKind; message: string; accept: boolean; text?: string; at: number }
 ) & {
   rect?: StepRect
   span?: StepSpan
@@ -93,6 +98,8 @@ export interface UploadFile {
   /** SHA-256 of the copy the test keeps. Missing when no copy was kept (the file was too large or couldn't be read). */
   sha256?: string
 }
+
+export type DialogKind = 'alert' | 'confirm' | 'prompt'
 
 /** `excludes`: the text must not appear, e.g. no "Wrong email or password" after logging in. */
 export type TextMatch = 'contains' | 'equals' | 'excludes'

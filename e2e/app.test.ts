@@ -383,6 +383,49 @@ it.skipIf(!process.env.RETORA_PG_URL)('checks what a database query returns, usi
   await row.locator('.error:has-text("Failed at step 3: Expected the query to return “refunded”, but it returned “paid”.")').waitFor()
 })
 
+it('records answers to dialogs in the in-app browser and replays them', async () => {
+  // Playwright dismisses dialogs nobody listens for; leave them to this test, as the user, and to Retora's replay.
+  const leave = (): void => undefined
+  app.context().on('dialog', leave)
+  try {
+    await newRecording('Delete mug', site.url + 'dialogs')
+    const { page: browserWin } = await startRecording()
+    await browserWin.waitForSelector('#del')
+    browserWin.once('dialog', (d) => void d.accept())
+    await browserWin.click('#del')
+    browserWin.once('dialog', (d) => void d.accept())
+    await browserWin.click('#greet')
+    await browserWin.waitForSelector('#log:has-text("greeted")')
+    await ui.waitForSelector('.steps li:nth-child(5)')
+    expect(await ui.locator('.steps .desc').allTextContents()).toEqual([
+      `Go to ${site.url}dialogs`,
+      'Click “Delete” (#del)',
+      'Click OK on the confirm “Delete the mug?”',
+      'Click “Greet” (#greet)',
+      'Close the alert “Hello!”'
+    ])
+    await ui.getByRole('button', { name: 'Add a check' }).click()
+    await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+    await browserWin.click('#log')
+    expect(await ui.getByLabel('Must show', { exact: true }).inputValue()).toBe('deleted;greeted;')
+    await ui.getByRole('button', { name: 'Add check' }).click()
+    await ui.waitForSelector('.steps li.met')
+    await judge()
+    await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+
+    const row = ui.locator('.list li', { hasText: 'Delete mug' })
+    await row.getByRole('button', { name: 'Replay', exact: true }).click()
+    await row.locator('.ok:has-text("Passed · 1 of 1 checks met")').waitFor()
+
+    site.dialogsOff = true
+    await row.getByRole('button', { name: 'Replay', exact: true }).click()
+    await row.locator('.error:has-text("Failed at step 3: Expected the page to show the confirm “Delete the mug?”, but it showed no dialog.")').waitFor()
+  } finally {
+    site.dialogsOff = false
+    app.context().off('dialog', leave)
+  }
+})
+
 it('offers only failing verdicts when a check is not met, and can save the test anyway', async () => {
   await newRecording('Mug page has no errors', site.url + 'shop')
   const { page: browserWin } = await startRecording()

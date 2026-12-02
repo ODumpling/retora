@@ -144,6 +144,53 @@ setTimeout(() => {
   document.getElementById('items').insertAdjacentHTML('beforeend', '<li class="item">Bread</li>');
 }, 800);
 </script>`
+// Each button asks something through a dialog; with dialogs off, it acts without asking.
+const DIALOGS = (on: boolean): string => `<!doctype html><h1>Mug</h1>
+<button id="del">Delete</button><button id="rename">Rename</button><button id="greet">Greet</button><button id="wipe">Wipe</button><button id="sell">Sell</button>
+<input id="code" placeholder="Two-letter code">
+<p id="log"></p>
+<script>
+const on = ${on};
+// Asks before the click reaches the document, as some sites do from window listeners.
+window.addEventListener('click', (e) => e.target.id === 'wipe' && log(!on || confirm('Wipe the mug?') ? 'wiped' : 'spared'), true);
+document.getElementById('code').addEventListener('input', (e) => on && e.target.value.length > 2 && alert('Two letters only'));
+const log = (t) => (document.getElementById('log').textContent += t + ';');
+document.getElementById('del').addEventListener('click', () => {
+  const del = !on || confirm('Delete the mug?');
+  if (del) fetch('/api/clicked');
+  log(del ? 'deleted' : 'kept');
+});
+document.getElementById('rename').addEventListener('click', () => {
+  const name = on ? prompt('New name?', 'Mug') : 'Cup';
+  log(name === null ? 'unnamed' : 'named ' + name);
+});
+document.getElementById('sell').addEventListener('click', () => on && confirm('Sell the mug?') && alert('Sold'));
+document.getElementById('greet').addEventListener('click', () => {
+  if (on) alert('Hello!');
+  log('greeted');
+});
+</script>`
+
+// A popup whose Close button asks first: OK closes it, Cancel keeps it; the opener shows which.
+// Another popup asks the moment it opens.
+const ASKER = `<!doctype html><h1>Asker</h1><button id="open" onclick="window.open('/asks', 'asks', 'width=400,height=400')">Open</button>
+<button id="open-now" onclick="window.open('/asks-now', 'asks-now', 'width=400,height=400')">Open now</button><p id="got"></p>`
+const ASKS_NOW = `<!doctype html><h1>Asks now</h1>
+<script>opener.document.getElementById('got').textContent += confirm('Stay?') ? 'stayed;' : 'left;'</script>`
+const ASKS = `<!doctype html><h1>Asks</h1><button id="close">Close</button>
+<script>
+document.getElementById('close').addEventListener('click', () => {
+  const ok = confirm('Close the popup?');
+  opener.document.getElementById('got').textContent += ok ? 'closed;' : 'kept;';
+  if (ok) window.close();
+});
+</script>`
+
+// Leaving asks to confirm (beforeunload); the next page asks something as it opens.
+const LEAVE = `<!doctype html><h1>Basket</h1><a id="go" href="/welcome">Go on</a>
+<script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = '' })</script>`
+const WELCOME = `<!doctype html><h1>Welcome</h1><p id="answer"></p>
+<script>document.getElementById('answer').textContent = confirm('Stay signed in?') ? 'stays' : 'leaves'</script>`
 
 // The file input is hidden behind a label, as styled upload buttons usually are.
 const UPLOAD = `<!doctype html><h1>Send documents</h1>
@@ -201,6 +248,8 @@ export async function startFixture(): Promise<{
   uploads: string[]
   /** Names signed in with in the /popup sign-in window. */
   signins: string[]
+  /** When set, /dialogs acts without showing its dialogs. */
+  dialogsOff: boolean
   close(): Promise<void>
 }> {
   const orders: string[] = []
@@ -213,13 +262,15 @@ export async function startFixture(): Promise<{
     dropFlaky: number
     search: 'recorded' | 'renamed' | 'broken'
     signins: string[]
+    dialogsOff: boolean
   } = {
     clicks: 0,
     signins: [],
     price: '£100.00',
     loginBroken: false,
     dropFlaky: 0,
-    search: 'recorded'
+    search: 'recorded',
+    dialogsOff: false
   }
   const server: Server = createServer((req, res) => {
     if (req.url === '/flaky') {
@@ -265,6 +316,18 @@ export async function startFixture(): Promise<{
     if (req.url === '/wizard' || (req.url ?? '') in REDESIGNS) {
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(req.url === '/wizard' ? WIZARD : REDESIGNS[req.url!])
+    }
+    if (req.url === '/leave' || req.url === '/welcome') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      return res.end(req.url === '/leave' ? LEAVE : WELCOME)
+    }
+    if (req.url === '/asker' || req.url === '/asks' || req.url === '/asks-now') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      return res.end(req.url === '/asker' ? ASKER : req.url === '/asks' ? ASKS : ASKS_NOW)
+    }
+    if (req.url === '/dialogs') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      return res.end(DIALOGS(!state.dialogsOff))
     }
     if (req.url === '/search') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -368,6 +431,12 @@ export async function startFixture(): Promise<{
     },
     set search(v) {
       state.search = v
+    },
+    get dialogsOff() {
+      return state.dialogsOff
+    },
+    set dialogsOff(v) {
+      state.dialogsOff = v
     },
     close: () => new Promise((r) => server.close(() => r()))
   }
