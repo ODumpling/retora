@@ -134,25 +134,25 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
    * the link in a tab of the user's own, not a step: a replay's plain click wouldn't. Taken over by the page
    * (it prevented the default, say to select a range), it's an action like any other: `step`, if it records one.
    */
-  let ownClick: { e: Event; step?: Record<string, unknown> } | null = null
+  let ownClick: { e: Event; at: number; step?: Record<string, unknown> } | null = null
   const settleOwnClick = (e: Event): void => {
     if (!ownClick || ownClick.e !== e) return
-    const { step } = ownClick
+    const { step, at } = ownClick
     ownClick = null
-    if (!e.defaultPrevented) send({ userTab: true })
+    if (!e.defaultPrevented) send({ userTab: true, at })
     else if (step) send(step)
   }
   const deferOwnClick = (e: Event, step?: Record<string, unknown>): void => {
-    ownClick = { e, step }
+    ownClick = { e, at: Date.now(), step }
     // Decided as the click bubbles to the window, before the browser opens a tab; or after it, if the page stopped it on the way.
     setTimeout(() => settleOwnClick(e), 0)
   }
   window.addEventListener('click', settleOwnClick)
   window.addEventListener('auxclick', settleOwnClick)
-  /** Whether the element is in a link a browser opens in a new tab: a web address, not mailto: or javascript:. */
+  /** Whether the element is in a link a browser opens in a new tab: a web address (not mailto: or javascript:), not a download. */
   const inWebLink = (el: Element): boolean => {
     const link = el.closest('a[href],area[href]') as HTMLAnchorElement | HTMLAreaElement | null
-    return !!link && /^https?:$/.test(link.protocol)
+    return !!link && /^https?:$/.test(link.protocol) && !link.hasAttribute('download')
   }
   document.addEventListener(
     'click',

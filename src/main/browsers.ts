@@ -16,7 +16,7 @@ export interface BrowserTab {
   openedAt: number
   /** Stands for the tab, to tell which tab opened another. */
   id: object
-  /** The tab that opened it, by `id`; the first tab's is its own. */
+  /** The tab that opened it, by `id`; missing when the first tab did. */
   openerId?: object
   /** Called when the tab closes; straight away if it already has. */
   onClosed(listener: () => void): void
@@ -104,7 +104,7 @@ export async function launchExternal(
       const opener = await p.opener().catch(() => null)
       if ((!opener && !p.isClosed()) || (opener && ownPages.has(opener))) return void ownPages.add(p)
       const s = await context.newCDPSession(p).catch(() => undefined)
-      const known = { openedByPage: true as const, openedAt, id: p, ...(opener ? { openerId: opener } : {}) }
+      const known = { openedByPage: true as const, openedAt, id: p, ...(opener && opener !== page ? { openerId: opener } : {}) }
       const tab: BrowserTab = s ? { session: s as unknown as CdpSession, page: p, onClosed: tabClosed.on, ...known } : { ...closedTab(), ...known }
       tabListeners.forEach((l) => l(tab))
     }).catch(() => undefined) // keep announcing later tabs

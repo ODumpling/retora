@@ -158,7 +158,7 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
         popups.delete(popup)
         closed.fire()
       })
-      const known = { openedAt, id: contents, openerId: opener }
+      const known = { openedAt, id: contents, ...(opener !== page ? { openerId: opener } : {}) }
       let tab: BrowserTab
       try {
         contents.debugger.attach('1.3')

@@ -9,7 +9,7 @@ import { pageRecorderSource } from './pageRecorder'
 /** Ignore navigations this soon after a user action; the action caused them. */
 const ACTION_NAV_WINDOW_MS = 2000
 /** A tab that opens this soon after the user opened a link in a tab of their own is that tab. */
-const USER_TAB_WINDOW_MS = 2000
+const USER_TAB_WINDOW_MS = 1000
 /** A tab added this soon before the page says the user opened a link in a tab of their own is that tab. */
 const LATE_NOTICE_MS = 1000
 
@@ -34,6 +34,9 @@ interface RecordedTab {
   id: object
   /** The browser knows the page opened it (see BrowserTab). */
   openedByPage?: true
+  /** When it opened (epoch ms), and the tab that opened it, if not the first (see BrowserTab). */
+  openedAt: number
+  openerId?: object
 }
 
 /** Records user actions in a page, and in the tabs and popups it opens, as replayable steps. */
@@ -65,7 +68,7 @@ export class Recorder {
   private pauses: { from: number; to?: number }[] = []
 
   constructor(session: CdpSession) {
-    this.active = { index: 0, session, closed: false, loadStartedPaused: false, addedAt: Date.now(), id: session }
+    this.active = { index: 0, session, closed: false, loadStartedPaused: false, addedAt: Date.now(), id: session, openedAt: Date.now() }
     this.tabs = [this.active]
   }
 
@@ -116,7 +119,12 @@ export class Recorder {
       this.skipped.add(tab.id)
       return false
     }
-    const t: RecordedTab = { index: this.tabs.length, session: tab.session, closed: false, loadStartedPaused: false, addedAt: Date.now(), id: tab.id, ...(tab.openedByPage ? { openedByPage: true as const } : {}) }
+    const t: RecordedTab = { index: this.tabs.length, session: tab.session, closed: false, loadStartedPaused: false, addedAt: Date.now(),
+      id: tab.id,
+      openedAt: tab.openedAt,
+      ...(tab.openerId ? { openerId: tab.openerId } : {}),
+      ...(tab.openedByPage ? { openedByPage: true as const } : {})
+    }
     this.tabs.push(t)
     tab.onClosed(() => this.tabClosed(t))
     if (!t.closed) this.activate(t)
@@ -128,16 +136,20 @@ export class Recorder {
   }
 
   /**
-   * The user opened a link in a tab of their own. Usually the page says so before the tab is announced, and the
-   * tab is left out as it opens; in the in-app browser the window can come first, so the newest tab, if it was
-   * added just now and nothing happened in it, is taken to be that one and dropped.
+   * The user opened a link in a tab of their own, clicking it at `clickedAt` in tab `from`. Usually the page says so
+   * before the tab is announced, and the tab is left out as it opens; in the in-app browser the window can come
+   * first, so the newest tab, if that tab opened it after the click just now and nothing happened in it, is taken
+   * to be that one and dropped.
    */
-  private userOpenedTab(): void {
+  private userOpenedTab(from: RecordedTab, clickedAt: number): void {
     const newest = this.tabs.at(-1)!
     const late =
       newest.index > 0 &&
       !newest.openedByPage &&
       !newest.dropped &&
+      // It opened from the tab the user clicked in, after the click: a popup the page opened before isn't it.
+      (newest.openerId ?? this.tabs[0].id) === from.id &&
+      newest.openedAt >= clickedAt &&
       Date.now() - newest.addedAt < LATE_NOTICE_MS &&
       !this.steps.some((s) => s.tab === newest.index) &&
       !this.skipped.has(newest.id)
@@ -152,6 +164,7 @@ export class Recorder {
   private tabClosed(t: RecordedTab): void {
     if (t.dropped) return
     t.closed = true
+    this.dropUnreadUploads(t.index) // its page can't finish reading them
     if (this.active !== t) return
     // Back to the tab the user was in before: the newest one still open.
     const back = [...this.tabs].reverse().find((o) => !o.closed)
@@ -177,7 +190,8 @@ export class Recorder {
       }
       if (!data || typeof data !== 'object') return
       if ('userTab' in data) {
-        this.userOpenedTab()
+        const at = Number(data.at)
+        this.userOpenedTab(t, Number.isFinite(at) && at <= Date.now() ? at : Date.now())
         return
       }
       if ('pick' in data) {
@@ -194,13 +208,15 @@ export class Recorder {
     })
     // A navigation commits after its document request; remember when it began.
     s.on('Page.frameStartedLoading', (p) => {
+      if (t.dropped) return
       if (!t.mainFrameId || p.frameId === t.mainFrameId) {
         t.loadStartedAt = Date.now()
         t.loadStartedPaused = this.paused
       }
     })
     s.on('Page.frameNavigated', (p) => {
-      if (p.frame.parentId || (t.mainFrameId && p.frame.id !== t.mainFrameId)) return
+      // A dropped window keeps its old number, which a later tab has taken.
+      if (t.dropped || p.frame.parentId || (t.mainFrameId && p.frame.id !== t.mainFrameId)) return
       t.mainFrameId = p.frame.id
       if (this.resolvePick) this.cancelPick() // the picker went with the old document; stop it in the other tabs too
       this.dropUnreadUploads(t.index) // the old document can't finish reading them

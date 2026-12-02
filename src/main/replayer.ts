@@ -129,7 +129,10 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
   const entered = new Set<number>()
   /** Moves the replay to the tab, once the page has opened it, and brings it to the front. */
   const enter = async (tab: number, timeoutMs: number): Promise<CdpSession> => {
-    const session = await tabs.get(tab, timeoutMs)
+    const session = await tabs.get(tab, timeoutMs).catch((err: Error) => {
+      // A closed tab or browser stays closed: a retry can't help.
+      throw tabs.isClosed(tab) || tabs.isClosed(0) ? new Definite(err.message) : err
+    })
     if (!ready.has(session)) {
       await session.send('Page.enable')
       await session.send('Runtime.enable')
@@ -203,7 +206,7 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
     }
     const acted = { done: false }
     try {
-      if (step.type === 'upload') await setFiles(session, step, timeoutMs, opts.uploadPath, found, closed)
+      if (step.type === 'upload') await setFiles(session, step, timeoutMs, opts.uploadPath, found, acted, closed)
       else await runStep(session, step, timeoutMs, found, acted, closed)
     } catch (err) {
       // A step that closes its tab once it acts, like a popup's last button, is done. The first tab closing
@@ -724,6 +727,7 @@ async function setFiles(
   timeoutMs: number,
   uploadPath: ReplayOptions['uploadPath'],
   found: Found,
+  acted: { done: boolean },
   closed: () => boolean
 ): Promise<void> {
   const files: string[] = []
@@ -748,6 +752,7 @@ async function setFiles(
     if (!el) throw new Error(`Element not found: ${step.selector}`)
     found(hit)
     try {
+      acted.done = true
       await s.send('DOM.setFileInputFiles', { files, objectId: el })
     } catch (err) {
       throw new Error(`Couldn’t choose files in ${step.selector}: ${(err as Error).message}`)

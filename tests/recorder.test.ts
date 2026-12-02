@@ -48,7 +48,9 @@ describe('recording tabs', () => {
     const first = fakeSession()
     const r = new Recorder(first)
     await r.start('https://shop.test/')
-    const userOpened = (): void => first.fire('Runtime.bindingCalled', { name: '__retoraRecord', payload: JSON.stringify({ userTab: true }) })
+    /** The page says the user opened a link in a tab of their own, clicking it at `at`. */
+    const userOpened = (at = Date.now()): void =>
+      first.fire('Runtime.bindingCalled', { name: '__retoraRecord', payload: JSON.stringify({ userTab: true, at }) })
     // told first
     userOpened()
     const own = tab()
@@ -56,13 +58,20 @@ describe('recording tabs', () => {
     // nor is a popup it opens
     expect(r.addTab(tab({ openerId: own.id }))).toBe(false)
     // told just after: the window is dropped again
+    const clickedAt = Date.now()
+    await sleep(5)
     expect(r.addTab(tab())).toBe(true)
     expect(r.activeTab.index).toBe(1)
-    userOpened()
+    userOpened(clickedAt)
     expect(r.activeTab.index).toBe(0)
     // the next tab the page opens takes its number, as on replay
     expect(r.addTab(tab())).toBe(true)
     expect(r.activeTab.index).toBe(1)
+    // a popup the page opened before the user's click isn't taken for their window, which is left out as it comes
+    await sleep(5)
+    userOpened()
+    expect(r.activeTab.index).toBe(1)
+    expect(r.addTab(tab())).toBe(false)
     // Chrome and Edge leave out the user's own tabs themselves, so a notice doesn't take a tab they say the page opened
     await sleep(1100)
     userOpened()
