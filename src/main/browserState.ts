@@ -10,7 +10,14 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const READ_TIMEOUT_MS = 5_000
 
 /** Reads a page's site and its local storage; null for a page on no site, such as about:blank. */
-const READ_STORAGE = `/^https?:$/.test(location.protocol) ? [location.origin, Object.entries(localStorage)] : null`
+const READ_STORAGE = `(() => {
+  if (!/^https?:$/.test(location.protocol)) return null;
+  try {
+    return [location.origin, Object.entries(localStorage)];
+  } catch {
+    return null; // storage the page may not use, such as a sandboxed page's
+  }
+})()`
 
 /**
  * The browser's cookies, and the local storage of each site its open tabs are on: a site's storage can only be read
@@ -122,9 +129,12 @@ export async function loadState(s: CdpSession, state: Pick<SavedState, 'name' | 
   } finally {
     // A blank page first, so a seed request still paused (its page timed out) is dropped rather than let through to
     // the site; and Back from the test's first page goes to a blank page, as in a new browser.
-    await s.send('Page.navigate', { url: 'about:blank' }).catch(() => undefined)
+    const navigated = await s.send('Page.navigate', { url: 'about:blank' }).then(
+      () => true,
+      () => false // the browser closed, say
+    )
     // Opened before the test's first page is, or that page's load would be cut short by it.
-    for (const until = Date.now() + 2_000; Date.now() < until; await sleep(20)) {
+    for (const until = Date.now() + 2_000; navigated && Date.now() < until; await sleep(20)) {
       if ((await evaluate<string>(s, 'location.href').catch(() => '')) === 'about:blank') break
     }
     await s.send('Page.resetNavigationHistory').catch(() => undefined)

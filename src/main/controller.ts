@@ -65,7 +65,7 @@ import { redactHeaders } from './report'
 import { probeState, readTextNow, replay, runQueryCheck, StepError, type QueryRunner, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
 import { KeychainError, missingSecrets } from './secrets'
-import { hasVideo, placeFields, reportSummary, Store } from './store'
+import { hasVideo, placeFields, reportSummary, stateName, Store } from './store'
 import { normalizeUrl, retarget } from './urls'
 
 export type Launcher = (kind: BrowserKind, opts: LaunchOptions) => Promise<BrowserHandle>
@@ -484,7 +484,7 @@ export class Controller {
    */
   async saveState(name: string): Promise<SavedStateSummary> {
     const a = this.requireOpenRecording()
-    if (!name.trim()) throw new Error('Name the state, such as “Signed in as admin”.')
+    stateName(name) // before reading the tabs, which can take a while
     // Storage is read from the pages, which run nothing until their dialog is answered.
     if (a.recorder.dialogOpen) throw new Error(DIALOG_OPEN)
     const origin = siteOf(a.req.startUrl)

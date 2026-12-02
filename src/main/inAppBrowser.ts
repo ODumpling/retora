@@ -29,6 +29,20 @@ async function emptyStorage(s: Electron.Session): Promise<void> {
   await Promise.all([s.clearStorageData(), s.clearCache(), s.clearAuthCache()])
 }
 
+/** A partition for a new browser: an emptied one no browser uses, or a new one. */
+async function takePartition(): Promise<string> {
+  const reused = freePartitions.pop()
+  if (reused) {
+    // Emptied again: a page closing with the last browser may have written to it after it was emptied then.
+    const emptied = await emptyStorage(session.fromPartition(reused)).then(
+      () => true,
+      () => false
+    )
+    if (emptied) return reused
+  }
+  return `retora-inapp-${randomUUID()}`
+}
+
 /** Open in-app browsers by their toolbar's webContents id, so toolbar calls reach their own page. */
 const browsers = new Map<number, Browser>()
 
@@ -103,6 +117,7 @@ function shortcut(input: Electron.Input): 'back' | 'forward' | 'reload' | 'stop'
  * A toolbar above the page has back, forward, reload and an address bar. Headless, the window stays hidden.
  */
 export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserHandle> {
+  const partition = await takePartition()
   const win = new BrowserWindow({
     width: 1280,
     height: 860 + TOOLBAR_HEIGHT,
@@ -111,10 +126,6 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
     webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true }
   })
   const toolbar = win.webContents
-  const reused = freePartitions.pop()
-  const partition = reused ?? `retora-inapp-${randomUUID()}`
-  // Emptied again: a page closing with the last browser may have written to it after it was emptied then.
-  if (reused) await emptyStorage(session.fromPartition(reused))
   // A hidden window must keep its timers and painting going, or the page and screencast stall.
   const view = new WebContentsView({
     // Each browser has its own cookies and storage, kept in memory: it starts empty, like a new Chrome or Edge context,

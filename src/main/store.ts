@@ -496,9 +496,7 @@ export class Store {
 
   /** Saves a browser state under a name for one site, replacing what was saved there under that name. */
   async saveState(name: string, origin: string, data: BrowserStateData): Promise<SavedStateSummary> {
-    const n = oneLine(name)
-    if (!n) throw new Error('Name the state, such as “Signed in as admin”.')
-    if (n.length > MAX_STATE_NAME) throw new Error(`Keep the state’s name to ${MAX_STATE_NAME} characters.`)
+    const n = stateName(name)
     return this.serial(async () => {
       const states = await this.readStates()
       const i = states.findIndex((s) => sameState(s, n, origin))
@@ -675,6 +673,14 @@ async function writeWhole(path: string, data: string | Buffer, mode?: number): P
 /** Longest name a saved state can have. */
 const MAX_STATE_NAME = 100
 
+/** A state's name as it's saved: on one line. Throws if it's empty or too long. */
+export function stateName(name: string): string {
+  const n = oneLine(name)
+  if (!n) throw new Error('Name the state, such as “Signed in as admin”.')
+  if (n.length > MAX_STATE_NAME) throw new Error(`Keep the state’s name to ${MAX_STATE_NAME} characters.`)
+  return n
+}
+
 function isSavedState(s: unknown): s is SavedState {
   const st = s as SavedState
   return (
@@ -683,8 +689,18 @@ function isSavedState(s: unknown): s is SavedState {
     typeof st.id === 'string' &&
     typeof st.name === 'string' &&
     typeof st.origin === 'string' &&
+    typeof st.savedAt === 'number' &&
     Array.isArray(st.cookies) &&
-    Array.isArray(st.origins)
+    st.cookies.every((c) => typeof c === 'object' && c !== null && typeof c.name === 'string' && typeof c.value === 'string') &&
+    Array.isArray(st.origins) &&
+    st.origins.every(
+      (o) =>
+        typeof o === 'object' &&
+        o !== null &&
+        typeof o.origin === 'string' &&
+        Array.isArray(o.localStorage) &&
+        o.localStorage.every((e) => typeof e === 'object' && e !== null && typeof e.name === 'string' && typeof e.value === 'string')
+    )
   )
 }
 

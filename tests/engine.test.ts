@@ -2847,6 +2847,11 @@ describe('record → judge → replay in Chrome', () => {
       await expect(s.findState('Ada', 'https://shop.example')).rejects.toThrow('damaged')
       await writeFile(join(d, 'states.json'), '[null]')
       await expect(s.listStates()).rejects.toThrow('damaged')
+      const ok = { id: 'a', name: 'Ada', origin: 'https://shop.example', savedAt: 1, cookies: [], origins: [] }
+      await writeFile(join(d, 'states.json'), JSON.stringify([{ ...ok, origins: [null] }]))
+      await expect(s.listStates()).rejects.toThrow('damaged')
+      await writeFile(join(d, 'states.json'), JSON.stringify([ok]))
+      expect(await s.listStates()).toEqual([{ id: 'a', name: 'Ada', origin: 'https://shop.example', savedAt: 1 }])
     } finally {
       await rm(d, { recursive: true, force: true })
     }
