@@ -130,6 +130,16 @@ describe('suites and groups', () => {
     expect((await store.listSuites())[0].environments!.map((e) => e.name)).toEqual(['Local'])
   })
 
+  it('keeps how many of a suite’s tests run at once', async () => {
+    const farm = await store.createSuite('Farm House')
+    expect(farm.parallel).toBeUndefined() // runs one at a time
+    expect(await store.setSuiteParallel(farm.id, 4)).toMatchObject({ id: farm.id, parallel: 4 })
+    expect((await store.listSuites())[0].parallel).toBe(4)
+    for (const n of [0, 9, 2.5, NaN]) await expect(store.setSuiteParallel(farm.id, n)).rejects.toThrow('Run from 1 to 8 tests at once.')
+    await expect(store.setSuiteParallel('missing', 2)).rejects.toThrow('That suite no longer exists.')
+    expect((await store.listSuites())[0].parallel).toBe(4)
+  })
+
   it('reads suites saved before environments existed', async () => {
     await writeFile(join(dir, 'suites.json'), JSON.stringify([{ id: 'old', name: 'Barn', groups: [] }]))
     const env = await store.createEnvironment('old', { name: 'Staging', baseUrl: 'staging.barn.example' })

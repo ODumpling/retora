@@ -146,7 +146,12 @@ export interface TestSuite {
   environments?: TestEnvironment[]
   /** For flaky pages: a replay tries a failing step once more before it fails. Missing: off. */
   retryFailedSteps?: boolean
+  /** How many of its tests Run suite replays at once, each in its own headless browser. Missing: 1. */
+  parallel?: number
 }
+
+/** The most tests a suite can run at once. */
+export const MAX_PARALLEL = 8
 
 /**
  * A copy of the site to run tests against, such as "Staging" at https://staging.farm.example.

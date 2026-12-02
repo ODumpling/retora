@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
@@ -560,6 +560,16 @@ it('runs a suite against one of its environments', async () => {
     expect(staging.orders).toHaveLength(3)
     await tree('Farm House').click()
     await farm.getByText('2 of 2 passed on Staging').waitFor()
+    // in-app browser tests share a session, so they still run one at a time, with the same results
+    await farm.getByLabel('Tests at once').click()
+    await ui.getByRole('option', { name: '2', exact: true }).click()
+    await farm.getByRole('button', { name: 'Run suite' }).click()
+    await farm.getByText('1 running · 0 of 2 done…').waitFor()
+    await farm.getByText('1 running · 1 of 2 done…').waitFor({ timeout: 60_000 })
+    await farm.getByText('2 of 2 passed on Staging').waitFor({ timeout: 60_000 })
+    expect(staging.orders).toHaveLength(4)
+    for (const name of ['Order as Grace', 'Add an egg to the basket'])
+      await farm.locator('li', { hasText: name }).locator('.ok:has-text("Passed on Staging")').waitFor()
     await testMenu('Add an egg to the basket', 'Move to')
     await ui.getByRole('menuitemradio', { name: 'No suite', exact: true }).click()
     await farm.getByRole('region', { name: /^Not in a group/ }).waitFor({ state: 'detached' })
@@ -803,4 +813,45 @@ it('fails a replay when the page logs a console error, if the test checks for it
   const html = await readFile(join(reportsDir, report.id, 'report.html'), 'utf8')
   expect(html).toContain('Console errors (1)')
   if (shots) await copyFile(join(reportsDir, report.id, 'report.html'), join(shots, 'console-report.html'))
+})
+
+it('runs a suite’s tests at once, each in its own headless browser', async () => {
+  await ui.getByRole('button', { name: 'New suite' }).click()
+  await ui.getByLabel('Suite name').fill('Barn')
+  await ui.getByRole('button', { name: 'Create suite' }).click()
+  const barn = ui.getByRole('region', { name: 'Barn' })
+  await barn.waitFor()
+  const suites: { id: string; name: string }[] = JSON.parse(await readFile(join(dataDir, 'suites.json'), 'utf8'))
+  const suiteId = suites.find((s) => s.name === 'Barn')!.id
+  // listed newest first: the in-app tests, then the Chrome ones
+  const tests = (['inapp', 'inapp', 'chrome', 'chrome'] as const).map((browser, i) => ({
+    id: `barn-${i}`,
+    name: `Barn order ${i + 1} (${browser})`,
+    suiteId,
+    startUrl: site.url,
+    browser,
+    capture: { network: false, database: null },
+    createdAt: Date.now() - i * 1000,
+    steps: [
+      { type: 'navigate', url: site.url, at: 0 },
+      { type: 'click', selector: 'button[type=submit]', at: 0 },
+      { type: 'check', selector: '#done', expected: 'Thanks', match: 'equals', at: 0 }
+    ]
+  }))
+  for (const t of tests) await writeFile(join(dataDir, 'tests', `${t.id}.json`), JSON.stringify(t))
+
+  // picking how many run at once reloads the list
+  await barn.getByLabel('Tests at once').click()
+  await ui.getByRole('option', { name: '3', exact: true }).click()
+  const row = (i: number) => barn.locator('li', { hasText: tests[i].name })
+  await row(3).waitFor()
+  const before = site.orders.length
+  await barn.getByRole('button', { name: 'Run suite' }).click()
+  // both Chrome tests and one in-app test; the other in-app test waits for it
+  await barn.getByText('3 running · 0 of 4 done…').waitFor()
+  expect(await barn.locator('li', { hasText: '(inapp)' }).getByRole('button', { name: 'Replaying…' }).count()).toBeLessThanOrEqual(1)
+  if (shots) await ui.screenshot({ path: join(shots, '20-run-at-once.png') })
+  await barn.getByText('4 of 4 passed', { exact: true }).waitFor({ timeout: 90_000 })
+  expect(site.orders).toHaveLength(before + 4)
+  for (const i of [0, 1, 2, 3]) await row(i).locator('.ok:has-text("Passed · 1 of 1 checks met")').waitFor()
 })

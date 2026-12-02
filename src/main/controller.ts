@@ -70,7 +70,9 @@ export class Controller {
   private startGeneration = 0
   /** Where a starting recording will save, kept from deletion until the recording is active. */
   private startingPlace?: TestPlace
-  private replaying = false
+  /** Replays running now. Headless ones run side by side, as a suite does; a watched one runs alone. */
+  private replays = 0
+  private watching = false
   /** Counts pick requests and cancels, so a cancel during a pick's setup stops it. */
   private picks = 0
 
@@ -420,22 +422,28 @@ export class Controller {
    * Retries a failing step once when its suite says to.
    */
   async replayTest(id: string, { visible = false, environmentId }: { visible?: boolean; environmentId?: string } = {}): Promise<ReplayResult> {
-    if (this.replaying) throw new Error('A replay is already running.')
-    const saved = await this.store.getTest(id)
-    const environment = environmentId ? await this.findEnvironment(saved, environmentId) : undefined
-    const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl) } : saved
-    const retry = (await this.suiteOf(saved))?.retryFailedSteps === true
-    const result = await this.runReplay(test, environment, visible, retry)
-    const lastReplay: LastReplay = { ...result, ...(environment ? { env: environment.name } : {}), at: Date.now() }
-    // A result that can't be kept still shows until the app restarts.
-    await this.store.saveLastReplay(id, saved, lastReplay).catch(() => undefined)
-    return result
+    if (this.watching || (visible && this.replays > 0)) throw new Error('A replay is already running.')
+    this.replays++
+    this.watching = visible
+    try {
+      const saved = await this.store.getTest(id)
+      const environment = environmentId ? await this.findEnvironment(saved, environmentId) : undefined
+      const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl) } : saved
+      const retry = (await this.suiteOf(saved))?.retryFailedSteps === true
+      const result = await this.runReplay(test, environment, visible, retry)
+      const lastReplay: LastReplay = { ...result, ...(environment ? { env: environment.name } : {}), at: Date.now() }
+      // A result that can't be kept still shows until the app restarts.
+      await this.store.saveLastReplay(id, saved, lastReplay).catch(() => undefined)
+      return result
+    } finally {
+      this.replays--
+      if (visible) this.watching = false
+    }
   }
 
   /** Replays the test, already pointed at the environment if any. A pass that needed retries also gets a report. */
   private async runReplay(test: TestCase, environment: TestEnvironment | undefined, visible: boolean, retryFailedSteps: boolean): Promise<ReplayResult> {
     const id = test.id
-    this.replaying = true
     let handle: BrowserHandle | undefined
     let network: NetworkCapture | undefined
     let consoleErrors: ConsoleCapture | undefined
@@ -537,7 +545,6 @@ export class Controller {
         .catch(() => undefined)
       return { ok: false, error, failedStepIndex, ...retried(), ...(reportId ? { reportId } : {}), ...(totalChecks ? { checks: checks() } : {}), ...fallbacksUsed() }
     } finally {
-      this.replaying = false
       await handle?.close()
     }
   }

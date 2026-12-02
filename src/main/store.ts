@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promise
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isUnmet } from '../shared/requests'
-import type { LastReplay, Report, ReportSummary, TestCase, TestEnvironment, TestGroup, TestPlace, TestSuite } from '../shared/types'
+import { MAX_PARALLEL, type LastReplay, type Report, type ReportSummary, type TestCase, type TestEnvironment, type TestGroup, type TestPlace, type TestSuite } from '../shared/types'
 import { renderReportHtml, requestsByStep } from './report'
 import { normalizeBaseUrl } from './urls'
 
@@ -145,6 +145,16 @@ export class Store {
       if (!suite || i === -1) return
       await this.requireNoTests((t) => t.groupId === groupId, `“${suite.groups[i].name}” has tests. Move or delete them first.`)
       suite.groups.splice(i, 1)
+    })
+  }
+
+  /** Sets how many of the suite's tests Run suite replays at once. */
+  setSuiteParallel(suiteId: string, parallel: number): Promise<TestSuite> {
+    if (!Number.isInteger(parallel) || parallel < 1 || parallel > MAX_PARALLEL) return Promise.reject(new Error(`Run from 1 to ${MAX_PARALLEL} tests at once.`))
+    return this.changeSuites((suites) => {
+      const suite = findSuite(suites, suiteId)
+      suite.parallel = parallel
+      return suite
     })
   }
 
