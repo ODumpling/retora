@@ -381,6 +381,21 @@ export interface TestCase {
   replays?: PastReplay[]
   /** How the steps read `{{name}}`; set when saved. Missing: saved before suite variables, and read as then (see store.ts). */
   templates?: number
+  /** Rows from a CSV file: replay runs once per row, each column a `{{name}}`. Missing: replay runs once. */
+  data?: TestData
+}
+
+/**
+ * Rows of values a test replays once per row of, from a CSV file whose header row names the columns. Each column is
+ * a `{{name}}` typed text and checks use; a row's value wins over a suite variable of the same name.
+ */
+export interface TestData {
+  /** The CSV file's name, as chosen in the editor. The test keeps the rows, not the file. */
+  file: string
+  /** The column names, from the header row. */
+  columns: string[]
+  /** Each row's values, in column order. */
+  rows: string[][]
 }
 
 /** One replay of a test, kept with the test so its history shows after the app restarts. */
@@ -444,6 +459,8 @@ export interface Report {
   environment?: { name: string; baseUrl: string }
   /** Values a replay generated for `{{random.email}}`, `{{now}}` and the like; missing when it used none. */
   generated?: GeneratedValue[]
+  /** The row of the test's data a replay ran with; missing for a test without data. */
+  row?: DataRow
   screenshot?: string // base64 PNG
   /** Screencast of the run; written to report.html only. Unreached replay steps have `at: 0`. */
   frames?: Frame[]
@@ -511,6 +528,8 @@ export interface TestEdit {
   noConsoleErrors?: boolean
   /** Saved state to start from; missing to start from an empty browser. */
   startState?: string
+  /** Rows to replay the test once per row of; missing to replay it once. */
+  data?: TestData
 }
 
 export interface ReplayRequest {
@@ -546,6 +565,33 @@ export interface ReplayResult {
   foundBy?: FoundBy[]
   /** Values the replay generated for `{{random.email}}`, `{{now}}` and the like; missing when it used none. */
   generated?: GeneratedValue[]
+  /**
+   * For a test with data, each row's result in order; the test passed when every row did. `error` then names the
+   * rows that failed and `foundBy` merges the rows'; the other fields are each row's own.
+   */
+  rows?: RowResult[]
+}
+
+/** A row of a test's data, as a replay ran with it. */
+export interface DataRow {
+  /** Its number, from 1 for the first row under the header. */
+  row: number
+  /** How many rows the data has. */
+  of: number
+  /** The CSV file it's from. */
+  file: string
+  /** Its values by column. */
+  values: Record<string, string>
+}
+
+/** How the replay of one row of a test's data went. */
+export interface RowResult extends Omit<ReplayResult, 'rows'> {
+  /** Its number, from 1 for the first row under the header. */
+  row: number
+  /** Its values by column. */
+  values: Record<string, string>
+  /** How long its replay took. */
+  ms: number
 }
 
 /** A cookie as the browser reports it. `expires` is missing for a cookie that lasts until the browser closes. */

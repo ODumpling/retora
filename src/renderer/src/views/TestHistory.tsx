@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { flakiness, HISTORY_LIMIT, isFlaky } from '../../../shared/replays'
 import { stepList } from '../../../shared/steps'
+import { rowsOutcome, rowSummary } from '../../../shared/data'
 import type { PastReplay, ReportSummary, TestCase } from '../../../shared/types'
 import { api, formatDate, plural } from '@/lib/app'
 import { cn } from '@/lib/utils'
@@ -14,8 +15,9 @@ export const RECENT = 10
 /** How a replay went, in a few words. */
 const replayLabel = (r: PastReplay): string => `${r.ok ? 'Passed' : 'Failed'}${r.env ? ` on ${r.env}` : ''} · ${formatDate(r.at)}`
 
-/** Whether a replay passed or where it failed, and any step it retried, as the Tests tab says it. */
+/** Whether a replay passed or where it failed, and any step it retried, as the Tests tab says it; for a test with data, in how many rows. */
 function outcome(r: PastReplay): string {
+  if (r.rows) return `${r.ok ? 'Passed' : 'Failed'}${rowsOutcome(r.rows)}`
   if (r.ok) return `Passed${r.retried?.length ? ` after retrying ${stepList(r.retried)}` : ''}`
   if (r.failedStepIndex === undefined) return 'Failed'
   return `Failed at step ${r.failedStepIndex + 1}${r.retried?.includes(r.failedStepIndex) ? ' after a retry' : ''}`
@@ -111,7 +113,25 @@ export function TestHistory(props: { test: TestCase; reports: ReportSummary[]; o
                       {r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}
                     </span>
                   </div>
-                  {!r.ok && r.error && <div className="text-[12.5px] break-words text-muted-foreground">{r.error}</div>}
+                  {!r.ok && r.error && !r.rows && <div className="text-[12.5px] break-words text-muted-foreground">{r.error}</div>}
+                  {r.rows
+                    ?.filter((row) => !row.ok)
+                    .map((row) => (
+                      <div key={row.row} className="text-[12.5px] break-words text-muted-foreground">
+                        Row {row.row} ({rowSummary(row.values)}){row.failedStepIndex !== undefined ? ` at step ${row.failedStepIndex + 1}` : ''}: {row.error}
+                        {row.reportId && props.reports.some((p) => p.id === row.reportId) && (
+                          <Button
+                            variant="link"
+                            size="xs"
+                            className="h-auto py-0"
+                            aria-label={`Open row ${row.row}’s report from ${formatDate(r.at)}`}
+                            onClick={() => api.invoke('reports:open', row.reportId)}
+                          >
+                            Open report
+                          </Button>
+                        )}
+                      </div>
+                    ))}
                 </div>
                 <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatDate(r.at)}</span>
                 {r.reportId && props.reports.some((p) => p.id === r.reportId) ? (

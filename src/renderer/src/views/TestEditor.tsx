@@ -4,7 +4,7 @@ import { isStateMatch, PAGE, PAGE_URL, unknownRandomText } from '../../../shared
 import { GENERATED_NAMES, generatedKind, isUnknownRandom } from '../../../shared/generated'
 import { namesUsed } from '../../../shared/queries'
 import { frameName, runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
-import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
+import type { BrowserKind, CheckMatch, Step, TestCase, TestData, TestEdit, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
 import { formatBytes } from '../../../shared/uploads'
 import { api, errorText } from '@/lib/app'
 import { endGroup, historyKey, record, redo, startHistory, undo } from '@/lib/history'
@@ -27,6 +27,8 @@ interface Draft {
   noConsoleErrors: boolean
   /** Name of the saved state the test starts from; empty for none. */
   startState: string
+  /** Rows of a CSV file the test replays once per row of; null for none. */
+  data: TestData | null
   /** Rows keep their key when moved, so inputs keep focus. */
   rows: { key: number; step: Step }[]
 }
@@ -52,10 +54,11 @@ export function TestEditor(props: {
       browser: test.browser,
       noConsoleErrors: !!test.noConsoleErrors,
       startState: test.startState ?? '',
+      data: test.data ?? null,
       rows: test.steps.map((step, key) => ({ key, step }))
     })
   )
-  const { name, startUrl, browser, noConsoleErrors, startState, rows } = history.present
+  const { name, startUrl, browser, noConsoleErrors, startState, data, rows } = history.present
   /** Applies an edit. Edits in a row with the same `group` (typing into one field) undo together. */
   const change = (fn: (d: Draft) => Draft, group?: string): void => setHistory((h) => record(h, fn(h.present), group))
   const section = useRef<HTMLElement>(null)
@@ -66,7 +69,7 @@ export function TestEditor(props: {
   /** Files being copied for upload steps; saving waits for them, or the edit would save without them and drop the copies. */
   const [copying, setCopying] = useState(0)
   const [error, setError] = useState('')
-  const edit: TestEdit = { name, startUrl, browser, steps, noConsoleErrors, startState }
+  const edit: TestEdit = { name, startUrl, browser, steps, noConsoleErrors, startState, ...(data ? { data } : {}) }
   const dirty =
     JSON.stringify(edit) !==
     JSON.stringify({
@@ -75,17 +78,18 @@ export function TestEditor(props: {
       browser: test.browser,
       steps: test.steps,
       noConsoleErrors: !!test.noConsoleErrors,
-      startState: test.startState ?? ''
+      startState: test.startState ?? '',
+      ...(test.data ? { data: test.data } : {})
     })
   useEffect(() => {
     onState({ dirty, saving: saving || copying > 0 })
   }, [dirty, saving, copying, onState])
 
   /**
-   * For each typed text, check and database check, the names it uses that are neither suite variables, captured by
-   * an earlier step, nor generated; `random` lists `{{random.…}}` names Retora doesn't generate.
+   * For each typed text, check and database check, the names it uses that are neither suite variables, columns of
+   * the data, captured by an earlier step, nor generated; `random` lists `{{random.…}}` names Retora doesn't generate.
    */
-  const captured = new Set<string>(variables)
+  const captured = new Set<string>([...variables, ...(data?.columns ?? [])])
   const unknown = steps.map((s) => {
     if (s.type === 'capture') captured.add(s.name)
     const names = namesUsed(s, test.capture.database?.kind).filter((n) => !captured.has(n) && !generatedKind(n))
@@ -206,6 +210,7 @@ export function TestEditor(props: {
           >
             <StatePicker id="edit-state" states={states} suites={props.suites} value={startState} disabled={saving} onChange={(v) => change((d) => ({ ...d, startState: v }))} />
           </Field>
+          <DataPicker data={data} disabled={saving} onChange={(d) => change((x) => ({ ...x, data: d }))} />
           <Label className="font-normal @3xl:col-span-3">
             <Checkbox checked={noConsoleErrors} onCheckedChange={(c) => change((d) => ({ ...d, noConsoleErrors: c === true }))} />
             Fail if the page logs a console error or throws an uncaught exception
@@ -217,7 +222,7 @@ export function TestEditor(props: {
               Steps <span className="font-medium text-muted-foreground">({rows.length})</span>
             </>
           }
-          aside={`Typed text and checks can use ${variables.length ? 'suite variables, ' : ''}earlier captures and generated values (${GENERATED_NAMES.map((n) => `{{${n}}}`).join(', ')}) as {{name}}. Checks come after the captures they use.`}
+          aside={`Typed text and checks can use ${variables.length ? 'suite variables, ' : ''}${data ? 'the data’s columns, ' : ''}earlier captures and generated values (${GENERATED_NAMES.map((n) => `{{${n}}}`).join(', ')}) as {{name}}. Checks come after the captures they use.`}
         >
           <ol className="steps">
             {rows.map(({ key, step: s }, i) => (
@@ -232,7 +237,10 @@ export function TestEditor(props: {
                   {uncaptured[i].length > 0 && (
                     <p className="text-[12.5px] text-destructive" role="status">
                       {uncaptured[i].map((n) => `{{${n}}}`).join(', ')}{' '}
-                      {uncaptured[i].length === 1 ? 'isn’t a suite variable, and no earlier step captures it' : 'aren’t suite variables, and no earlier step captures them'}.
+                      {uncaptured[i].length === 1
+                        ? `isn’t a suite variable${data ? ' or a column of the data' : ''}, and no earlier step captures it`
+                        : `aren’t suite variables${data ? ' or columns of the data' : ''}, and no earlier step captures them`}
+                      .
                       {s.type === 'fill' && ` To type it as it is, write \\{{${uncaptured[i][0]}}}.`}
                     </p>
                   )}
@@ -612,6 +620,89 @@ function UploadFiles({
         <Button type="button" variant="outline" size="sm" disabled={choosing} onClick={() => void choose()}>
           {choosing ? 'Choosing…' : multiple ? 'Replace files…' : 'Replace file…'}
         </Button>
+      </div>
+      <ErrorText>{error}</ErrorText>
+    </div>
+  )
+}
+
+/** How many of the data's rows the editor shows. */
+const PREVIEW_ROWS = 5
+
+/**
+ * The CSV file the test replays once per row of: attach, replace or remove it, with its first rows shown.
+ * The rows are read now and kept with the test when it's saved; the file isn't read again.
+ */
+function DataPicker(props: { data: TestData | null; disabled: boolean; onChange: (d: TestData | null) => void }) {
+  const { data, disabled, onChange } = props
+  const labelId = useId()
+  const [choosing, setChoosing] = useState(false)
+  const [error, setError] = useState('')
+  const choose = async (): Promise<void> => {
+    setChoosing(true)
+    setError('')
+    try {
+      const chosen = await api.invoke<TestData | null>('tests:choose-data')
+      if (chosen) onChange(chosen)
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setChoosing(false)
+    }
+  }
+  return (
+    <div role="group" aria-labelledby={labelId} className="flex min-w-0 flex-col gap-1.5 @3xl:col-span-3">
+      <span id={labelId} className="text-[13px] font-semibold">
+        Data
+      </span>
+      {data ? (
+        <>
+          <p className="text-[13px]">
+            <span className="font-mono [overflow-wrap:anywhere]">{data.file}</span> · {data.rows.length === 1 ? '1 row' : `${data.rows.length} rows`}. Replay runs once
+            per row, with {data.columns.map((c) => `{{${c}}}`).join(', ')}.
+          </p>
+          <div className="max-w-full overflow-x-auto rounded-md border">
+            <table aria-label={`Rows of ${data.file}`} className="w-full text-[12.5px]">
+              <thead>
+                <tr className="bg-muted/50 text-left">
+                  <th className="px-2 py-1 font-medium text-muted-foreground">Row</th>
+                  {data.columns.map((c) => (
+                    <th key={c} className="px-2 py-1 font-mono font-medium">
+                      {c}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {data.rows.slice(0, PREVIEW_ROWS).map((r, i) => (
+                  <tr key={i} className="border-t">
+                    <td className="px-2 py-1 text-muted-foreground tabular-nums">{i + 1}</td>
+                    {r.map((v, j) => (
+                      <td key={j} className="max-w-[24ch] truncate px-2 py-1 font-mono" title={v}>
+                        {v}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {data.rows.length > PREVIEW_ROWS && <p className="text-xs text-muted-foreground">and {data.rows.length - PREVIEW_ROWS} more</p>}
+        </>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          Attach a CSV file to replay the test once per row. Its first row names the columns; typed text and checks use each as {'{{column}}'}.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" size="sm" disabled={disabled || choosing} onClick={() => void choose()}>
+          {choosing ? 'Choosing…' : data ? 'Replace CSV…' : 'Attach CSV…'}
+        </Button>
+        {data && (
+          <Button type="button" variant="ghost" size="sm" disabled={disabled || choosing} onClick={() => onChange(null)}>
+            Remove data
+          </Button>
+        )}
       </div>
       <ErrorText>{error}</ErrorText>
     </div>

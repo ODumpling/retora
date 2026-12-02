@@ -2678,6 +2678,84 @@ describe('record → judge → replay in Chrome', () => {
     expect(customer()).toMatch(/ at yesterday$/)
   })
 
+  it('replays once per row of its data, with a result per row and a report for a failed row naming its values', async () => {
+    const progress: { row?: number; rows?: number }[] = []
+    const c = new Controller(
+      store,
+      async () => (lastHandle = await launchExternal('chrome', { headless: true })),
+      (channel, payload) => void (channel === 'replay:progress' && progress.push(payload as { row?: number; rows?: number }))
+    )
+    const suite = await store.createSuite('Customers')
+    // A suite variable a column shares a name with: the row's value wins.
+    await store.createVariable(suite.id, { name: 'customer', value: 'Suite' })
+    const steps: Step[] = [
+      { type: 'navigate', url: site.url, at: 0 },
+      { type: 'fill', selector: 'input[name=customer]', value: '{{customer}} {{random.number}}', at: 0 },
+      { type: 'check', selector: 'input[name=customer]', expected: '{{expected}}', match: 'contains', at: 0 },
+      { type: 'click', selector: 'button[type=submit]', at: 0 },
+      { type: 'check', selector: '#done', expected: 'Thanks', match: 'equals', at: 0 }
+    ]
+    const data = {
+      file: 'customers.csv',
+      columns: ['customer', 'expected'],
+      rows: [
+        ['Ada', 'Ada'],
+        ['Grace', 'Hopper'],
+        ['Hal, "the" computer', 'Hal']
+      ]
+    }
+    const test: TestCase = {
+      id: Store.newId(),
+      name: 'Order per customer',
+      suiteId: suite.id,
+      startUrl: site.url,
+      browser: 'chrome',
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps,
+      data
+    }
+    await store.saveTest(test)
+    const before = site.orders.length
+    const r = await c.replayTest(test.id)
+    expect(r.ok).toBe(false)
+    expect(r.error).toBe('1 of 3 rows failed: row 2.')
+    expect(r.rows?.map((row) => [row.row, row.ok, row.values])).toEqual([
+      [1, true, { customer: 'Ada', expected: 'Ada' }],
+      [2, false, { customer: 'Grace', expected: 'Hopper' }],
+      [3, true, { customer: 'Hal, "the" computer', expected: 'Hal' }]
+    ])
+    // every row ran, even after one failed, each typing its own values (row 2 stopped at its check)
+    const customers = site.orders.slice(before).map((o) => new URLSearchParams(o).get('customer'))
+    expect(customers).toEqual([expect.stringMatching(/^Ada \d{8}$/), expect.stringMatching(/^Hal, "the" computer \d{8}$/)])
+    // a value generated for each row's run
+    expect(r.rows![0].generated?.[0].value).not.toBe(r.rows![2].generated?.[0].value)
+    expect(r.rows![0]).toMatchObject({ checks: { passed: 2, total: 2 } })
+    expect(r.rows![1]).toMatchObject({ failedStepIndex: 2, checks: { passed: 0, total: 2 } })
+    expect(r.rows![0].reportId).toBeUndefined()
+    expect(progress.filter((p) => p.row === 3 && p.rows === 3)).not.toHaveLength(0)
+
+    // the failed row's report names the row and its values
+    const report = JSON.parse(await readFile(join(dir, 'reports', r.rows![1].reportId!, 'report.json'), 'utf8'))
+    expect(report.row).toEqual({ row: 2, of: 3, file: 'customers.csv', values: { customer: 'Grace', expected: 'Hopper' } })
+    expect(report.qaNote).toBe(
+      `Automated replay with row 2 of 3 (customer = “Grace”, expected = “Hopper”) failed at step 3: ${r.rows![1].error}`
+    )
+    const html = renderReportHtml(report)
+    expect(html).toContain('<tr><th><code>{{customer}}</code></th><td>Grace</td></tr><tr><th><code>{{expected}}</code></th><td>Hopper</td></tr>')
+    expect(html).toContain('<code>{{expected}}</code> = “Hopper”, from row 2 of the data')
+    // shown with the test's last replay
+    expect((await store.getTest(test.id)).replays?.at(-1)?.rows).toEqual(r.rows)
+
+    // without data, replay is as before: once, with the suite's value
+    const { data: _data, ...plain } = test
+    await store.saveTest({ ...plain, steps: steps.map((s) => (s.type === 'check' && s.selector !== '#done' ? { ...s, expected: 'Suite' } : s)) })
+    const once = await c.replayTest(test.id)
+    expect(once).toMatchObject({ ok: true, checks: { passed: 2, total: 2 } })
+    expect(once.rows).toBeUndefined()
+    expect(new URLSearchParams(site.orders.at(-1)).get('customer')).toMatch(/^Suite \d{8}$/)
+  })
+
   it('lets checks added while recording use the suite’s variables, as they stand', async () => {
     site.price = '£100.00'
     site.checkoutTotal = undefined

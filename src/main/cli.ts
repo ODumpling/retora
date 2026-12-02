@@ -4,7 +4,8 @@ import { generatedSummary } from '../shared/generated'
 import { findPlace, placePath, type FoundPlace } from '../shared/places'
 import { passedOnRetry, stepList } from '../shared/steps'
 import { suiteRunResult, suiteTests } from '../shared/suiteRun'
-import type { ReplayResult, SuiteRunDone, TestCase, TestEnvironment, TestSuite } from '../shared/types'
+import type { ReplayResult, RowResult, SuiteRunDone, TestCase, TestEnvironment, TestSuite } from '../shared/types'
+import { rowList, rowsOutcome, rowSummary } from '../shared/data'
 import { maskTypedPasswords } from './controller'
 
 /** Options of `run`, each given as `--name value` or `--name=value`. */
@@ -180,6 +181,15 @@ export interface TestRun {
   message: string
   /** The full path of its report, if it has one. */
   report?: string
+  /** For a test with data, each row's run, as printed. */
+  rows?: RowRun[]
+}
+
+/** One row of a test's data: its result, the line printed for it and its report's full path, if it has one. */
+export interface RowRun {
+  result: RowResult
+  message: string
+  report?: string
 }
 
 export interface RunResults {
@@ -193,8 +203,12 @@ export interface RunResults {
 const status = (r: TestRun): 'passed' | 'failed' | 'error' => (!r.result ? 'error' : r.result.ok ? 'passed' : 'failed')
 const count = (runs: TestRun[], s: ReturnType<typeof status>): number => runs.filter((r) => status(r) === s).length
 
-/** What a replay's result says, as printed: passed, failed at a step, or couldn't run. */
+/** What a replay's result says, as printed: passed, failed at a step, or couldn't run; for a test with data, in how many rows. */
 function describeResult(result: ReplayResult, test: TestCase): string {
+  if (result.rows) {
+    const failed = result.rows.filter((r) => !r.ok).map((r) => r.row)
+    return `${failed.length ? 'Failed' : 'Passed'}${rowsOutcome(result.rows)}${failed.length ? `: ${rowList(failed)}` : ''}.`
+  }
   const checks = result.checks ? ` (${result.checks.passed} of ${result.checks.total} checks passed)` : ''
   // A pass that needed retries also gets a report, as in the app.
   if (result.ok) return `Passed${result.retried?.length ? ` after retrying ${stepList(result.retried)}` : ''}${checks}.`
@@ -271,6 +285,16 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
       run({ message })
       continue
     }
+    // Each row of the test's data, with its values, then how the rows went.
+    const rows = result.rows?.map((row): RowRun => {
+      const message = `Row ${row.row} of ${result.rows!.length} (${rowSummary(row.values)}): ${describeResult(row, test)}`
+      const report = row.reportId ? deps.reportPath(row.reportId) : undefined
+      deps.out(message)
+      if (row.generated?.length) deps.out(`  Generated ${generatedSummary(row.generated)}.`)
+      if (report) deps.out(`  Report: ${report}`)
+      else if (!row.ok) deps.err(`  Row ${row.row}’s report could not be saved.`)
+      return { result: row, message, ...(report ? { report } : {}) }
+    })
     const message = describeResult(result, test)
     const report = result.reportId ? deps.reportPath(result.reportId) : undefined
     deps.out(message)
@@ -279,8 +303,8 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     // So a run's account can be found, or a failure followed up.
     if (result.generated?.length) deps.out(`Generated ${generatedSummary(result.generated)}.`)
     if (report) deps.out(`Report: ${report}`)
-    else if (!result.ok) deps.err('Its report could not be saved.')
-    run({ result, message, ...(report ? { report } : {}) })
+    else if (!result.ok && !rows) deps.err('Its report could not be saved.')
+    run({ result, message, ...(report ? { report } : {}), ...(rows ? { rows } : {}) })
   }
   const results: RunResults = { scope, env, startedAt, ms: Math.max(0, now() - startedAt), runs }
   if (scope) {
@@ -330,7 +354,20 @@ const placeName = (place: FoundPlace | undefined): { suite: string | null; group
   group: place?.group?.name ?? null
 })
 
-/** The results as JSON: totals, then each test with its status, message and report. Step numbers count from 1. */
+/** How a replay's result reads in the JSON results: its checks, failed and retried steps (from 1) and generated values. */
+function resultFields(r: ReplayResult | undefined): Record<string, unknown> {
+  return {
+    ...(r?.checks ? { checks: r.checks } : {}),
+    ...(r?.failedStepIndex !== undefined ? { failedStep: r.failedStepIndex + 1 } : {}),
+    ...(r?.retried?.length ? { retriedSteps: r.retried.map((i) => i + 1) } : {}),
+    ...(r?.generated?.length ? { generated: Object.fromEntries(r.generated.map((g) => [g.name, g.value])) } : {})
+  }
+}
+
+/**
+ * The results as JSON: totals, then each test with its status, message and report; a test with data lists each
+ * row's too. Step and row numbers count from 1.
+ */
 export function jsonResults({ scope, env, startedAt, ms, runs }: RunResults): unknown {
   return {
     ...placeName(scope),
@@ -348,11 +385,21 @@ export function jsonResults({ scope, env, startedAt, ms, runs }: RunResults): un
       status: status(r),
       durationMs: r.ms,
       message: r.message,
-      ...(r.result?.checks ? { checks: r.result.checks } : {}),
-      ...(r.result?.failedStepIndex !== undefined ? { failedStep: r.result.failedStepIndex + 1 } : {}),
-      ...(r.result?.retried?.length ? { retriedSteps: r.result.retried.map((i) => i + 1) } : {}),
-      ...(r.result?.generated?.length ? { generated: Object.fromEntries(r.result.generated.map((g) => [g.name, g.value])) } : {}),
-      report: r.report ?? null
+      ...resultFields(r.result),
+      report: r.report ?? null,
+      ...(r.rows
+        ? {
+            rows: r.rows.map((row) => ({
+              row: row.result.row,
+              values: row.result.values,
+              status: row.result.ok ? 'passed' : 'failed',
+              durationMs: row.result.ms,
+              message: row.message,
+              ...resultFields(row.result),
+              report: row.report ?? null
+            }))
+          }
+        : {})
     }))
   }
 }
@@ -369,11 +416,25 @@ function xml(text: string, attribute = false): string {
  * The results as JUnit XML, as CI servers read it: one <testsuite> named after the suite or group run (or the test),
  * a <testcase> per test with its suite and group as class name, <failure> for a failed test and <error> for one that
  * couldn't be replayed. Report paths are in the failure text, or in <system-out> for a pass that needed a retry;
- * generated values are listed there too, for a pass as well.
+ * generated values are listed there too, for a pass as well. A test with data has a <testcase> per row, named
+ * “Sign up [row 2]”, with the row's values in its text.
  */
 export function junitXml({ scope, env, startedAt, ms, runs }: RunResults): string {
   const seconds = (n: number): string => (n / 1000).toFixed(3)
-  const totals = `tests="${runs.length}" failures="${count(runs, 'failed')}" errors="${count(runs, 'error')}" skipped="0" time="${seconds(ms)}"`
+  // Each row is a case of its own, so CI shows which rows fail.
+  const cases = runs.flatMap((r): (TestRun & { rowName?: string })[] =>
+    r.rows
+      ? r.rows.map((row) => ({
+          ...r,
+          ms: row.result.ms,
+          result: row.result,
+          message: row.message,
+          report: row.report,
+          rowName: `[row ${row.result.row}]`
+        }))
+      : [r]
+  )
+  const totals = `tests="${cases.length}" failures="${count(cases, 'failed')}" errors="${count(cases, 'error')}" skipped="0" time="${seconds(ms)}"`
   const name = scope ? placePath(scope) : (runs[0]?.test.name ?? 'Retora')
   const lines = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -392,8 +453,9 @@ export function junitXml({ scope, env, startedAt, ms, runs }: RunResults): strin
   // CI servers key a test by class and name, so tests that share both are told apart by id.
   const key = (r: TestRun): string => `${classname(r)}\n${r.test.name}`
   const shared = new Set(runs.map(key).filter((k, i, all) => all.indexOf(k) !== i))
-  for (const r of runs) {
-    const name = shared.has(key(r)) ? `${r.test.name} (${r.test.id})` : r.test.name
+  for (const r of cases) {
+    const base = shared.has(key(r)) ? `${r.test.name} (${r.test.id})` : r.test.name
+    const name = r.rowName ? `${base} ${r.rowName}` : base
     const open = `    <testcase name="${xml(name, true)}" classname="${xml(classname(r), true)}" time="${seconds(r.ms)}"`
     // The values a run made up, so CI that keeps only this file can find, say, the account a signup test made.
     const generated = r.result?.generated?.length ? `Generated ${generatedSummary(r.result.generated)}.` : ''

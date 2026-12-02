@@ -647,6 +647,91 @@ it('records chosen files in the in-app browser, replays the upload, and replaces
   expect(site.uploads[2]).not.toContain('invoice.txt')
 })
 
+it('replays a test once per row of a CSV file attached in the editor, with a result and report per row', async () => {
+  await newRecording('Order per customer', site.url)
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#order')
+  await browserWin.click('input[name=customer]')
+  await browserWin.keyboard.type('Grace')
+  // the typed name must show in the field
+  await ui.getByRole('button', { name: 'Add a check' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  await browserWin.click('input[name=customer]')
+  await ui.waitForSelector('text=Matches the page now')
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met')
+  await browserWin.click('button[type=submit]')
+  await browserWin.waitForSelector('#done')
+  await ui.waitForSelector('.steps li:nth-child(5)')
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Order per customer', has: ui.getByRole('button', { name: 'Replay', exact: true }) })
+  await row.waitFor()
+
+  // the open dialog answers with the file written last
+  const csv = join(dataDir, 'customers.csv')
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [path] })) as typeof dialog.showOpenDialog
+  }, csv)
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
+  const data = editor.getByRole('group', { name: 'Data' })
+  // a file that isn't such CSV says why
+  await writeFile(csv, 'customer,expected\nAda\n')
+  await data.getByRole('button', { name: 'Attach CSV…' }).click()
+  await data.getByText('“customers.csv”: Line 2 has 1 value, but the header names 2 columns.').waitFor()
+  await writeFile(csv, 'customer,expected\r\nAda,Ada\r\nGrace,Hopper\r\n')
+  await data.getByRole('button', { name: 'Attach CSV…' }).click()
+  await data.getByText('customers.csv · 2 rows. Replay runs once per row, with {{customer}}, {{expected}}.').waitFor()
+  expect(await data.getByRole('table', { name: 'Rows of customers.csv' }).locator('tbody tr').allInnerTexts()).toEqual(['1\tAda\tAda', '2\tGrace\tHopper'])
+  // the columns are names typed text and checks use
+  await editor.getByRole('group', { name: 'Step 3' }).getByLabel('Text').fill('{{customer}}')
+  const expected = editor.getByRole('group', { name: 'Step 4' }).getByLabel('Expected text')
+  await expected.fill('{{expectd}}')
+  await editor.getByText('{{expectd}} isn’t a suite variable or a column of the data, and no earlier step captures it.').waitFor()
+  await expected.fill('{{expected}}')
+  if (shots) await ui.screenshot({ path: join(shots, '25-data.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row.waitFor()
+  await row.getByText('5 steps · 1 check · 2 data rows', { exact: false }).waitFor()
+
+  const before = site.orders.length
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.error', { hasText: /^Failed in 1 of 2 rows/ }).waitFor({ timeout: 60_000 })
+  const rows = row.getByRole('list', { name: 'Rows of Order per customer' })
+  await rows.locator('.ok', { hasText: 'Row 1 (customer = “Ada”, expected = “Ada”): Passed · 1 of 1 checks met' }).waitFor()
+  await rows
+    .locator('.error', { hasText: 'Row 2 (customer = “Grace”, expected = “Hopper”): Failed at step 4: ' })
+    .getByRole('button', { name: 'Open report' })
+    .waitFor()
+  // row 1 ordered; row 2 stopped at its check
+  expect(site.orders.slice(before)).toEqual(['customer=Ada&pin=&size=s'])
+  if (shots) await ui.screenshot({ path: join(shots, '26-data-rows.png'), fullPage: true })
+
+  // the failed row's report names its values
+  await nav('Reports').click()
+  const report = ui.locator('.list li', { hasText: 'Automated replay with row 2 of 2 (customer = “Grace”, expected = “Hopper”) failed at step 4' })
+  await report.getByText('Order per customer').waitFor()
+  const reportsDir = join(dataDir, 'reports')
+  const reports = await Promise.all((await readdir(reportsDir)).map(async (id) => JSON.parse(await readFile(join(reportsDir, id, 'report.json'), 'utf8'))))
+  expect(reports.filter((r) => r.testName === 'Order per customer').map((r) => r.row)).toEqual([
+    { row: 2, of: 2, file: 'customers.csv', values: { customer: 'Grace', expected: 'Hopper' } }
+  ])
+  await nav('Tests').click()
+
+  // without the data, the test replays once as before (here with the names typed as they are)
+  await row.getByRole('button', { name: 'Edit' }).click()
+  await data.getByRole('button', { name: 'Remove data' }).click()
+  await editor.getByRole('group', { name: 'Step 3' }).getByLabel('Text').fill('Grace')
+  await expected.fill('Grace')
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row.waitFor()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · 1 of 1 checks met")').waitFor({ timeout: 60_000 })
+  expect(await row.getByRole('list', { name: 'Rows of Order per customer' }).count()).toBe(0)
+  expect(site.orders.at(-1)).toBe('customer=Grace&pin=&size=s')
+})
+
 it('pauses recording while judging and resumes on going back', async () => {
   await newRecording('Judge pauses', site.url)
   const { page: browserWin } = await startRecording()

@@ -3,6 +3,7 @@ import { isCriterion } from '../shared/requests'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, oneLine, readsOnly, stepList, usesTabs } from '../shared/steps'
 import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { generatedKind, isUnknownRandom, type GeneratedKind } from '../shared/generated'
+import { rowValues } from '../shared/data'
 import { startsWithOrigin } from './urls'
 import type { BoxPoint, BrowserKind, ScriptLanguage, Step, SuiteVariable, TestCase, TestEnvironment, UploadFile } from '../shared/types'
 import { SCROLL_GROWTH_WAIT_MS, SCROLL_TO_SOURCE, scrollOffset } from '../shared/scroll'
@@ -104,7 +105,10 @@ interface Plan {
    * `{{name}}`s the steps use other than values the test captures: the suite's variables, with their value on
    * the recorded site and in each environment that has its own, and names the suite doesn't have (no value).
    */
-  vars: { name: string; env: string; value?: string; byEnv: { env: string; value: string }[] }[]
+  /** `column`: a column of the test's data, whose `value` is its first row's. */
+  vars: { name: string; env: string; value?: string; byEnv: { env: string; value: string }[]; column?: boolean }[]
+  /** The test's data, which Retora replays once per row of; the script runs once, with the first row's values. */
+  data?: { file: string; rows: number }
   /** The saved state the test starts from in Retora, which the script doesn't load. */
   startState?: string
   /** Values the script makes up as it starts, such as `{{random.email}}`, in the order the steps first use them. */
@@ -235,17 +239,20 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
   const captured = new Set<string>()
   const used = new Set<string>()
   const generated = new Map<string, GeneratedKind>()
+  const columns = test.data?.columns ?? []
   for (const s of test.steps) {
     const names = s.type === 'check' ? referencedNames(s.expected) : s.type === 'fill' && !s.secret ? referencedNames(s.value) : []
     for (const name of names) {
       const kind = generatedKind(name)
       if (captured.has(name) || isUnknownRandom(name)) continue // an unknown {{random.…}} fails at its step, as in Retora
-      if (kind && !suiteVars.some((v) => v.name === name)) generated.set(name, kind)
+      if (kind && !suiteVars.some((v) => v.name === name) && !columns.includes(name)) generated.set(name, kind)
       else used.add(name)
     }
     if (s.type === 'capture') captured.add(s.name)
   }
   const vars = [...used].map((name): Plan['vars'][number] => {
+    // A row's value wins over a suite variable's, as in Retora.
+    if (columns.includes(name)) return { name, env: variableEnvName(name), value: rowValues(test.data!, 0)[name], byEnv: [], column: true }
     const v = suiteVars.find((x) => x.name === name)
     const byEnv = v ? envs.flatMap((e) => (v.byEnv[e.id] ? [{ env: e.name, value: v.byEnv[e.id] }] : [])) : []
     return { name, env: variableEnvName(name), ...(v ? { value: v.value } : {}), byEnv }
@@ -265,6 +272,7 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     vars,
     ...(test.startState ? { startState: test.startState } : {}),
     generated: [...generated].map(([name, kind]) => ({ name, kind })),
+    ...(test.data ? { data: { file: test.data.file, rows: test.data.rows.length } } : {}),
     files
   }
 }
@@ -350,8 +358,18 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
       '',
       'Variables the steps use as {{name}}. Set the environment variable or pass --var to change one:',
       ...p.vars.map(
-        (v) => `  ${v.env.padEnd(width)}  {{${v.name}}}, ${v.value !== undefined ? `“${v.value}” on the recorded site` : 'not a suite variable: no value'}`
+        (v) =>
+          `  ${v.env.padEnd(width)}  {{${v.name}}}, ${
+            v.column ? `“${v.value}” in row 1 of ${p.data!.file}` : v.value !== undefined ? `“${v.value}” on the recorded site` : 'not a suite variable: no value'
+          }`
       )
+    )
+  }
+  if (p.data) {
+    lines.push(
+      '',
+      `In Retora the test replays once per row of ${p.data.file} (${p.data.rows} ${p.data.rows === 1 ? 'row' : 'rows'}). The script runs once,`,
+      'with the first row’s values; set its columns’ variables to run another row’s.'
     )
   }
   if (p.generated.length) {
