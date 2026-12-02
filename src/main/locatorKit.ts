@@ -4,8 +4,11 @@ import type { Locator } from '../shared/types'
 export type Control = 'select' | 'field' | 'line' | 'file'
 
 export interface LocatorKit {
-  /** A CSS selector for `el`: a test id, id, name or aria-label that only it has, or else its path from the nearest unique id. */
-  selectorFor(el: Element): string
+  /**
+   * A CSS selector for `el`: a test id, id, name or aria-label that only it has, or else its path from the nearest unique id.
+   * `skip`: siblings a path doesn't count, such as ones a page added only for the moment.
+   */
+  selectorFor(el: Element, skip?: (sibling: Element) => boolean): string
   /** Backup locators for `el` that match only it, leaving out one that `selector` already is. `content`: allow ones based on what the element shows. */
   describe(el: Element, selector: string, content: boolean): Locator[]
   /**
@@ -166,7 +169,7 @@ export function locatorKit(): LocatorKit {
     return undefined
   }
 
-  const selectorFor = (el: Element): string => {
+  const selectorFor = (el: Element, skip?: (sibling: Element) => boolean): string => {
     const own = ownSelector(el)
     if (own) return own
     const parts: string[] = []
@@ -179,7 +182,7 @@ export function locatorKit(): LocatorKit {
       let part = cur.tagName.toLowerCase()
       const parent: Element | null = cur.parentElement
       if (parent) {
-        const same = Array.from(parent.children).filter((c) => c.tagName === cur!.tagName)
+        const same = Array.from(parent.children).filter((c) => c.tagName === cur!.tagName && (c === cur || !skip?.(c)))
         if (same.length > 1) part += `:nth-of-type(${same.indexOf(cur) + 1})`
       }
       parts.unshift(part)

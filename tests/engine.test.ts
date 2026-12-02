@@ -203,6 +203,100 @@ describe('record → judge → replay in Chrome', () => {
     expect(site.orders).toEqual(['customer=Bo&pin=&size=s', 'customer=Bo&pin=&size=s'])
   })
 
+  it('records HTML5 and pointer-event drags and replays them', async () => {
+    site.drops.length = 0
+    const recorded: Step[] = []
+    const c = new Controller(
+      store,
+      async () => (lastHandle = await launchExternal('chrome', { headless: true })),
+      (channel, step) => channel === 'record:step' && recorded.push(step as Step)
+    )
+    await c.startRecording({ name: 'Drag', startUrl: site.url + 'drag', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#coop')
+    const drag = async (from: string, to: string): Promise<void> => {
+      const a = (await page.locator(from).boundingBox())!
+      const b = (await page.locator(to).boundingBox())!
+      await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 10 })
+      await page.mouse.up()
+    }
+    await drag('#egg', '#basket')
+    await page.waitForSelector('#basket:has-text("Basket: egg")')
+    await drag('#hen', '#coop')
+    await page.waitForSelector('#coop:has-text("Coop: hen")')
+    // The list reorders while One is dragged, so the step names One, and Three, where they were before they moved.
+    await drag('#list > li:nth-of-type(1)', '#list > li:nth-of-type(3)')
+    await expect.poll(() => site.drops.length).toBe(3)
+    const order = 'order=Two,Three,One'
+    expect(site.drops[2]).toBe(order)
+    // The card drags by its grip, which raises the card, and lands where it's let go. Neither the raised card nor the
+    // "Drop here" overlay the board shows during the drag is the target: a replay can't find them where they are then.
+    const grip = (await page.locator('#card .grip').boundingBox())!
+    const board = (await page.locator('#board').boundingBox())!
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(board.x + board.width * 0.8, board.y + board.height / 2, { steps: 10 })
+    await page.mouse.up()
+    await expect.poll(() => site.drops.length).toBe(4)
+    expect(site.drops[3]).toBe('card=8')
+    // The tile cancels its native drag and changes nothing until a moment after it's let go over the tray, and then only
+    // the tray's text.
+    await drag('#tile', '#tray')
+    await page.waitForSelector('#tray:has-text("Tray: tile")')
+    // The hole only shows once the peg is pressed. Text selected before the press, which the press leaves selected,
+    // doesn't make it a text selection.
+    await page.evaluate(() => getSelection()!.selectAllChildren(document.getElementById('tray')!))
+    const peg = (await page.locator('#peg').boundingBox())!
+    await page.mouse.move(peg.x + peg.width / 2, peg.y + peg.height / 2)
+    await page.mouse.down()
+    const hole = (await page.locator('#hole').boundingBox())!
+    await page.mouse.move(hole.x + hole.width / 2, hole.y + hole.height / 2, { steps: 10 })
+    await page.mouse.up()
+    await expect.poll(() => site.drops.length).toBe(6)
+    // The marker the stack adds at its start when an item is pressed doesn't count in the target's path.
+    await drag('#stack > li:nth-of-type(1)', '#stack > li:nth-of-type(3)')
+    await expect.poll(() => site.drops.length).toBe(7)
+    expect(site.drops[6]).toBe('stack=A-C')
+    // A press that moves without the page reacting, such as selecting text, isn't a drag.
+    await drag('#coop', '#basket')
+    await expect.poll(() => recorded.length).toBe(9)
+    expect((recorded as unknown as Record<string, unknown>[]).map(({ at, rect, fallbacks, targetFallbacks, sourceAt, targetAt, ...s }) => s)).toEqual([
+      { type: 'navigate', url: site.url + 'drag' },
+      { type: 'drag', selector: '#egg', target: '#basket', text: 'Egg', targetText: 'Basket' },
+      { type: 'drag', selector: '#hen', target: '#coop', text: 'Hen', targetText: 'Coop' },
+      { type: 'drag', selector: '#list > li:nth-of-type(1)', target: '#list > li:nth-of-type(3)', text: 'One', targetText: 'Three' },
+      { type: 'drag', selector: '#card > span', target: '#board' },
+      { type: 'drag', selector: '#tile', target: '#tray', text: 'Tile', targetText: 'Tray' },
+      { type: 'drag', selector: '#peg', target: '#hole', text: 'Peg', targetText: 'Hole' },
+      { type: 'drag', selector: '#stack > li:nth-of-type(1)', target: '#stack > li:nth-of-type(3)', text: 'A', targetText: 'C' },
+      // Chrome clicks what both ends are in, as it did before drags were recorded.
+      expect.objectContaining({ type: 'click', selector: 'body' })
+    ])
+    // The source also has backups, as other steps' elements do; the list item's is what it shows.
+    expect(recorded[3].fallbacks).toContainEqual(expect.objectContaining({ text: 'One' }))
+    expect(recorded[3]).toMatchObject({ targetFallbacks: [expect.objectContaining({ text: 'Three' })] })
+    // Where each drag was pressed and let go: the middle, but for the slot in the list, which is its middle anyway, and
+    // eight tenths across the board.
+    const ends = recorded.slice(1, 5).map((s) => (s.type === 'drag' ? [s.sourceAt, s.targetAt] : []))
+    expect(ends.slice(0, 2)).toEqual([
+      [{ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }],
+      [{ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }]
+    ])
+    expect(ends[2]).toEqual([{ x: 0.5, y: 0.5 }, undefined])
+    expect(ends[3]).toEqual([{ x: 0.5, y: 0.5 }, { x: 0.8, y: 0.5 }])
+    c.removeStep(8)
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.map((s) => s.type)).toEqual(['navigate', ...Array(7).fill('drag')])
+    expect(site.drops).toEqual(['egg=basket', 'hen=coop', order, 'card=8', 'tile=tray', 'peg=hole', 'stack=A-C'])
+
+    const recordedDrops = [...site.drops]
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
+    expect(site.drops).toEqual([...recordedDrops, ...recordedDrops])
+  }, 120_000)
+
   it('keeps the last typed value and masks passwords in reports', async () => {
     const c = controller()
     await c.startRecording({ name: 'Pin', startUrl: site.url, browser: 'chrome', capture: { network: false, database: null } })

@@ -228,6 +228,155 @@ document.getElementById('done').addEventListener('click', async () => {
 });
 </script>`
 
+// Drags a replay must reproduce:
+// - an HTML5 drag (egg into the basket) and one built on pointer events like a drag library's (hen into the coop);
+// - a list that reorders while an item is dragged over it;
+// - a card on a board, dragged by its grip, which raises the card; the board shows a "Drop here" overlay during the
+//   drag, and the card lands where it's let go (in tenths of the board's width), even past the stone;
+// - a stack that puts a marker at its start when an item is pressed, which a replay won't find before pressing;
+// - a tile that cancels its native drag, handles the pointer itself and changes nothing until a moment after it's let
+//   go over the tray, and then only the tray's text;
+// - a peg whose hole is hidden until the peg is pressed, when a veil also covers the page.
+const DRAG = `<!doctype html><body style="margin:0;font:16px sans-serif;user-select:none">
+<div id="egg" draggable="true" style="position:absolute;left:40px;top:40px;width:120px;height:60px;background:#fde68a">Egg</div>
+<div id="basket" style="position:absolute;left:400px;top:40px;width:200px;height:120px;background:#d9f99d">Basket</div>
+<div id="hen" style="position:absolute;left:40px;top:300px;width:120px;height:60px;background:#fecaca;touch-action:none">Hen</div>
+<div id="coop" style="position:absolute;left:400px;top:300px;width:200px;height:120px;background:#bfdbfe">Coop</div>
+<ul id="list" style="position:absolute;left:700px;top:40px;width:160px;margin:0;padding:0;list-style:none">
+<li draggable="true" style="height:40px;margin-bottom:4px;background:#e5e7eb">One</li>
+<li draggable="true" style="height:40px;margin-bottom:4px;background:#e5e7eb">Two</li>
+<li draggable="true" style="height:40px;margin-bottom:4px;background:#e5e7eb">Three</li>
+</ul>
+<ul id="stack" style="position:absolute;left:620px;top:180px;width:70px;margin:0;padding:0;list-style:none">
+<li draggable="true" style="height:30px;margin-bottom:4px;background:#fef3c7">A</li>
+<li draggable="true" style="height:30px;margin-bottom:4px;background:#fef3c7">B</li>
+<li draggable="true" style="height:30px;margin-bottom:4px;background:#fef3c7">C</li>
+</ul>
+<div id="tile" draggable="true" style="position:absolute;left:700px;top:200px;width:60px;height:40px;background:#fed7aa">Tile</div>
+<div id="tray" style="position:absolute;left:700px;top:280px;width:90px;height:80px;background:#e0f2fe;user-select:text">Tray</div>
+<div id="peg" style="position:absolute;left:480px;top:440px;width:40px;height:40px;background:#fca5a5;touch-action:none">Peg</div>
+<div id="hole" style="position:absolute;left:680px;top:440px;width:60px;height:60px;background:#d1d5db;display:none">Hole</div>
+<div id="board" style="position:absolute;left:40px;top:440px;width:400px;height:80px;background:#f3f4f6">
+<div id="stone" style="position:absolute;left:150px;top:10px;width:60px;height:60px;background:#a8a29e">Stone</div>
+<div id="card" role="listitem" style="position:absolute;left:0;top:10px;width:80px;height:40px;border:10px solid #7c3aed;background:#ddd6fe;touch-action:none"><span class="grip" role="button" style="position:absolute;left:0;top:0;width:16px;height:16px;background:#6b7280"></span>Card</div>
+</div>
+<script>
+const egg = document.getElementById('egg'), basket = document.getElementById('basket');
+egg.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', 'egg'));
+basket.addEventListener('dragover', (e) => e.preventDefault());
+basket.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const what = e.dataTransfer.getData('text/plain');
+  basket.textContent = 'Basket: ' + what;
+  fetch('/api/drop?' + what + '=basket');
+});
+const list = document.getElementById('list');
+let dragged = null;
+list.addEventListener('dragstart', (e) => {
+  dragged = e.target;
+  e.dataTransfer.setData('text/plain', 'item');
+});
+list.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  const over = e.target.closest('li');
+  if (!over || over === dragged) return;
+  const down = !!(dragged.compareDocumentPosition(over) & Node.DOCUMENT_POSITION_FOLLOWING);
+  down ? over.after(dragged) : over.before(dragged);
+});
+list.addEventListener('drop', (e) => {
+  e.preventDefault();
+  fetch('/api/drop?order=' + [...list.children].map((li) => li.textContent).join(','));
+});
+const hen = document.getElementById('hen'), coop = document.getElementById('coop');
+let start = null;
+hen.addEventListener('pointerdown', (e) => {
+  start = { x: e.clientX, y: e.clientY };
+  hen.setPointerCapture(e.pointerId);
+});
+hen.addEventListener('pointermove', (e) => {
+  if (start) hen.style.transform = 'translate(' + (e.clientX - start.x) + 'px,' + (e.clientY - start.y) + 'px)';
+});
+hen.addEventListener('pointerup', (e) => {
+  start = null;
+  hen.style.transform = '';
+  const over = document.elementsFromPoint(e.clientX, e.clientY).find((el) => el !== hen);
+  if (over === coop) {
+    coop.textContent = 'Coop: hen';
+    fetch('/api/drop?hen=coop');
+  }
+});
+const stack = document.getElementById('stack');
+let lifted = null;
+stack.addEventListener('pointerdown', () =>
+  stack.insertAdjacentHTML('afterbegin', '<li class="marker" style="position:absolute;left:-12px;width:8px;height:8px;background:#f59e0b"></li>')
+);
+stack.addEventListener('dragstart', (e) => {
+  lifted = e.target;
+  e.dataTransfer.setData('text/plain', 'item');
+});
+stack.addEventListener('dragover', (e) => e.preventDefault());
+stack.addEventListener('drop', (e) => {
+  e.preventDefault();
+  stack.querySelector('.marker').remove();
+  fetch('/api/drop?stack=' + lifted.textContent + '-' + e.target.closest('li').textContent);
+});
+const tile = document.getElementById('tile'), tray = document.getElementById('tray');
+let holding = false;
+tile.addEventListener('dragstart', (e) => e.preventDefault());
+tile.addEventListener('pointerdown', () => (holding = true));
+document.addEventListener('pointerup', (e) => {
+  if (!holding) return;
+  holding = false;
+  if (document.elementFromPoint(e.clientX, e.clientY) === tray) {
+    // a moment later, in the text that's there
+    setTimeout(() => {
+      tray.firstChild.data = 'Tray: tile';
+      fetch('/api/drop?tile=tray');
+    }, 25);
+  }
+});
+const peg = document.getElementById('peg'), hole = document.getElementById('hole');
+let pegFrom = null;
+peg.addEventListener('pointerdown', (e) => {
+  e.preventDefault(); // as drag libraries do, so the press doesn't change what's selected
+  pegFrom = { x: e.clientX, y: e.clientY };
+  peg.setPointerCapture(e.pointerId);
+  hole.style.display = 'block';
+  document.body.insertAdjacentHTML('beforeend', '<div id="veil" style="position:fixed;inset:0;background:rgba(0,0,0,.05)"></div>');
+});
+peg.addEventListener('pointermove', (e) => {
+  if (pegFrom) peg.style.transform = 'translate(' + (e.clientX - pegFrom.x) + 'px,' + (e.clientY - pegFrom.y) + 'px)';
+});
+peg.addEventListener('pointerup', (e) => {
+  pegFrom = null;
+  peg.style.transform = '';
+  document.getElementById('veil').remove();
+  if (document.elementsFromPoint(e.clientX, e.clientY).includes(hole)) fetch('/api/drop?peg=hole');
+  hole.style.display = 'none';
+});
+const board = document.getElementById('board'), card = document.getElementById('card');
+let grab = null;
+card.querySelector('.grip').addEventListener('pointerdown', (e) => {
+  grab = { x: e.clientX, y: e.clientY };
+  card.setPointerCapture(e.pointerId);
+  board.insertAdjacentHTML('beforeend', '<div id="overlay" style="position:absolute;inset:0;background:rgba(0,0,0,.1);z-index:1">Drop here</div>');
+});
+card.addEventListener('pointermove', (e) => {
+  if (grab) card.style.transform = 'translate(' + (e.clientX - grab.x) + 'px,' + (e.clientY - grab.y) + 'px)';
+});
+card.addEventListener('pointerup', (e) => {
+  if (!grab) return;
+  grab = null;
+  card.style.transform = '';
+  document.getElementById('overlay').remove();
+  const r = board.getBoundingClientRect();
+  const tenths = Math.round((10 * (e.clientX - r.left)) / r.width);
+  card.style.left = tenths * 30 + 'px';
+  fetch('/api/drop?card=' + tenths);
+});
+</script>
+</body>`
+
 /**
  * Small site for recording tests. Records each submitted order and each /slow button click.
  * /shop sells an item at `price`; /checkout shows `checkoutTotal`, or the price when it's unset.
@@ -246,6 +395,8 @@ export async function startFixture(): Promise<{
   search: 'recorded' | 'renamed' | 'broken'
   /** Raw multipart bodies posted to /upload. */
   uploads: string[]
+  /** What /drag dropped where, such as egg=basket. */
+  drops: string[]
   /** Names signed in with in the /popup sign-in window. */
   signins: string[]
   /** When set, /dialogs acts without showing its dialogs. */
@@ -254,6 +405,7 @@ export async function startFixture(): Promise<{
 }> {
   const orders: string[] = []
   const uploads: string[] = []
+  const drops: string[] = []
   const state: {
     clicks: number
     price: string
@@ -353,6 +505,14 @@ export async function startFixture(): Promise<{
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(req.url === '/slow' ? SLOW : HOVER)
     }
+    if (req.url === '/drag') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(DRAG)
+    }
+    if (req.url?.startsWith('/api/drop?')) {
+      drops.push(req.url.slice('/api/drop?'.length))
+      return res.end('ok')
+    }
     if (req.url === '/api/clicked') {
       state.clicks++
       return res.end('ok')
@@ -398,6 +558,7 @@ export async function startFixture(): Promise<{
     url: `http://127.0.0.1:${port}/`,
     orders,
     uploads,
+    drops,
     get clicks() {
       return state.clicks
     },

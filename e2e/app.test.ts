@@ -923,6 +923,49 @@ it('saving a recording leaves an editor with unsaved changes open, without askin
   await ui.locator('.list li', { hasText: 'Buy an egg' }).waitFor()
 })
 
+it('records HTML5 and pointer-event drags in the in-app browser and replays them', async () => {
+  site.drops.length = 0
+  await newRecording('Fill the basket and coop', site.url + 'drag')
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#coop')
+  const drag = async (from: string, to: string): Promise<void> => {
+    const a = (await browserWin.locator(from).boundingBox())!
+    const b = (await browserWin.locator(to).boundingBox())!
+    await browserWin.mouse.move(a.x + a.width / 2, a.y + a.height / 2)
+    await browserWin.mouse.down()
+    await browserWin.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 10 })
+    await browserWin.mouse.up()
+  }
+  await drag('#egg', '#basket')
+  await browserWin.waitForSelector('#basket:has-text("Basket: egg")')
+  await drag('#hen', '#coop')
+  await browserWin.waitForSelector('#coop:has-text("Coop: hen")')
+  await ui.waitForSelector('.steps li:nth-child(3)')
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual([
+    `Go to ${site.url}drag`,
+    'Drag “Egg” (#egg) onto “Basket” (#basket)',
+    'Drag “Hen” (#hen) onto “Coop” (#coop)'
+  ])
+  if (shots) await ui.screenshot({ path: join(shots, '22-drag-recording.png') })
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Fill the basket and coop' })
+  await row.waitFor()
+  expect(site.drops).toEqual(['egg=basket', 'hen=coop'])
+
+  // the editor shows both ends of a drag
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const step2 = ui.getByRole('group', { name: 'Step 2' })
+  await expect(step2.getByLabel('Drag (“Egg”)').inputValue()).resolves.toBe('#egg')
+  await expect(step2.getByLabel('Onto (“Basket”)').inputValue()).resolves.toBe('#basket')
+  if (shots) await ui.screenshot({ path: join(shots, '23-drag-edit.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Cancel' }).click()
+
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed")').waitFor()
+  expect(site.drops).toEqual(['egg=basket', 'hen=coop', 'egg=basket', 'hen=coop'])
+})
+
 it('shows each test’s last replay after a restart', async () => {
   await app.close()
   await launch()

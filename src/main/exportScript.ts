@@ -1,9 +1,9 @@
 import { isStateMatch, PAGE_URL, STATE_PROBE, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
 import { isCriterion } from '../shared/requests'
-import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, oneLine, readsOnly, stepList, usesTabs } from '../shared/steps'
+import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, oneLine, readsOnly, stepList, usesTabs } from '../shared/steps'
 import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { startsWithOrigin } from './urls'
-import type { BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment, UploadFile } from '../shared/types'
+import type { BoxPoint, BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment, UploadFile } from '../shared/types'
 
 export type { ScriptLanguage }
 
@@ -63,6 +63,8 @@ type Op =
   | { kind: 'select'; selector: string; value: string }
   /** Indexes into the plan's files. */
   | { kind: 'upload'; selector: string; files: number[] }
+  /** `from` and `to`: where in each element the mouse is pressed and let go; the centre if missing. */
+  | { kind: 'drag'; selector: string; target: string; from?: BoxPoint; to?: BoxPoint }
   | { kind: 'capture'; selector: string; name: string }
   | { kind: 'check'; selector: string; match: string; expected: Part[] }
   /** A check on an element's state: visible, hidden, enabled, disabled, an attribute's value, or a count. */
@@ -169,6 +171,8 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
         return { kind: 'click', selector: step.selector }
       case 'press':
         return { kind: 'press', selector: step.selector }
+      case 'drag':
+        return { kind: 'drag', selector: step.selector, target: step.target, from: cleanBoxPoint(step.sourceAt), to: cleanBoxPoint(step.targetAt) }
       case 'fill':
         return step.secret
           ? { kind: 'fill', selector: step.selector, value: '', secret: secretFor(step.selector, step.value, n) }
@@ -355,6 +359,8 @@ function body(
     fn: (name: string) => string
     values: (name: string) => string
     secret: (env: string) => string
+    /** A point in an element's box, or the language's null for its centre. */
+    point: (p: BoxPoint | undefined) => string
     /** A step's own wait time, given in ms, as the script's step helper takes it. */
     wait: (ms: number) => string
   }
@@ -369,6 +375,8 @@ function body(
         return `${l.await}${l.fn('click')}(${lit(op.selector)})`
       case 'press':
         return `${l.await}${l.fn('press_enter')}(${lit(op.selector)})`
+      case 'drag':
+        return `${l.await}${l.fn('drag')}(${lit(op.selector)}, ${lit(op.target)}${op.from || op.to ? `, ${l.point(op.from)}, ${l.point(op.to)}` : ''})`
       case 'fill':
         return `${l.await}${l.fn('fill')}(${lit(op.selector)}, ${op.secret ? l.secret(op.secret) : lit(op.value)})`
       case 'select':
@@ -410,6 +418,7 @@ function nodeScript(p: Plan, recordedIn: string): string {
     fn: camel,
     values: (n) => `values[${lit(n)}]`,
     secret: (e) => `secrets[${lit(e)}]`,
+    point: (p) => (p ? `[${p.x}, ${p.y}]` : 'undefined'),
     wait: String
   })
   return `#!/usr/bin/env node
@@ -538,6 +547,34 @@ function click(selector) {
 
 function pressEnter(selector) {
   return act(selector, (el) => el.press('Enter'))
+}
+
+/**
+ * Holds the mouse down on one element and moves it onto another in steps, for HTML5 and pointer-event drags.
+ * from and to say where in each element, as [x, y] fractions of its width and height; the middle if missing.
+ * The source must be ready to press. The target need only be in the page when it's pressed, and is measured after:
+ * the page may show it, move it or lay something over it once the drag begins.
+ */
+function drag(selector, target, from, to) {
+  return act(selector, async (el) => {
+    await el.hover({ trial: true })
+    const start = await pointOn(await el.elementHandle(), from)
+    const onto = await find(target).elementHandle()
+    await page.mouse.move(start.x, start.y)
+    await page.mouse.down()
+    const end = await pointOn(onto, to)
+    await page.mouse.move(end.x, end.y, { steps: 10 })
+    await page.mouse.up()
+  })
+}
+
+/** A point given as fractions of the element's box (its middle if missing), on the page, once the element is shown. */
+async function pointOn(el, at) {
+  await el.waitForElementState('visible')
+  await el.scrollIntoViewIfNeeded()
+  const box = await el.boundingBox()
+  const [x, y] = at ?? [0.5, 0.5]
+  return { x: box.x + box.width * x, y: box.y + box.height * y }
 }
 
 function selectOption(selector, value) {
@@ -866,6 +903,7 @@ function pythonScript(p: Plan, recordedIn: string): string {
     fn: (n) => n,
     values: (n) => `values[${lit(n)}]`,
     secret: (e) => `secrets[${lit(e)}]`,
+    point: (p) => (p ? `(${p.x}, ${p.y})` : 'None'),
     wait: (w) => String(w / 1000)
   })
   return `#!/usr/bin/env python3
@@ -1019,6 +1057,34 @@ def click(selector):
 
 def press_enter(selector):
     act(selector, lambda el: el.press("Enter"))
+
+
+def drag(selector, target, start=None, end=None):
+    """Holds the mouse down on one element and moves it onto another in steps, for HTML5 and pointer-event drags.
+    start and end say where in each element, as (x, y) fractions of its width and height; the middle if None.
+    The source must be ready to press. The target need only be in the page when it's pressed, and is measured after:
+    the page may show it, move it or lay something over it once the drag begins."""
+
+    def run(el):
+        el.hover(trial=True)
+        begin = point_on(el.element_handle(), start)
+        onto = find(target).element_handle()
+        page.mouse.move(begin["x"], begin["y"])
+        page.mouse.down()
+        finish = point_on(onto, end)
+        page.mouse.move(finish["x"], finish["y"], steps=10)
+        page.mouse.up()
+
+    act(selector, run)
+
+
+def point_on(el, at):
+    """A point given as fractions of the element's box (its middle if None), on the page, once the element is shown."""
+    el.wait_for_element_state("visible")
+    el.scroll_into_view_if_needed()
+    box = el.bounding_box()
+    x, y = at if at is not None else (0.5, 0.5)
+    return {"x": box["x"] + box["width"] * x, "y": box["y"] + box["height"] * y}
 
 
 def select_option(selector, value):
@@ -1365,6 +1431,7 @@ function dotnetScript(p: Plan, recordedIn: string): string {
     fn: pascal,
     values: (n) => `values[${lit(n)}]`,
     secret: (e) => `secrets[${lit(e)}]`,
+    point: (p) => (p ? `new[] { ${p.x}f, ${p.y}f }` : 'null'),
     wait: String
   })
   return `#:package Microsoft.Playwright@${PLAYWRIGHT.dotnet}
@@ -1595,6 +1662,31 @@ async Task Act(string selector, Func<ILocator, Task> action)
 
 Task Click(string selector) => Act(selector, el => el.ClickAsync());
 Task PressEnter(string selector) => Act(selector, el => el.PressAsync("Enter"));
+// Holds the mouse down on one element and moves it onto another in steps, for HTML5 and pointer-event drags.
+// from and to say where in each element, as [x, y] fractions of its width and height; the middle if null.
+// The source must be ready to press. The target need only be in the page when it's pressed, and is measured after:
+// the page may show it, move it or lay something over it once the drag begins.
+Task Drag(string selector, string target, float[]? from = null, float[]? to = null) => Act(selector, async el =>
+{
+    await el.HoverAsync(new LocatorHoverOptions { Trial = true });
+    var start = await PointOn(await el.ElementHandleAsync(), from);
+    var onto = await Find(target).ElementHandleAsync();
+    await page.Mouse.MoveAsync(start.X, start.Y);
+    await page.Mouse.DownAsync();
+    var end = await PointOn(onto, to);
+    await page.Mouse.MoveAsync(end.X, end.Y, new MouseMoveOptions { Steps = 10 });
+    await page.Mouse.UpAsync();
+});
+
+// A point given as fractions of the element's box (its middle if null), on the page, once the element is shown.
+async Task<(float X, float Y)> PointOn(IElementHandle el, float[]? at)
+{
+    await el.WaitForElementStateAsync(ElementState.Visible);
+    await el.ScrollIntoViewIfNeededAsync();
+    var box = (await el.BoundingBoxAsync())!;
+    var p = at ?? new[] { 0.5f, 0.5f };
+    return (box.X + box.Width * p[0], box.Y + box.Height * p[1]);
+}
 Task SelectOption(string selector, string value) => Act(selector, el => el.SelectOptionAsync(new SelectOptionValue { Value = value }));
 Task Fill(string selector, string value) => Act(selector, async el =>
 {
