@@ -319,6 +319,7 @@ interface StateNow {
   actual: string
   failure: string
   via?: number
+  selector?: string
 }
 
 /**
@@ -348,7 +349,7 @@ export async function runStateCheck(
       ? `(${STATE_PROBE})(${JSON.stringify({ ...args, selector: t.selector })})`
       : `(() => {
     const found = ${lookup(t)};
-    return { ...(${STATE_OF_SOURCE})(found ? found.el : null, ${JSON.stringify({ ...args, target: targetName(step.selector) })}), via: found ? found.via : undefined };
+    return { ...(${STATE_OF_SOURCE})(found ? found.el : null, ${JSON.stringify({ ...args, target: targetName(step.selector) })}), via: found ? found.via : undefined, selector: found ? found.selector : undefined };
   })()`
   const done = (now: StateNow): { result: CheckResult; failure: string; definite: boolean } => ({
     result: { ok: now.ok, expected, actual: now.actual },
@@ -364,7 +365,7 @@ export async function runStateCheck(
     const now = await evaluateLookup<StateNow>(s, t, expr).catch(() => undefined) // undefined mid-navigation
     if (now) {
       const seen = now.actual !== NOT_FOUND
-      if (seen && !count) found?.(now.via)
+      if (seen && !count) found?.(now)
       if (hidden) {
         // Watching one element doesn't count as watching another found another way, nor does time the selector found nothing.
         const from = now.via ?? -1

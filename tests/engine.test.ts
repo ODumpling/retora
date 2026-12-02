@@ -835,7 +835,11 @@ describe('record → judge → replay in Chrome', () => {
       ] as Step[]
     })
     expect(renamed.steps[2]).not.toHaveProperty('fallbacks')
-    expect(await c.replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 2, total: 2 }, foundBy: [{ stepIndex: 1, locator: save }] })
+    expect(await c.replayTest(result.test.id)).toEqual({
+      ok: true,
+      checks: { passed: 2, total: 2 },
+      foundBy: [{ stepIndex: 1, locator: save, selector: '[data-qa="save"]' }]
+    })
     // A hidden check looks for its element by its backups too, so a renamed element that shows still fails it.
     await c.updateTest(result.test.id, {
       ...edit,
