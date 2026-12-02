@@ -78,9 +78,10 @@ const SIZE_FEATURES = /^(width|height|innerwidth|innerheight|outerwidth|outerhei
 /** A window.open feature, `name` or `name=value`. Features are split at commas or whitespace, with spaces allowed round `=`. */
 const FEATURE = /([^\s,=]+)(?:\s*=\s*([^\s,=]*))?/g
 
-/** Whether window.open's features ask for a size or place of the popup's own. */
+/** Whether window.open's features ask for a size of the popup's own: a width and a height, as Playwright takes them. */
 export function asksForSize(features: string): boolean {
-  return [...features.matchAll(FEATURE)].some((t) => SIZE_FEATURES.test(t[1]))
+  const value = (name: string): number => parseInt([...features.matchAll(FEATURE)].find((t) => t[1].toLowerCase() === name)?.[2] ?? '', 10)
+  return !Number.isNaN(value('width')) && !Number.isNaN(value('height'))
 }
 
 /**

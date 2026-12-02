@@ -141,7 +141,9 @@ export async function launchInApp({ headless, replay, screen }: LaunchOptions): 
   const size = screen && { width: Math.round(screen.width * fit), height: Math.round(screen.height * fit) }
   if (size && !headless) {
     win.setContentSize(size.width, size.height + TOOLBAR_HEIGHT)
-    win.center()
+    // Centred if it fits; a watched replay bigger than the display keeps its title bar on screen to move it by.
+    const [width, height] = win.getSize()
+    if (width <= display.width && height <= display.height) win.center()
     win.show()
   }
   const toolbar = win.webContents
@@ -282,7 +284,7 @@ export async function launchInApp({ headless, replay, screen }: LaunchOptions): 
   // Once the page has a renderer; it lasts across the navigations that follow.
   if (screen) {
     await emulateScreen(cdp, screen, fit).catch((err: unknown) => {
-      win.destroy() // nobody holds the browser to close it
+      if (!win.isDestroyed()) win.destroy() // nobody holds the browser to close it
       throw err
     })
   }

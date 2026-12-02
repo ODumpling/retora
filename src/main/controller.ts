@@ -889,6 +889,8 @@ export class Controller {
     let logged: ConsoleError[] | undefined
     let screencast: Screencast | undefined
     let tabs: Tabs | undefined
+    /** The size the browser opened at, for a test without a screen setting. */
+    let viewport: ScreenSize | undefined
     /** The tab the replay is in, for the screenshot at the end. */
     let tab: { index: number; session: CdpSession } | undefined
     const startedAt: number[] = []
@@ -918,6 +920,7 @@ export class Controller {
         generated,
         row,
         screen: test.screen,
+        viewport,
         ...o,
         steps: test.steps.map((s, i) => {
           const step = withOutcome({ ...s, at: startedAt[i] ?? 0, ...(foundBy[i] ? { foundBy: foundBy[i].locator } : {}) }, outcomes[i])
@@ -944,6 +947,12 @@ export class Controller {
           })
         : undefined
       handle = await this.launch(test.browser, { headless: !visible, replay: true, screen: test.screen })
+      // Without a screen setting, the size the browser opened at, for the report should the page stop answering.
+      if (!test.screen) {
+        viewport = positiveSize(
+          await Promise.race([evaluate<ScreenSize>(handle.session, VIEWPORT).catch(() => undefined), new Promise<undefined>((r) => setTimeout(r, 2000))])
+        )
+      }
       // Before the screencast and captures, which are of the test's own steps.
       if (state) await loadState(handle.session, state)
       tabs = new Tabs(handle)

@@ -465,8 +465,8 @@ describe('exported scripts', () => {
     expect(script).toContain('Android 14; Pixel 7')
     expect(script).toMatch(lang === 'python' ? /is_mobile=True, has_touch=True/ : lang === 'node' ? /isMobile: true, hasTouch: true/ : /IsMobile = true, HasTouch = true/)
     expect(script).not.toMatch(/no_viewport|NoViewport|options\.headed \? null/)
-    // popups open full screen, as in Retora
-    expect(script).toMatch(lang === 'python' ? /page\.add_init_script\(script="/ : lang === 'node' ? /await page\.addInitScript\("/ : /await page\.AddInitScriptAsync\("/)
+    // popups, and popups they open, open full screen, as in Retora
+    expect(script).toMatch(lang === 'python' ? /page\.context\.add_init_script\(script="/ : lang === 'node' ? /await page\.context\(\)\.addInitScript\("/ : /await page\.Context\.AddInitScriptAsync\("/)
   })
 
   it.each(LANGS)('leaves the %s script’s popups their own size at a desktop screen', (lang) => {

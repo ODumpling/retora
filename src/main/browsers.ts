@@ -309,27 +309,19 @@ export async function emulateScreen(session: CdpSession, screen: ScreenSize, fit
   })
 }
 
-/** What navigator.userAgentData says for a user agent, as Playwright works it out for Chrome and Edge. */
+/** What navigator.userAgentData says for a user agent, worked out as Playwright does for Chrome and Edge. */
 export function userAgentMetadata(ua: string, mobile: boolean): Record<string, unknown> {
-  const android = /Android ([\d.]+)/.exec(ua)
-  const ios = /(?:iPhone|CPU) OS ([\d_]+)/.exec(ua)
-  const chrome = /Chrome\/(\d+)(\.[\d.]+)?/.exec(ua)
-  const platform = android ? 'Android' : ios ? 'iOS' : /Mac OS X/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : ''
-  return {
-    mobile,
-    platform,
-    platformVersion: android?.[1] ?? ios?.[1].replace(/_/g, '.') ?? '',
-    architecture: '',
-    model: (android && /Android [\d.]+; ([^;)]+)/.exec(ua)?.[1]) || '',
-    ...(chrome
-      ? {
-          brands: [
-            { brand: 'Chromium', version: chrome[1] },
-            { brand: 'Google Chrome', version: chrome[1] },
-            { brand: 'Not?A_Brand', version: '99' }
-          ],
-          fullVersion: chrome[1] + (chrome[2] ?? '')
-        }
-      : {})
-  }
+  const metadata = { mobile, model: '', architecture: 'x86', platform: 'Windows', platformVersion: '' }
+  const android = /Android (\d+(\.\d+)?(\.\d+)?)/.exec(ua)
+  const ios = /iPhone OS (\d+(_\d+)?)/.exec(ua) ?? /iPad; CPU OS (\d+(_\d+)?)/.exec(ua)
+  const mac = /Mac OS X (\d+(_\d+)?(_\d+)?)/.exec(ua)
+  const windows = /Windows\D+(\d+(\.\d+)?(\.\d+)?)/.exec(ua)
+  if (android) Object.assign(metadata, { platform: 'Android', platformVersion: android[1], architecture: 'arm' })
+  else if (ios) Object.assign(metadata, { platform: 'iOS', platformVersion: ios[1], architecture: 'arm' })
+  else if (mac) Object.assign(metadata, { platform: 'macOS', platformVersion: mac[1], ...(ua.includes('Intel') ? {} : { architecture: 'arm' }) })
+  else if (windows) Object.assign(metadata, { platform: 'Windows', platformVersion: windows[1] })
+  else if (ua.toLowerCase().includes('linux')) metadata.platform = 'Linux'
+  if (ua.includes('ARM')) metadata.architecture = 'arm'
+  return metadata
 }
+

@@ -32,7 +32,10 @@ describe('screen sizes', () => {
     expect(open('noopener')).toBe('noopener')
     expect(open('')).toBe('')
     expect(open(undefined)).toBeUndefined()
-    expect(asksForSize('noopener height=400')).toBe(true)
+    // a size of its own takes a width and a height, as Playwright takes them in Chrome and Edge
+    expect(asksForSize('noopener width = 500 height=400')).toBe(true)
+    expect(asksForSize('noopener height=400')).toBe(false)
+    expect(asksForSize('left=10,top=10')).toBe(false)
     expect(asksForSize('noopener,popup')).toBe(false)
   })
 

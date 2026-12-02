@@ -5,6 +5,7 @@ import { GENERATED_NAMES, generatedKind, isUnknownRandom } from '../../../shared
 import { namesUsed } from '../../../shared/queries'
 import { frameName, runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
 import type { BrowserKind, CheckMatch, ScreenSize, Step, TestCase, TestData, TestEdit, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
+import { validateScreen } from '../../../shared/screens'
 import { formatBytes } from '../../../shared/uploads'
 import { api, errorText } from '@/lib/app'
 import { endGroup, historyKey, record, redo, startHistory, undo } from '@/lib/history'
@@ -19,6 +20,15 @@ import { BrowserPicker, ScreenPicker } from './NewRecording'
 import { Panel } from './Recording'
 
 const mac = navigator.userAgent.includes('Mac')
+
+/** The test's screen with its fields in the order the editor writes them, so picking it again leaves the test unchanged. */
+function savedScreen(test: TestCase): ScreenSize | null {
+  try {
+    return validateScreen(test.screen) ?? null
+  } catch {
+    return test.screen ?? null // saving says what's wrong with it
+  }
+}
 
 interface Draft {
   name: string
@@ -54,7 +64,7 @@ export function TestEditor(props: {
       name: test.name,
       startUrl: test.startUrl,
       browser: test.browser,
-      screen: test.screen ?? null,
+      screen: savedScreen(test),
       noConsoleErrors: !!test.noConsoleErrors,
       startState: test.startState ?? '',
       data: test.data ?? null,
@@ -79,7 +89,7 @@ export function TestEditor(props: {
       name: test.name,
       startUrl: test.startUrl,
       browser: test.browser,
-      screen: test.screen ?? null,
+      screen: savedScreen(test),
       steps: test.steps,
       noConsoleErrors: !!test.noConsoleErrors,
       startState: test.startState ?? '',

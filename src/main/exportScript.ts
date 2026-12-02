@@ -619,7 +619,7 @@ const playwright = loadPlaywright()
 const browser = await launch()
 const page = await browser.newPage(${nodePageOptions(p.screen)})${p.screen?.mobile ? `
 ${POPUP_COMMENT['//']}
-await page.addInitScript(${lit(POPUP_FULL_SCREEN)})` : ''}
+await page.context().addInitScript(${lit(POPUP_FULL_SCREEN)})` : ''}
 page.setDefaultTimeout(ACTION_TIMEOUT)${p.files.length ? "\npage.on('filechooser', () => {}) // upload steps choose the files, so no file chooser opens" : ''}
 /** Requests the page made, for network checks, and when the last action began. */
 const requests = []
@@ -1223,7 +1223,7 @@ ${indent(
           '        '
         )}
 ${p.screen?.mobile ? `        ${POPUP_COMMENT['#']}
-        page.add_init_script(script=${lit(POPUP_FULL_SCREEN)})
+        page.context.add_init_script(script=${lit(POPUP_FULL_SCREEN)})
 ` : ''}        page.set_default_timeout(ACTION_TIMEOUT * 1000)${p.files.length ? '\n        page.on("filechooser", lambda chooser: None)  # upload steps choose the files, so no file chooser opens' : ''}
         watch_requests()
         page.on("dialog", answer_dialog)
@@ -1891,7 +1891,7 @@ var page = await browser.NewPageAsync(${
     : new BrowserNewPageOptions { ViewportSize = new ViewportSize { Width = 1280, Height = 800 } }`
 });
 ${p.screen?.mobile ? `${POPUP_COMMENT['//']}
-await page.AddInitScriptAsync(${lit(POPUP_FULL_SCREEN)});
+await page.Context.AddInitScriptAsync(${lit(POPUP_FULL_SCREEN)});
 ` : ''}page.SetDefaultTimeout(ActionTimeout);${p.files.length ? '\npage.FileChooser += (_, _) => { }; // upload steps choose the files, so no file chooser opens' : ''}
 // Requests the page made, for network checks, and when the last action began (ms on runClock).
 var requests = new List<SeenRequest>();
