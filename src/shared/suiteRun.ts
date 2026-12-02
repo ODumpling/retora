@@ -12,6 +12,9 @@ export function suiteTests(suites: TestSuite[], tests: TestCase[], suite: TestSu
   return [...placed.filter(({ place }) => place?.suite.id === suite.id && !place.group).map(({ t }) => t), ...suite.groups.flatMap((g) => inGroup(g.id))]
 }
 
+/** Why a replay, or a suite run in the window, can't start: a scheduled run is under way. */
+export const SCHEDULED_RUN_BUSY = 'A scheduled suite run is under way. Try again when it ends.'
+
 /** How many of the suite's tests run at once. */
 export const parallelOf = ({ parallel }: TestSuite): number => (Number.isInteger(parallel) ? Math.max(1, Math.min(MAX_PARALLEL, parallel!)) : 1)
 
@@ -24,8 +27,8 @@ export interface PoolProgress {
 }
 
 /**
- * Replays `items` with up to `atOnce` at a time, each by `run`. In-app browser tests share one session, so they run
- * one at a time; other tests run alongside them. Takes no more tests once `stopped()` says so.
+ * Replays `items` with up to `atOnce` at a time, each by `run`. In-app browser tests run one at a time, as Run suite
+ * has run them since tests could run at once; other tests run alongside them. Takes no more tests once `stopped()` says so.
  * `progress` hears when a test begins, and when one ends while others still run. Resolves with how many finished.
  */
 export async function runPool<T extends { browser: BrowserKind }>(

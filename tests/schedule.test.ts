@@ -315,12 +315,9 @@ describe('a scheduled suite run', () => {
         launched.push(kind)
         most = Math.max(most, ++open)
         try {
-          // Nothing else replays, or records in the in-app browser, while it runs.
+          // Nothing else replays while it runs.
           expect(controller.isBusy).toBe(true)
           await expect(controller.replayTest(tests[0].id)).rejects.toThrow('A scheduled suite run is under way. Try again when it ends.')
-          await expect(controller.startRecording({ name: 'x', startUrl: 'https://farm.example', browser: 'inapp' } as RecordStartRequest)).rejects.toThrow(
-            'A scheduled suite run is under way. Record in Chrome or Edge'
-          )
           await new Promise((r) => setTimeout(r, 10))
           throw new Error('Chrome is not installed.')
         } finally {
@@ -414,5 +411,44 @@ describe('a scheduled suite run', () => {
     expect(failureNotice(outcome)?.title).toBe('Farm House: 1 of 1 test failed')
     controller.holdForSuiteRun(true) // allowed once it's over
     expect(controller.isBusy).toBe(true)
+  })
+
+  it('counts the window’s suite runs, so one ending doesn’t free another', () => {
+    const controller = new Controller(store, async () => { throw new Error('Chrome is not installed.') }, () => undefined)
+    controller.holdForSuiteRun(true)
+    controller.holdForSuiteRun(true)
+    controller.holdForSuiteRun(false)
+    expect(controller.isBusy).toBe(true)
+    controller.holdForSuiteRun(false)
+    expect(controller.isBusy).toBe(false)
+    controller.holdForSuiteRun(false) // never below none
+    controller.holdForSuiteRun(true)
+    expect(controller.isBusy).toBe(true)
+    controller.releaseSuiteHolds() // the window reloaded
+    expect(controller.isBusy).toBe(false)
+  })
+
+  it('stops, without failing tests, when its environment is deleted during the run', async () => {
+    const farm = await store.createSuite('Farm House')
+    const staging = await store.createEnvironment(farm.id, { name: 'Staging', baseUrl: 'https://staging.farm.example' })
+    const tests = [1, 2, 3].map((n) => test(`Test ${n}`, n, { suiteId: farm.id }))
+    for (const t of tests) await store.saveTest(t)
+    let launches = 0
+    const controller = new Controller(
+      store,
+      async () => {
+        // The first test fails; then the schedule is removed and the environment deleted.
+        if (++launches === 1) {
+          await store.deleteEnvironment(farm.id, staging.id)
+          throw new Error('Chrome is not installed.')
+        }
+        throw new Error('not reached')
+      },
+      () => undefined
+    )
+    const outcome = await controller.runScheduledSuite(farm.id, staging.id)
+    expect(outcome.results.map((r) => r.testName)).toEqual(['Test 3'])
+    expect(outcome.stopped).toBe(true)
+    expect(launches).toBe(1)
   })
 })

@@ -113,11 +113,11 @@ function createWindow(): void {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   mainWindow.webContents.on('will-navigate', (e) => e.preventDefault())
   // A reload or crash ends a Run suite under way in the window without saying so.
-  mainWindow.webContents.on('did-start-loading', () => controller.holdForSuiteRun(false))
-  mainWindow.webContents.on('render-process-gone', () => controller.holdForSuiteRun(false))
+  mainWindow.webContents.on('did-start-loading', () => controller.releaseSuiteHolds())
+  mainWindow.webContents.on('render-process-gone', () => controller.releaseSuiteHolds())
   mainWindow.on('closed', () => {
     mainWindow = null
-    controller.holdForSuiteRun(false) // a Run suite under way in the window ended with it
+    controller.releaseSuiteHolds() // a Run suite under way in the window ended with it
     controller.cancelRecording().catch(() => undefined) // its verdict buttons are gone
   })
   if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)

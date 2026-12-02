@@ -3,7 +3,7 @@ import { Braces, CalendarClock, Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2
 import { passedOnRetry, stepList } from '../../../shared/steps'
 import { generatedSummary } from '../../../shared/generated'
 import { dayName, describeSchedule, WEEK } from '../../../shared/schedule'
-import { parallelOf, runPool, suiteTests, type PoolProgress } from '../../../shared/suiteRun'
+import { parallelOf, runPool, SCHEDULED_RUN_BUSY, suiteTests, type PoolProgress } from '../../../shared/suiteRun'
 import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type SuiteRunState, type SuiteSchedule, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
 import { foundBySummary, selectorUpdates } from '../../../shared/locators'
 import {
@@ -96,6 +96,8 @@ export function TestsView(props: {
   /** The last run of each suite or group, by its id. */
   const [suiteResults, setSuiteResults] = useState<Record<string, SuiteResult>>({})
   const stopSuite = useRef(false)
+  /** Whether a suite run is asking to start. */
+  const suiteStarting = useRef(false)
   /** Tests at once picked in each suite, by suite id, used before the saved setting reloads. */
   const [parallelPick, setParallelPick] = useState<Record<string, number>>({})
   const atOnceFor = (suite: TestSuite): number => parallelPick[suite.id] ?? parallelOf(suite)
@@ -165,7 +167,9 @@ export function TestsView(props: {
       await reload().catch(() => undefined)
       return r.ok
     } catch (err) {
-      setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err), env: env?.name, at: Date.now() } }))
+      // Refused as a scheduled run began, before this window heard of it: not the test's result.
+      if (errorText(err).includes(SCHEDULED_RUN_BUSY)) setError(SCHEDULED_RUN_BUSY)
+      else setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err), env: env?.name, at: Date.now() } }))
       return false
     } finally {
       setRunning((prev) => {
@@ -185,13 +189,20 @@ export function TestsView(props: {
     const runId = group?.id ?? suite.id
     const items = group ? inGroup(group.id) : inSuite(suite)
     const env = suite.environments?.find((e) => e.id === envChoice[suite.id])
+    // Marked running at once, so a second click can't start another run while the hold is asked for.
+    if (suiteStarting.current) return
+    suiteStarting.current = true
+    setSuiteRun({ runId, started: 0, done: 0, total: items.length, atOnce: Math.min(atOnceFor(suite), items.length) })
     setError('')
     // So a scheduled run waits for the whole suite, not only the test running now. Refused while one runs.
     try {
       await api.invoke('suites:hold', true)
     } catch (err) {
       setError(errorText(err))
+      setSuiteRun(null)
       return
+    } finally {
+      suiteStarting.current = false
     }
     stopSuite.current = false
     setSuiteResults(({ [runId]: _old, ...rest }) => rest)
