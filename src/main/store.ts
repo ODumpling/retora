@@ -1,9 +1,9 @@
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { isValidName, variableEnvName } from '../shared/checks'
+import { escapeTemplate, isValidName, variableEnvName } from '../shared/checks'
 import { isUnmet } from '../shared/requests'
-import { MAX_PARALLEL, type LastReplay, type Report, type ReportSummary, type SuiteVariable, type TestCase, type TestEnvironment, type TestGroup, type TestPlace, type TestSuite, type UploadFile } from '../shared/types'
+import { MAX_PARALLEL, type LastReplay, type Report, type ReportSummary, type Step, type SuiteVariable, type TestCase, type TestEnvironment, type TestGroup, type TestPlace, type TestSuite, type UploadFile } from '../shared/types'
 import { selectorUpdates } from '../shared/locators'
 import { formatBytes, MAX_UPLOAD_BYTES, safeFileName } from '../shared/uploads'
 import { renderReportHtml, requestsByStep } from './report'
@@ -38,19 +38,20 @@ export class Store {
     return randomUUID()
   }
 
+  /** Saves the test, its steps' `{{name}}`s read as this version reads them. */
   async saveTest(test: TestCase): Promise<void> {
     await mkdir(this.testsDir, { recursive: true })
-    await writeWhole(join(this.testsDir, `${safeId(test.id)}.json`), JSON.stringify(test, null, 2))
+    await writeWhole(join(this.testsDir, `${safeId(test.id)}.json`), JSON.stringify({ ...test, templates: TEMPLATES }, null, 2))
   }
 
   async getTest(id: string): Promise<TestCase> {
-    return JSON.parse(await readFile(join(this.testsDir, `${safeId(id)}.json`), 'utf8'))
+    return currentTemplates(JSON.parse(await readFile(join(this.testsDir, `${safeId(id)}.json`), 'utf8')))
   }
 
   async listTests(): Promise<TestCase[]> {
     const files = await readdir(this.testsDir).catch(() => [] as string[])
     const tests = await Promise.all(
-      files.filter((f) => f.endsWith('.json')).map(async (f) => JSON.parse(await readFile(join(this.testsDir, f), 'utf8')))
+      files.filter((f) => f.endsWith('.json')).map(async (f) => currentTemplates(JSON.parse(await readFile(join(this.testsDir, f), 'utf8'))))
     )
     return (tests as TestCase[]).sort((a, b) => b.createdAt - a.createdAt)
   }
@@ -486,6 +487,24 @@ function findSuite(suites: TestSuite[], id: string): TestSuite {
   const suite = suites.find((s) => s.id === id)
   if (!suite) throw new Error('That suite no longer exists.')
   return suite
+}
+
+/** How saved steps read `{{name}}`: 2 since suite variables, when typed text is filled in and backslashes before a name pair up. */
+const TEMPLATES = 2
+
+/**
+ * A test saved before suite variables, read so it replays as it did: its typed text was typed as it was, so it's
+ * escaped; a backslash before a value in a check was text, so it's doubled.
+ */
+export function currentTemplates(test: TestCase): TestCase {
+  if (test.templates === TEMPLATES) return test
+  const literalBackslashes = (t: string): string => t.replace(/(\\+)(?=\{\{\s*[A-Za-z_][\w-]*\s*\}\})/g, (s) => s + s)
+  const steps = test.steps.map((s): Step => {
+    if (s.type === 'fill' && !s.secret) return { ...s, value: escapeTemplate(s.value) }
+    if (s.type === 'check' || s.type === 'query') return { ...s, expected: literalBackslashes(s.expected) }
+    return s
+  })
+  return { ...test, steps, templates: TEMPLATES }
 }
 
 export interface VariableInput {

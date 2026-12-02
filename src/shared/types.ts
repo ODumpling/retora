@@ -291,6 +291,8 @@ export interface TestCase {
   noConsoleErrors?: boolean
   /** How the last replay went. Dropped when the steps are edited. */
   lastReplay?: LastReplay
+  /** How the steps read `{{name}}`; set when saved. Missing: saved before suite variables, and read as then. */
+  templates?: number
 }
 
 /** A test's last replay, kept with the test so it shows after the app restarts. */

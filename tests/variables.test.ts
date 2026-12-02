@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { validateEdit } from '../src/main/controller'
 import { fillValues } from '../src/main/replayer'
+import { Store } from '../src/main/store'
 import { escapeTemplate, fillTemplate, isValidName, linkValues, referencedNames, suiteValues, variableEnvName } from '../src/shared/checks'
 import type { Step, SuiteVariable, TestEdit } from '../src/shared/types'
 
@@ -65,6 +69,48 @@ describe('suite variables', () => {
 
   it('are read from RETORA_VAR_<NAME> by exported scripts', () => {
     expect(variableEnvName('login-email')).toBe('RETORA_VAR_LOGIN_EMAIL')
+  })
+})
+
+describe('tests saved before suite variables', () => {
+  it('replay as they did: typed text as it was, and a backslash before a value as text', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'retora-vars-'))
+    try {
+      const store = new Store(dir)
+      const steps: Step[] = [
+        { type: 'navigate', url: 'https://farm.example/', at: 0 },
+        { type: 'fill', selector: '#tpl', value: 'Dear {{first_name}}', at: 1 },
+        { type: 'fill', selector: '#pw', value: '{{x}}', secret: true, at: 2 },
+        { type: 'capture', selector: '#user', name: 'user', value: 'Ada', at: 3 },
+        { type: 'check', selector: '#path', expected: 'C:\\{{user}}', match: 'equals', at: 4 },
+        { type: 'query', query: 'select 1 where a = {{user}}', expected: '\\{{user}}', match: 'equals', at: 5 }
+      ]
+      const legacy = { id: 'old', name: 'Old', startUrl: 'https://farm.example/', browser: 'chrome', capture: { network: false, database: null }, createdAt: 1, steps }
+      await mkdir(join(dir, 'tests'), { recursive: true })
+      await writeFile(join(dir, 'tests', 'old.json'), JSON.stringify(legacy))
+      const read = await store.getTest('old')
+      expect(read.templates).toBe(2)
+      expect(read.steps.map((s) => ('value' in s ? s.value : 'expected' in s ? s.expected : ''))).toEqual([
+        '',
+        'Dear \\{{first_name}}',
+        '{{x}}',
+        'Ada',
+        'C:\\\\{{user}}',
+        '\\\\{{user}}'
+      ])
+      expect(read.steps[5]).toMatchObject({ query: 'select 1 where a = {{user}}' })
+      expect(fillTemplate((read.steps[1] as { value: string }).value, {}).text).toBe('Dear {{first_name}}')
+      expect(fillTemplate((read.steps[4] as { expected: string }).expected, { user: 'Ada' }).text).toBe('C:\\Ada')
+      expect((await store.listTests())[0]).toEqual(read)
+
+      // saved again, it's read as it is now, not escaped twice
+      await store.saveTest(read)
+      expect(await store.getTest('old')).toEqual(read)
+      await store.saveTest({ ...read, id: 'new', templates: undefined, steps: [steps[0], { ...steps[1], value: '{{email}}' } as Step] })
+      expect((await store.getTest('new')).steps[1]).toMatchObject({ value: '{{email}}' })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 
