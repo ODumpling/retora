@@ -235,12 +235,35 @@ describe('console errors', () => {
     await expect(again).rejects.toMatchObject({ stepIndex: 0, message: 'The page logged a console error: “Checkout failed”.' })
   })
 
+  it('names an error logged while it asks whether the page is still open', async () => {
+    const errors: ConsoleError[] = []
+    const s = fakeSession({ text: '£10' })
+    const send = s.send
+    s.send = async (method: string, params?: Record<string, unknown>) => {
+      if (method !== 'Page.getFrameTree') return send(method, params)
+      errors.push({ kind: 'console', text: 'Checkout failed', at: 0 })
+      throw new Error('Target closed')
+    }
+    const steps = [{ type: 'capture' as const, selector: '#total', name: 'total', value: '', at: 0 }]
+    await expect(replay(s, steps, { consoleErrors: { errors } })).rejects.toMatchObject({ message: 'The page logged a console error: “Checkout failed”.' })
+  })
+
+  it('counts a crashed page as an error', async () => {
+    const s = fakeSession()
+    const c = new ConsoleCapture(s)
+    await c.start()
+    s.fire('Inspector.targetCrashed', {})
+    expect(c.errors.map(({ at: _at, ...e }) => e)).toEqual([{ kind: 'exception', text: 'The page crashed.' }])
+  })
+
   it('takes a page that is slow to answer after the last step as still open', async () => {
     const s = fakeSession({ text: '£10' })
     const send = s.send
     s.send = (method: string, params?: Record<string, unknown>) => (method === 'Page.getFrameTree' ? new Promise(() => {}) : send(method, params))
     const steps = [{ type: 'capture' as const, selector: '#total', name: 'total', value: '', at: 0 }]
+    const started = Date.now()
     await expect(replay(s, steps, { consoleErrors: { errors: [] } })).resolves.toBeUndefined()
+    expect(Date.now() - started).toBeLessThan(2500) // the 1 s wait and at most half a second for the answer
   })
 
   it('fails the last step on an error logged just after it', async () => {

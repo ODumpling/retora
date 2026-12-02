@@ -57,6 +57,8 @@ export class ConsoleCapture {
       this.list = this.list.filter((e) => e.exceptionId === undefined || e.exceptionId !== p.exceptionId)
       this.unkept.delete(p.exceptionId)
     })
+    // A crashed page can't log what went wrong, and doesn't answer to show it's gone.
+    s.on('Inspector.targetCrashed', () => this.add('exception', 'The page crashed.'))
     // The page is gone, so its rejected promises can't be handled any more; and a new process reuses their ids.
     s.on('Runtime.executionContextsCleared', () => {
       this.list = this.list.map(({ exceptionId: _id, ...e }) => e)
@@ -64,6 +66,7 @@ export class ConsoleCapture {
       this.unkept.clear()
     })
     await s.send('Runtime.enable')
+    await s.send('Inspector.enable').catch(() => undefined)
   }
 
   /** What the page logged, errors that stay before rejected promises it may still handle. */

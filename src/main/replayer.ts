@@ -131,16 +131,24 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
         await sleep(CONSOLE_QUIET_MS)
         // With no error seen, the page must still be there, or it wasn't watched for the whole wait (a watched
         // replay's window can be closed). Asked of the tab, so a navigation or an open dialog doesn't fail it;
-        // a closed tab answers at once, so a busy one that's slow to answer is taken as still there.
+        // a closed tab answers at once, so a busy one that's slow to answer is taken as still there (a crash is logged).
         if (!consoleError()) {
+          let stopWaiting = (): void => {}
           const closed = await Promise.race([
-            session.send('Page.getFrameTree').then(
-              () => undefined,
-              (err: Error) => err
-            ),
-            sleep(CONSOLE_PROBE_MS).then(() => undefined)
+            Promise.resolve()
+              .then(() => session.send('Page.getFrameTree'))
+              .then(
+                () => undefined,
+                (err: Error) => err
+              ),
+            new Promise<undefined>((r) => {
+              const timer = setTimeout(() => r(undefined), CONSOLE_PROBE_MS)
+              stopWaiting = () => clearTimeout(timer)
+            })
           ])
-          if (closed) throw new StepError(i, `The page closed before Retora could check it logged no errors: ${closed.message}`)
+          stopWaiting()
+          // An error logged while it was asked is the one to name.
+          if (closed && !consoleError()) throw new StepError(i, `The page closed before Retora could check it logged no errors: ${closed.message}`)
         }
       }
       const logged = consoleError()
