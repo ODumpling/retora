@@ -3661,6 +3661,10 @@ describe('record → judge → replay in Chrome', () => {
     expect((await store.getTest(id)).steps[2]).toMatchObject({ ignore: [{ x: 0, y: 0, width: 50, height: 20 }] })
     await c.updateTest(id, { ...now, steps: now.steps.map((s, i) => (i === 2 ? { ...s, ignore: [{ x: 55, y: 0, width: 5, height: 5 }] } : s)) as Step[] })
     expect((await store.getTest(id)).steps[2]).not.toHaveProperty('ignore')
+    // a baseline that doesn't say its size (corrupt) leaves an edit's regions as they are
+    await store.saveBaseline(id, badgeBaseline, Buffer.alloc(40))
+    await c.updateTest(id, { ...now, steps: now.steps.map((s, i) => (i === 2 ? { ...s, ignore: [{ x: 1, y: 2, width: 3, height: 4 }] } : s)) as Step[] })
+    expect((await store.getTest(id)).steps[2]).toMatchObject({ ignore: [{ x: 1, y: 2, width: 3, height: 4 }] })
     site.look.color = '#0891b2'
   }, 180_000)
   it('pictures only what shows of an element a scrolling box clips, and hides scrollbars while it does', async () => {

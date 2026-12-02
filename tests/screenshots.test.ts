@@ -1,9 +1,10 @@
 import { PNG } from 'pngjs'
 import { describe, expect, it } from 'vitest'
 import { validateEdit } from '../src/main/controller'
+import { renderReportHtml } from '../src/main/report'
 import { compareShots, readPng } from '../src/main/screenshot'
 import { clipRegion, MAX_REGIONS, shotSummary, validRegions } from '../src/shared/screenshots'
-import type { Step, TestEdit } from '../src/shared/types'
+import type { Report, Step, TestEdit } from '../src/shared/types'
 
 /** A PNG of `w` × `h` pixels painted by `paint`. */
 const png = (w: number, h: number, paint: (x: number, y: number) => [number, number, number]): Buffer => {
@@ -107,5 +108,34 @@ describe('ignored regions of a screenshot check', () => {
     expect(() => shot([{ x: -1, y: 0, width: 1, height: 1 }])).toThrow('Step 2: Ignored region 1 isn’t a rectangle on the picture.')
     expect(() => shot([{ x: 0, y: 0, width: 1.5, height: 1 }])).toThrow('Step 2: Ignored region 1 isn’t a rectangle on the picture.')
     expect(() => shot(Array(MAX_REGIONS + 1).fill({ x: 0, y: 0, width: 1, height: 1 }))).toThrow(`Step 2: Ignore at most ${MAX_REGIONS} regions.`)
+  })
+
+  it('says in the report which regions a run left out, and which were off a smaller new picture', () => {
+    const b64 = (w: number, h: number): string => png(w, h, () => WHITE).toString('base64')
+    const report = (ignore: unknown, actual: string): Report => ({
+      id: 'r1',
+      testName: 'Badge',
+      source: 'replay',
+      browser: 'chrome',
+      startUrl: 'https://farm.example/',
+      qaNote: '',
+      steps: [
+        { type: 'navigate', url: 'https://farm.example/', at: 1 },
+        { type: 'screenshot', selector: '#badge', baseline: 'b1', viewport: { width: 1280, height: 800, scale: 1 }, threshold: 0, ignore, at: 2, result: { ok: false, diff: 1, note: 'The picture is 10×10 pixels, but the baseline is 100×100.' } } as Step
+      ],
+      shots: { 1: { baseline: b64(100, 100), actual, diff: b64(100, 100) } },
+      failedStepIndex: 1,
+      createdAt: 0
+    })
+    const near = { x: 0, y: 0, width: 5, height: 5 }
+    const far = { x: 50, y: 50, width: 10, height: 10 }
+    const one = renderReportHtml(report([near, far], b64(10, 10)))
+    expect(one).toContain('1 region ignored: what shows there doesn’t count. 1 other region is off the new picture, so it didn’t apply.')
+    expect(one).toContain('alt="Actual picture, step 2, 1 region outlined as ignored"')
+    const none = renderReportHtml(report([far, far], b64(10, 10)))
+    expect(none).toContain('<p class="muted">The check’s 2 regions are off the new picture, so they didn’t apply.</p>')
+    expect(none).not.toContain('class="ign"')
+    expect(none).toContain('alt="Baseline picture, step 2"')
+    expect(renderReportHtml(report([near, far], b64(100, 100)))).toContain('2 regions ignored: what shows there doesn’t count.</p>')
   })
 })

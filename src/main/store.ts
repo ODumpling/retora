@@ -342,6 +342,8 @@ export class Store {
         const png = await readFile(this.baselineFile(id, s.baseline)).catch(() => undefined)
         if (!png || png.length < 24) continue
         const size = pngSize(png)
+        // A picture that doesn't say its size (corrupt) leaves the regions as they are.
+        if (!(size.width > 0 && size.height > 0)) continue
         const kept = s.ignore.flatMap((r) => clipRegion(r, size) ?? [])
         if (kept.length) s.ignore = kept
         else delete s.ignore

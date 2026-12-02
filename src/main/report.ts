@@ -226,12 +226,18 @@ function shotsHtml(r: Report, index: number): string {
       ? `<p class="muted">If the change is expected, use “Accept step ${index + 1} as new baseline” on this report in Retora’s Reports tab.</p>`
       : ''
   const ignore = step?.type === 'screenshot' ? (step.ignore ?? []) : []
-  const ignored = ignore.length
-    ? `<p class="muted"><span class="ign-key" aria-hidden="true"></span> ${regionCount(ignore.length)} ignored: what shows there doesn’t count.</p>`
-    : ''
   // Outlined where the run left them out: where both pictures have them, if the size changed.
   const sizes = [shots.baseline, shots.actual].flatMap((p) => (p ? (pictureSize(p) ?? []) : []))
   const compared = sizes.length ? { width: Math.min(...sizes.map((s) => s.width)), height: Math.min(...sizes.map((s) => s.height)) } : undefined
+  const left = compared ? ignore.filter((r) => clipRegion(r, compared)).length : 0
+  const off = ignore.length - left
+  // Regions wholly off a smaller new picture didn't apply in this run.
+  const offText = !off
+    ? ''
+    : `${left ? ` ${off} other region${off === 1 ? ' is' : 's are'}` : `The check’s ${off === 1 ? 'region is' : `${off} regions are`}`} off the new picture, so ${off === 1 ? 'it' : 'they'} didn’t apply.`
+  const ignored = ignore.length
+    ? `<p class="muted">${left ? `<span class="ign-key" aria-hidden="true"></span> ${regionCount(left)} ignored: what shows there doesn’t count.` : ''}${offText}</p>`
+    : ''
   return `<div class="shots">${pics
     .map(([label, data]) => {
       const outlined = compared ? regionsHtml(ignore, data!, compared) : []

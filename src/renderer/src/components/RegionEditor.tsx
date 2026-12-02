@@ -55,7 +55,7 @@ export function RegionEditor({
     <div className={cn('flex flex-col gap-1.5', className)}>
       <div className="max-h-96 max-w-full self-start overflow-auto rounded border bg-card">
         <div
-          className={cn('relative w-fit max-w-full select-none', !disabled && !full && 'cursor-crosshair touch-none')}
+          className={cn('relative w-fit max-w-full overflow-hidden select-none', !disabled && !full && 'cursor-crosshair touch-none')}
           onPointerDown={(e) => {
             if (disabled || full || e.button !== 0) return
             e.preventDefault()
@@ -88,11 +88,17 @@ export function RegionEditor({
             // Sized before it loads, so it can be drawn on straight away.
             style={{ width: width * zoom, aspectRatio: `${width} / ${height}` }}
           />
-          {regions.map((r, i) => (
-            <span key={i} className="shot-region pointer-events-none absolute" style={place(r)} aria-hidden="true">
-              <span className="absolute top-0 left-0 bg-[#2563eb] px-1 font-mono text-[10px] leading-4 text-white">{i + 1}</span>
-            </span>
-          ))}
+          {regions.map((region, i) => {
+            // As far as it's on the picture: one drawn on a larger baseline may reach past this one.
+            const r = clipRegion(region, { width, height })
+            return (
+              r && (
+                <span key={i} className="shot-region pointer-events-none absolute" style={place(r)} aria-hidden="true">
+                  <span className="absolute top-0 left-0 bg-[#2563eb] px-1 font-mono text-[10px] leading-4 text-white">{i + 1}</span>
+                </span>
+              )
+            )
+          })}
           {drawn && <span className="shot-region pointer-events-none absolute" style={place(drawn)} aria-hidden="true" />}
         </div>
       </div>
