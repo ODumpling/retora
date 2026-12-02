@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle } from '../src/main/browsers'
 import { Controller, maskSecrets, normalizeUrl, validateEdit } from '../src/main/controller'
 import { Recorder } from '../src/main/recorder'
-import { renderReportHtml, requestsByStep, videoTimeline } from '../src/main/report'
+import { consoleErrorsByStep, renderReportHtml, requestsByStep, videoTimeline } from '../src/main/report'
 import { replay, StepError } from '../src/main/replayer'
 import { Screencast } from '../src/main/screencast'
 import { Store } from '../src/main/store'
@@ -967,6 +967,57 @@ describe('record → judge → replay in Chrome', () => {
       ]
     })
     expect(steps[1]).toEqual({ type: 'click', selector: '#go', at: 1, fallbacks: [fallbacks[0]] })
+  })
+
+  it('fails a replay on console errors when the test checks for them, and lists them in the report', async () => {
+    const c = controller()
+    const basket = {
+      id: Store.newId(),
+      name: 'Add to basket',
+      startUrl: site.url + 'basket',
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate', url: site.url + 'basket', at: 0 },
+        { type: 'click', selector: '#add', at: 0 },
+        { type: 'check', selector: '#count', expected: '1 item', match: 'equals', at: 0 }
+      ] as Step[]
+    }
+    await store.saveTest(basket)
+    // off by default: the page works, so the replay passes
+    expect(await c.replayTest(basket.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+
+    const edit = { name: basket.name, startUrl: basket.startUrl, browser: basket.browser, steps: basket.steps }
+    expect(await c.updateTest(basket.id, { ...edit, noConsoleErrors: true })).toMatchObject({ noConsoleErrors: true })
+    const r = await c.replayTest(basket.id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 1 })
+    expect(r.error).toBe('The page threw an uncaught exception: “TypeError: basket.total is undefined”.')
+    const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.consoleErrors).toEqual([
+      { kind: 'exception', text: expect.stringMatching(/^TypeError: basket.total is undefined/), source: site.url + 'basket:5', at: expect.any(Number) }
+    ])
+    expect(consoleErrorsByStep(report).map((e) => e.step)).toEqual([1])
+    const html = renderReportHtml(report)
+    expect(html).toContain('Console errors (1)')
+    expect(html).toContain('TypeError: basket.total is undefined')
+    expect((await store.getTest(basket.id)).lastReplay).toMatchObject({ ok: false, failedStepIndex: 1 })
+
+    // a console.error while the page loads fails the first step
+    const noisy = { ...basket, id: Store.newId(), name: 'Prices', startUrl: site.url + 'noisy', noConsoleErrors: true, steps: [{ type: 'navigate', url: site.url + 'noisy', at: 0 }] as Step[] }
+    await store.saveTest(noisy)
+    expect(await c.replayTest(noisy.id)).toMatchObject({
+      ok: false,
+      failedStepIndex: 0,
+      error: 'The page logged a console error: “Could not load prices 503”.'
+    })
+
+    // a page without errors passes, and turning the check off drops it
+    const shop = { ...noisy, id: Store.newId(), name: 'Shop', startUrl: site.url + 'shop', steps: [{ type: 'navigate', url: site.url + 'shop', at: 0 }] as Step[] }
+    await store.saveTest(shop)
+    expect(await c.replayTest(shop.id)).toEqual({ ok: true })
+    expect(await c.updateTest(basket.id, edit)).not.toHaveProperty('noConsoleErrors')
+    expect(await c.replayTest(basket.id)).toMatchObject({ ok: true })
   })
 
   it('replays a suite’s test against one of its environments', async () => {

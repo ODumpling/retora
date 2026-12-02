@@ -1,0 +1,107 @@
+import { EventEmitter } from 'node:events'
+import { describe, expect, it } from 'vitest'
+import type { CdpSession } from '../src/main/cdp'
+import { ConsoleCapture, consoleFailure } from '../src/main/console'
+import { replay } from '../src/main/replayer'
+import type { ConsoleError } from '../src/shared/types'
+
+/** A CDP session whose events the test fires; Runtime.evaluate answers `value`. */
+function fakeSession(value: unknown = null): CdpSession & { fire(event: string, params: unknown): void } {
+  const events = new EventEmitter()
+  return {
+    send: async (method: string) => (method === 'Runtime.evaluate' ? { result: { value } } : {}),
+    on: (event, listener) => void events.on(event, listener),
+    fire: (event, params) => void events.emit(event, params)
+  } as CdpSession & { fire(event: string, params: unknown): void }
+}
+
+const logged = (type: string, ...args: unknown[]) => ({ type, args, stackTrace: { callFrames: [{ url: 'https://shop.test/app.js', lineNumber: 11 }] } })
+
+describe('console errors', () => {
+  it('collects console.error, failed asserts and uncaught exceptions, as DevTools prints them', async () => {
+    const s = fakeSession()
+    const c = new ConsoleCapture(s, (t) => t.replaceAll('hunter2', '••••••'))
+    await c.start()
+    s.fire('Runtime.consoleAPICalled', logged('log', { type: 'string', value: 'fine' }))
+    s.fire('Runtime.consoleAPICalled', logged('warning', { type: 'string', value: 'meh' }))
+    s.fire(
+      'Runtime.consoleAPICalled',
+      logged('error', { type: 'string', value: 'Checkout failed' }, {
+        type: 'object',
+        description: 'Object',
+        preview: { properties: [{ name: 'status', type: 'number', value: '500' }, { name: 'code', type: 'string', value: 'E_PAY' }] }
+      })
+    )
+    s.fire('Runtime.consoleAPICalled', logged('assert', { type: 'string', value: 'total matches' }))
+    s.fire('Runtime.consoleAPICalled', logged('assert', { type: 'string', value: 'console.assert' }))
+    s.fire(
+      'Runtime.consoleAPICalled',
+      logged('error', { type: 'string', value: '%cFailed to load %s (%d%%)' }, { type: 'string', value: 'color:red' }, { type: 'string', value: '/api/cart' }, { type: 'number', value: 50.5 }, {
+        type: 'object',
+        subtype: 'array',
+        preview: { overflow: true, properties: [{ name: '0', type: 'number', value: '1' }, { name: '1', type: 'string', value: 'two' }] }
+      })
+    )
+    s.fire('Runtime.consoleAPICalled', logged('error', { type: 'object', subtype: 'regexp', description: '/x/g', preview: { properties: [{ name: 'lastIndex', type: 'number', value: '0' }] } }))
+    s.fire('Runtime.consoleAPICalled', logged('error'))
+    s.fire('Runtime.consoleAPICalled', logged('error', { type: 'string', value: 'Login with hunter2 failed' }))
+    s.fire('Runtime.exceptionThrown', {
+      exceptionDetails: { exceptionId: 1, text: 'Uncaught', url: 'https://shop.test/app.js', lineNumber: 4, exception: { type: 'object', subtype: 'error', description: 'TypeError: x is undefined\n    at app.js:5' } }
+    })
+    expect(c.errors.map(({ at: _at, ...e }) => e)).toEqual([
+      { kind: 'console', text: 'Checkout failed {status: 500, code: "E_PAY"}', source: 'https://shop.test/app.js:12' },
+      { kind: 'console', text: 'Assertion failed: total matches', source: 'https://shop.test/app.js:12' },
+      { kind: 'console', text: 'Assertion failed', source: 'https://shop.test/app.js:12' },
+      { kind: 'console', text: 'Failed to load /api/cart (50%) [1, "two", …]', source: 'https://shop.test/app.js:12' },
+      { kind: 'console', text: '/x/g', source: 'https://shop.test/app.js:12' },
+      { kind: 'console', text: '(no message)', source: 'https://shop.test/app.js:12' },
+      { kind: 'console', text: 'Login with •••••• failed', source: 'https://shop.test/app.js:12' },
+      { kind: 'exception', text: 'TypeError: x is undefined\n    at app.js:5', source: 'https://shop.test/app.js:5' }
+    ])
+  })
+
+  it('forgets a rejected promise the page handles after all', async () => {
+    const s = fakeSession()
+    const c = new ConsoleCapture(s)
+    await c.start()
+    s.fire('Runtime.exceptionThrown', { exceptionDetails: { exceptionId: 7, text: 'Uncaught (in promise)', exception: { type: 'string', value: 'nope' } } })
+    expect(c.errors).toHaveLength(1)
+    s.fire('Runtime.exceptionRevoked', { reason: 'Handler added to rejected promise', exceptionId: 7 })
+    expect(c.errors).toEqual([])
+  })
+
+  it('names the first error on one line', () => {
+    const e = (text: string, kind: ConsoleError['kind'] = 'console'): ConsoleError => ({ kind, text, at: 0 })
+    expect(consoleFailure([e('\nFailed to save\nretrying')])).toBe('The page logged a console error: “Failed to save”.')
+    expect(consoleFailure([e('TypeError: boom\n  at x', 'exception'), e('more')])).toBe('The page threw an uncaught exception: “TypeError: boom” (and 1 more).')
+  })
+
+  it('names a logged error when a step fails for another reason', async () => {
+    const errors: ConsoleError[] = []
+    const steps = [{ type: 'check' as const, selector: '#total', expected: 'Complete', match: 'contains' as const, at: 0 }]
+    const run = replay(fakeSession(null), steps, { checkTimeoutMs: 300, consoleErrors: { errors } })
+    errors.push({ kind: 'console', text: 'checkout request failed', at: 0 })
+    await expect(run).rejects.toMatchObject({
+      stepIndex: 0,
+      message: 'Expected #total to show “Complete”, but it was empty or missing. The page logged a console error: “checkout request failed”.'
+    })
+  })
+
+  it('doesn’t retry a step that failed after the page logged an error', async () => {
+    const errors: ConsoleError[] = []
+    const steps = [{ type: 'check' as const, selector: '#total', expected: 'Complete', match: 'contains' as const, at: 0 }]
+    const retried: number[] = []
+    const run = replay(fakeSession(null), steps, { checkTimeoutMs: 300, retryFailedSteps: true, onRetry: (i) => retried.push(i), consoleErrors: { errors } })
+    errors.push({ kind: 'exception', text: 'TypeError: total is undefined', at: 0 })
+    await expect(run).rejects.toMatchObject({ stepIndex: 0, message: expect.stringContaining('The page threw an uncaught exception') })
+    expect(retried).toEqual([])
+  })
+
+  it('fails the last step on an error logged just after it', async () => {
+    const errors: ConsoleError[] = []
+    const steps = [{ type: 'capture' as const, selector: '#total', name: 'total', value: '', at: 0 }]
+    const run = replay(fakeSession('£10'), steps, { consoleErrors: { errors } })
+    setTimeout(() => errors.push({ kind: 'console', text: 'late', at: 0 }), 200)
+    await expect(run).rejects.toMatchObject({ stepIndex: 0, message: 'The page logged a console error: “late”.' })
+  })
+})

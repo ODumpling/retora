@@ -151,6 +151,8 @@ export interface TestCase {
   steps: Step[]
   capture: CaptureOptions
   createdAt: number
+  /** Fail a replay if the page logs a console error or throws an uncaught exception. */
+  noConsoleErrors?: boolean
   /** How the last replay went. Dropped when the steps are edited. */
   lastReplay?: LastReplay
 }
@@ -180,6 +182,17 @@ export interface NetworkEntry {
   failed?: string
 }
 
+/** Something the page logged as an error during a replay. */
+export interface ConsoleError {
+  /** A `console.error` call, or an exception the page didn't catch. */
+  kind: 'console' | 'exception'
+  text: string
+  /** Where it came from, such as https://shop.example/app.js:12. */
+  source?: string
+  /** When it was logged (Retora's clock, like step times). */
+  at: number
+}
+
 export interface DbSnapshot {
   query: string
   rows?: Record<string, unknown>[]
@@ -205,6 +218,8 @@ export interface Report {
   /** Screencast of the run; written to report.html only. Unreached replay steps have `at: 0`. */
   frames?: Frame[]
   network?: NetworkEntry[]
+  /** Errors the page logged; present when the test checks for them. */
+  consoleErrors?: ConsoleError[]
   database?: DbSnapshot[]
   createdAt: number
 }
@@ -259,6 +274,7 @@ export interface TestEdit {
   startUrl: string
   browser: BrowserKind
   steps: Step[]
+  noConsoleErrors?: boolean
 }
 
 export interface ReplayRequest {

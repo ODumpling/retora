@@ -7,7 +7,9 @@ import { api, errorText } from '@/lib/app'
 import { endGroup, historyKey, record, redo, startHistory, undo } from '@/lib/history'
 import { ErrorText, Field, StepTag } from '@/components/common'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { BrowserPicker } from './NewRecording'
@@ -19,6 +21,7 @@ interface Draft {
   name: string
   startUrl: string
   browser: BrowserKind
+  noConsoleErrors: boolean
   /** Rows keep their key when moved, so inputs keep focus. */
   rows: { key: number; step: Step }[]
 }
@@ -34,17 +37,19 @@ export function TestEditor(props: {
   const { test, onClose, onSaved, onState } = props
   // Every edit goes on an undo history, which lasts until the editor closes (on save, too).
   const [history, setHistory] = useState(() =>
-    startHistory<Draft>({ name: test.name, startUrl: test.startUrl, browser: test.browser, rows: test.steps.map((step, key) => ({ key, step })) })
+    startHistory<Draft>({ name: test.name, startUrl: test.startUrl, browser: test.browser, noConsoleErrors: !!test.noConsoleErrors, rows: test.steps.map((step, key) => ({ key, step })) })
   )
-  const { name, startUrl, browser, rows } = history.present
+  const { name, startUrl, browser, noConsoleErrors, rows } = history.present
   /** Applies an edit. Edits in a row with the same `group` (typing into one field) undo together. */
   const change = (fn: (d: Draft) => Draft, group?: string): void => setHistory((h) => record(h, fn(h.present), group))
   const section = useRef<HTMLElement>(null)
   const steps = rows.map((r) => r.step)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const edit: TestEdit = { name, startUrl, browser, steps }
-  const dirty = JSON.stringify(edit) !== JSON.stringify({ name: test.name, startUrl: test.startUrl, browser: test.browser, steps: test.steps })
+  const edit: TestEdit = { name, startUrl, browser, steps, noConsoleErrors }
+  const dirty =
+    JSON.stringify(edit) !==
+    JSON.stringify({ name: test.name, startUrl: test.startUrl, browser: test.browser, steps: test.steps, noConsoleErrors: !!test.noConsoleErrors })
   useEffect(() => {
     onState({ dirty, saving })
   }, [dirty, saving, onState])
@@ -156,6 +161,10 @@ export function TestEditor(props: {
             <span className="text-[13px] font-semibold">Browser</span>
             <BrowserPicker value={browser} onChange={(b) => change((d) => ({ ...d, browser: b }))} />
           </div>
+          <Label className="font-normal @3xl:col-span-3">
+            <Checkbox checked={noConsoleErrors} onCheckedChange={(c) => change((d) => ({ ...d, noConsoleErrors: c === true }))} />
+            Fail if the page logs a console error or throws an uncaught exception
+          </Label>
         </div>
         <Panel
           title={

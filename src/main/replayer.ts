@@ -11,8 +11,9 @@ import {
   type Vars
 } from '../shared/checks'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS } from '../shared/steps'
-import type { CheckResult, Locator, Step } from '../shared/types'
+import type { CheckResult, ConsoleError, Locator, Step } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
+import { consoleFailure } from './console'
 import { findExpression, type Control } from './locatorKit'
 
 /** What a capture read, or how a check went. */
@@ -23,6 +24,8 @@ export interface ReplayOptions {
   timeoutMs?: number
   /** How long a check waits for the page to show the expected text. A check's own `waitMs` overrides it. */
   checkTimeoutMs?: number
+  /** Errors the page has logged; given when the test fails on them. The replay stops at the step during which one is logged. */
+  consoleErrors?: { readonly errors: ConsoleError[] }
   onStep?: (index: number, step: Step) => void
   /** Called for each capture and check, including a check that fails. */
   onOutcome?: (index: number, outcome: StepOutcome) => void
@@ -51,6 +54,9 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 /** How long a retried step waits before its second try, giving a flaky page a moment. */
 export const RETRY_DELAY_MS = 500
 
+/** How long a replay that fails on console errors waits after the last step for one to arrive. */
+export const CONSOLE_QUIET_MS = 1000
+
 /**
  * Replays recorded steps through CDP. Throws StepError on the first failing step;
  * with `retryFailedSteps`, a step fails only if its second try fails too, unless a retry can't change it.
@@ -59,6 +65,10 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
   const defaultTimeoutMs = opts.timeoutMs ?? DEFAULT_WAIT_MS
   const defaultCheckTimeoutMs = opts.checkTimeoutMs ?? DEFAULT_CHECK_WAIT_MS
   const vars: Vars = {}
+  const consoleError = (): string | undefined => {
+    const errors = opts.consoleErrors?.errors
+    return errors?.length ? consoleFailure(errors) : undefined
+  }
   await session.send('Page.enable')
   await session.send('Runtime.enable')
   const attempt = async (i: number, step: Step, found: Found): Promise<void> => {
@@ -90,21 +100,32 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
     // Which backup found the element, if any; the step's last lookup counts.
     let lastVia: number | undefined
     const found: Found = (via) => (lastVia = via)
+    // A step that fails may have been broken by an error the page logged; name it, and don't retry, as a retry can't unlog it.
+    const failure = (err: unknown): StepError => {
+      const logged = consoleError()
+      return new StepError(i, logged ? `${(err as Error).message} ${logged}` : (err as Error).message)
+    }
     try {
       await attempt(i, step, found)
     } catch (err) {
-      if (!opts.retryFailedSteps || err instanceof Definite) throw new StepError(i, (err as Error).message)
+      if (!opts.retryFailedSteps || err instanceof Definite || consoleError()) throw failure(err)
       await sleep(RETRY_DELAY_MS)
       opts.onRetry?.(i, (err as Error).message)
       lastVia = undefined
       try {
         await attempt(i, step, found)
       } catch (again) {
-        throw new StepError(i, (again as Error).message)
+        throw failure(again)
       }
     } finally {
       const loc = lastVia === undefined ? undefined : step.fallbacks?.[lastVia]
       if (loc) opts.onFoundBy?.(i, loc)
+    }
+    if (opts.consoleErrors) {
+      // An error caused by the last action may arrive a moment after it.
+      if (i === steps.length - 1 && !consoleError()) await sleep(CONSOLE_QUIET_MS)
+      const logged = consoleError()
+      if (logged) throw new StepError(i, logged)
     }
   }
 }

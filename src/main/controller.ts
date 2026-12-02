@@ -3,6 +3,7 @@ import { MAX_WAIT_MS, stepList } from '../shared/steps'
 import type {
   BrowserKind,
   CaptureOptions,
+  ConsoleError,
   LastReplay,
   Locator,
   NewCheckStep,
@@ -22,6 +23,7 @@ import type {
 import { cleanLocators } from '../shared/locators'
 import type { BrowserHandle, LaunchOptions } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
+import { ConsoleCapture } from './console'
 import { snapshotDatabase } from './db'
 import { exportScript, isScriptLanguage, scriptFileName, type ScriptLanguage } from './exportScript'
 import { NetworkCapture } from './network'
@@ -351,6 +353,7 @@ export class Controller {
     this.replaying = true
     let handle: BrowserHandle | undefined
     let network: NetworkCapture | undefined
+    let consoleErrors: ConsoleCapture | undefined
     let screencast: Screencast | undefined
     const startedAt: number[] = []
     const outcomes: StepOutcome[] = []
@@ -386,6 +389,8 @@ export class Controller {
         }),
         session: handle?.session,
         network,
+        // Missing when the browser never got to the page, so the report doesn't claim it logged nothing.
+        consoleErrors: consoleErrors?.errors,
         screencast,
         capture: test.capture
       })
@@ -397,8 +402,14 @@ export class Controller {
         network = new NetworkCapture(handle.session)
         await network.start()
       }
+      if (test.noConsoleErrors) {
+        const capture = new ConsoleCapture(handle.session, (text) => maskTypedPasswords(text, test.steps))
+        await capture.start()
+        consoleErrors = capture
+      }
       await replay(handle.session, test.steps, {
         retryFailedSteps,
+        consoleErrors,
         onStep: (index) => {
           startedAt[index] = Date.now()
           screencast?.pin()
@@ -484,6 +495,7 @@ export class Controller {
     passed?: boolean
     session?: CdpSession
     network?: NetworkCapture
+    consoleErrors?: ConsoleError[]
     screencast?: Screencast
     capture: CaptureOptions
   }): Promise<Report> {
@@ -521,6 +533,7 @@ export class Controller {
             responseHeaders: e.responseHeaders && redactHeaders(e.responseHeaders)
           }))
         : undefined,
+      ...(o.consoleErrors ? { consoleErrors: o.consoleErrors } : {}),
       database: o.capture.database ? await snapshotDatabase(o.capture.database) : undefined,
       createdAt: Date.now()
     }
@@ -566,7 +579,7 @@ const MATCHES = ['contains', 'equals', 'excludes'] as const
  * Checks an edited test and keeps only the fields each step type has. The first step opens
  * the start URL; captures must come before the checks that use them.
  */
-export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps'> {
+export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors'> {
   const name = String(edit.name ?? '').trim()
   if (!name) throw new Error('Give the test a name.')
   const startUrl = normalizeUrl(String(edit.startUrl ?? ''))
@@ -627,7 +640,7 @@ export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl'
     })()
     return wait === undefined ? fields : { ...fields, waitMs: wait }
   })
-  return { name, startUrl, browser: edit.browser, steps }
+  return { name, startUrl, browser: edit.browser, steps, ...(edit.noConsoleErrors === true ? { noConsoleErrors: true } : {}) }
 }
 
 /** A step's own wait time, in whole ms; undefined to use the default. */
