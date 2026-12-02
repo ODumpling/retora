@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, TestEdit, TestPlace } from '../shared/types'
 import { launchBrowser } from './browsers'
+import { parseCliArgs, runCli, type CliCommand } from './cli'
 import { Controller } from './controller'
 import { testDatabase } from './db'
 import { SCRIPT_LANGUAGES, type ScriptLanguage } from './exportScript'
@@ -11,6 +12,10 @@ import { Store } from './store'
 
 let mainWindow: BrowserWindow | null = null
 let controller: Controller
+/** `retora run <test>`: replay a test headless, print the result and exit, with no window. */
+const cli = parseCliArgs(process.argv.slice(1), !!process.defaultApp)
+// Keep Chromium's own log lines out of the command's output.
+if (cli) app.commandLine.appendSwitch('log-level', '3')
 
 const emit = (channel: string, payload?: unknown): void => mainWindow?.webContents.send(channel, payload)
 
@@ -36,6 +41,8 @@ function createWindow(): void {
 app.whenReady().then(() => {
   const store = new Store(process.env.RETORA_DATA_DIR ?? join(app.getPath('userData'), 'data'))
   controller = new Controller(store, (kind, opts) => launchBrowser(kind, launchInApp, opts), emit)
+  registerInAppBrowserIpc()
+  if (cli) return runFromCommandLine(cli, store)
 
   ipcMain.handle('tests:list', () => store.listTests())
   ipcMain.handle('tests:rename', (_e, req: { id: string; name: string }) => store.renameTest(req.id, req.name))
@@ -86,7 +93,6 @@ app.whenReady().then(() => {
   ipcMain.handle('record:resume', () => controller.resumeRecording())
   ipcMain.handle('replay:run', (_e, req: ReplayRequest) => controller.replayTest(req.id, { visible: req.visible, environmentId: req.environmentId }))
   ipcMain.handle('db:test', (_e, cfg: DbConfig) => testDatabase(cfg))
-  registerInAppBrowserIpc()
 
   createWindow()
   app.on('activate', () => {
@@ -95,5 +101,24 @@ app.whenReady().then(() => {
 })
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
+  // From the command line, the app exits once the replay is done, not when its hidden browser closes.
+  if (process.platform !== 'darwin' && !cli) app.quit()
 })
+
+async function runFromCommandLine(cmd: CliCommand, store: Store): Promise<void> {
+  app.dock?.hide()
+  const code = await runCli(cmd, {
+    listTests: () => store.listTests(),
+    replayTest: (id) => controller.replayTest(id),
+    reportPath: (id) => store.reportHtmlPath(id),
+    out: (line) => void process.stdout.write(`${line}\n`),
+    err: (line) => void process.stderr.write(`${line}\n`)
+  }).catch((err: Error) => {
+    process.stderr.write(`${err.message}\n`)
+    return 2
+  })
+  // Output to a pipe can still be queued; let it drain before the app exits.
+  const flush = (stream: NodeJS.WriteStream): Promise<void> => new Promise((resolve) => stream.write('', () => resolve()))
+  await Promise.all([flush(process.stdout), flush(process.stderr)])
+  app.exit(code)
+}

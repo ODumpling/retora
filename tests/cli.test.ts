@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest'
+import { findTest, parseCliArgs, runCli, USAGE, type CliDeps } from '../src/main/cli'
+import type { ReplayResult, TestCase } from '../src/shared/types'
+
+const test = (id: string, name: string): TestCase => ({
+  id,
+  name,
+  startUrl: 'https://farm.example/',
+  browser: 'chrome',
+  steps: [{ type: 'navigate', url: 'https://farm.example/', at: 0 }],
+  capture: { network: false, database: null },
+  createdAt: 0
+})
+
+describe('parseCliArgs', () => {
+  it('opens the window without run', () => {
+    expect(parseCliArgs([])).toBeNull()
+    expect(parseCliArgs(['-psn_0_12345'])).toBeNull()
+    expect(parseCliArgs(['.'], true)).toBeNull()
+  })
+  it('reads run and the test, skipping switches and the app path', () => {
+    expect(parseCliArgs(['run', 'Buy a mug'])).toEqual({ command: 'run', test: 'Buy a mug', options: [] })
+    expect(parseCliArgs(['--inspect=0', '.', 'run', 'Buy a mug'], true)).toEqual({ command: 'run', test: 'Buy a mug', options: [] })
+    expect(parseCliArgs(['run', 'Buy', 'a', 'mug'])).toEqual({ command: 'run', test: 'Buy a mug', options: [] })
+    expect(parseCliArgs(['run'])).toEqual({ command: 'run', test: '', options: [] })
+  })
+  it('does not take a test named run, or the app path, as the command', () => {
+    expect(parseCliArgs(['Buy a mug', 'run'])).toBeNull()
+    expect(parseCliArgs(['run'], true)).toBeNull()
+  })
+  it('keeps options after run apart from the test', () => {
+    expect(parseCliArgs(['run', '--suite', 'Farm', 'Buy - a mug'])).toEqual({ command: 'run', test: 'Farm Buy - a mug', options: ['--suite'] })
+  })
+})
+
+describe('findTest', () => {
+  const tests = [test('a1', 'Buy a mug'), test('b2', 'Log in'), test('c3', 'Log in'), test('d4', 'log out')]
+  it('finds by id, then exact name, then name in any case', () => {
+    expect(findTest(tests, 'b2').id).toBe('b2')
+    expect(findTest(tests, 'Buy a mug').id).toBe('a1')
+    expect(findTest(tests, 'LOG OUT').id).toBe('d4')
+  })
+  it('asks for an id when a name is shared', () => {
+    expect(() => findTest(tests, 'Log in')).toThrow(/2 tests are named “Log in”[\s\S]*b2[\s\S]*c3/)
+  })
+  it('says when nothing matches', () => {
+    expect(() => findTest(tests, 'Nope')).toThrow('No saved test is named “Nope” or has that id.')
+  })
+})
+
+describe('runCli', () => {
+  const run = async (query: string, result: ReplayResult | Error, options: string[] = []) => {
+    const out: string[] = []
+    const err: string[] = []
+    const replayed: string[] = []
+    const deps: CliDeps = {
+      listTests: async () => [test('a1', 'Buy a mug')],
+      replayTest: async (id) => {
+        replayed.push(id)
+        if (result instanceof Error) throw result
+        return result
+      },
+      reportPath: (id) => `/data/reports/${id}/report.html`,
+      out: (l) => out.push(l),
+      err: (l) => err.push(l)
+    }
+    const code = await runCli({ command: 'run', test: query, options }, deps)
+    return { code, out, err, replayed }
+  }
+
+  it('exits 0 when the test passes', async () => {
+    const r = await run('Buy a mug', { ok: true, checks: { passed: 2, total: 2 } })
+    expect(r).toEqual({ code: 0, out: ['Replaying “Buy a mug”…', 'Passed (2 of 2 checks passed).'], err: [], replayed: ['a1'] })
+  })
+  it('exits 1 and prints the report when it fails', async () => {
+    const r = await run('a1', { ok: false, error: 'Expected “£100” but saw “£120”', failedStepIndex: 3, reportId: 'r9', checks: { passed: 0, total: 1 } })
+    expect(r.code).toBe(1)
+    expect(r.out).toEqual([
+      'Replaying “Buy a mug”…',
+      'Failed at step 4 (0 of 1 checks passed): Expected “£100” but saw “£120”',
+      'Report: /data/reports/r9/report.html'
+    ])
+  })
+  it('prints the report of a pass that needed a retry', async () => {
+    const r = await run('Buy a mug', { ok: true, retried: [1], reportId: 'r7', checks: { passed: 1, total: 1 } })
+    expect(r.code).toBe(0)
+    expect(r.out.slice(1)).toEqual(['Passed after retrying step 2 (1 of 1 checks passed).', 'Report: /data/reports/r7/report.html'])
+  })
+  it('says which steps were retried when it fails', async () => {
+    const r = await run('Buy a mug', { ok: false, error: 'Gone', failedStepIndex: 3, retried: [1, 3], reportId: 'r8' })
+    expect(r.code).toBe(1)
+    expect(r.out[1]).toBe('Failed at step 4 after a retry: Gone · step 2 passed on a retry')
+  })
+  it('exits 2 without replaying for an unknown option', async () => {
+    expect(await run('Buy a mug', { ok: true }, ['--suite'])).toMatchObject({ code: 2, err: [`Unknown option --suite.\n${USAGE}`], replayed: [] })
+  })
+  it('exits 2 without replaying when the test is missing or not given', async () => {
+    expect(await run('Nope', { ok: true })).toMatchObject({ code: 2, err: ['No saved test is named “Nope” or has that id.'], replayed: [] })
+    expect(await run('', { ok: true })).toMatchObject({ code: 2, err: [USAGE], replayed: [] })
+  })
+  it('exits 2 when the replay cannot start', async () => {
+    expect(await run('Buy a mug', new Error('A replay is already running.'))).toMatchObject({
+      code: 2,
+      err: ['Could not replay “Buy a mug”: A replay is already running.']
+    })
+  })
+})
