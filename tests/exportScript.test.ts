@@ -465,6 +465,12 @@ describe('exported scripts', () => {
     expect(script).toContain('Android 14; Pixel 7')
     expect(script).toMatch(lang === 'python' ? /is_mobile=True, has_touch=True/ : lang === 'node' ? /isMobile: true, hasTouch: true/ : /IsMobile = true, HasTouch = true/)
     expect(script).not.toMatch(/no_viewport|NoViewport|options\.headed \? null/)
+    // popups open full screen, as in Retora
+    expect(script).toMatch(lang === 'python' ? /page\.add_init_script\(script="/ : lang === 'node' ? /await page\.addInitScript\("/ : /await page\.AddInitScriptAsync\("/)
+  })
+
+  it.each(LANGS)('leaves the %s script’s popups their own size at a desktop screen', (lang) => {
+    expect(exportScript({ ...login, screen: { width: 1440, height: 900 } }, lang)).not.toMatch(/add_?[iI]nit_?[sS]cript/)
   })
 
   it('declares Playwright for uv and dotnet run', () => {
@@ -868,6 +874,18 @@ describe('exported Node.js script', () => {
     const r = await run(file, [])
     expect(r.err).toBe('')
     expect(r.out).toContain('Passed: On a phone (1 of 1 checks met)')
+
+    // a popup it opens runs full screen from its first script, not at the 500 × 400 it asks for
+    const popup = await save(
+      testCase([
+        { type: 'navigate', url: site.url + 'screen-popup' },
+        { type: 'click', selector: '#open' },
+        { type: 'check', selector: '#popup', expected: '393x659', match: 'equals' }
+      ], { name: 'Phone popup', screen: DEVICES.find((d) => d.device === 'iPhone 15') })
+    )
+    const p = await run(popup, [])
+    expect(p.err).toBe('')
+    expect(p.out).toContain('Passed: Phone popup (1 of 1 checks met)')
   })
 
   it('rejects unknown options', async () => {

@@ -7,7 +7,7 @@ import { rowValues } from '../shared/data'
 import { startsWithOrigin } from './urls'
 import type { BoxPoint, BrowserKind, ScreenSize, ScriptLanguage, Step, SuiteVariable, TestCase, TestEnvironment, UploadFile } from '../shared/types'
 import { SCROLL_GROWTH_WAIT_MS, SCROLL_TO_SOURCE, scrollOffset } from '../shared/scroll'
-import { screenLabel } from '../shared/screens'
+import { POPUP_FULL_SCREEN, screenLabel } from '../shared/screens'
 
 export type { ScriptLanguage }
 
@@ -427,6 +427,12 @@ const GENERATED_DOC = 'Values made up as the run starts, used as {{name}}, and t
 
 /** A word for a POSIX shell, quoted when it needs to be. */
 const shellWord = (s: string): string => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`)
+/** Above the script that opens popups full screen, as Retora does on a phone or tablet. */
+const POPUP_COMMENT = {
+  '//': '// On a phone or tablet a popup opens full screen, whatever size it asks for, as in Retora.',
+  '#': '# On a phone or tablet a popup opens full screen, whatever size it asks for, as in Retora.'
+}
+
 /** The header's note of the screen the test runs at. */
 function screenLine(s: ScreenSize): string {
   if (!s.device) return `Runs at ${screenLabel(s)}${s.scale ? `, scale ${s.scale}` : ''}.`
@@ -611,7 +617,9 @@ const options = parseArgs(process.argv.slice(2))
 const secrets = readSecrets()
 const playwright = loadPlaywright()
 const browser = await launch()
-const page = await browser.newPage(${nodePageOptions(p.screen)})
+const page = await browser.newPage(${nodePageOptions(p.screen)})${p.screen?.mobile ? `
+${POPUP_COMMENT['//']}
+await page.addInitScript(${lit(POPUP_FULL_SCREEN)})` : ''}
 page.setDefaultTimeout(ACTION_TIMEOUT)${p.files.length ? "\npage.on('filechooser', () => {}) // upload steps choose the files, so no file chooser opens" : ''}
 /** Requests the page made, for network checks, and when the last action began. */
 const requests = []
@@ -1214,7 +1222,9 @@ ${indent(
             : 'if options.headed:\n    page = browser.new_page(no_viewport=True)\nelse:\n    page = browser.new_page(viewport={"width": 1280, "height": 800})',
           '        '
         )}
-        page.set_default_timeout(ACTION_TIMEOUT * 1000)${p.files.length ? '\n        page.on("filechooser", lambda chooser: None)  # upload steps choose the files, so no file chooser opens' : ''}
+${p.screen?.mobile ? `        ${POPUP_COMMENT['#']}
+        page.add_init_script(script=${lit(POPUP_FULL_SCREEN)})
+` : ''}        page.set_default_timeout(ACTION_TIMEOUT * 1000)${p.files.length ? '\n        page.on("filechooser", lambda chooser: None)  # upload steps choose the files, so no file chooser opens' : ''}
         watch_requests()
         page.on("dialog", answer_dialog)
         try:
@@ -1880,7 +1890,9 @@ var page = await browser.NewPageAsync(${
     ? new BrowserNewPageOptions { ViewportSize = ViewportSize.NoViewport }
     : new BrowserNewPageOptions { ViewportSize = new ViewportSize { Width = 1280, Height = 800 } }`
 });
-page.SetDefaultTimeout(ActionTimeout);${p.files.length ? '\npage.FileChooser += (_, _) => { }; // upload steps choose the files, so no file chooser opens' : ''}
+${p.screen?.mobile ? `${POPUP_COMMENT['//']}
+await page.AddInitScriptAsync(${lit(POPUP_FULL_SCREEN)});
+` : ''}page.SetDefaultTimeout(ActionTimeout);${p.files.length ? '\npage.FileChooser += (_, _) => { }; // upload steps choose the files, so no file chooser opens' : ''}
 // Requests the page made, for network checks, and when the last action began (ms on runClock).
 var requests = new List<SeenRequest>();
 var runClock = Stopwatch.StartNew();

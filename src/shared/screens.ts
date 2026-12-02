@@ -72,3 +72,36 @@ export function validateScreen(raw: unknown): ScreenSize | undefined {
   if (typeof r.userAgent === 'string' && r.userAgent.trim()) screen.userAgent = r.userAgent.trim().slice(0, 500)
   return screen
 }
+
+/** window.open features that size or place the window. */
+const SIZE_FEATURES = /^(width|height|innerwidth|innerheight|outerwidth|outerheight|left|top|screenx|screeny)$/i
+/** A window.open feature, `name` or `name=value`. Features are split at commas or whitespace, with spaces allowed round `=`. */
+const FEATURE = /([^\s,=]+)(?:\s*=\s*([^\s,=]*))?/g
+
+/** Whether window.open's features ask for a size or place of the popup's own. */
+export function asksForSize(features: string): boolean {
+  return [...features.matchAll(FEATURE)].some((t) => SIZE_FEATURES.test(t[1]))
+}
+
+/**
+ * Run in every page of a browser that emulates a phone or tablet (and in exported scripts' pages), where a popup
+ * opens full screen: drops window.open's size and place, keeping its other features (noopener, popup=0 …). A popup
+ * that asked for a size is still a popup.
+ */
+export const POPUP_FULL_SCREEN = `(() => {
+  const open = window.open
+  const SIZE = ${SIZE_FEATURES}
+  const FEATURE = ${FEATURE}
+  window.open = function (url, target, features) {
+    if (typeof features === 'string' && features) {
+      const all = [...features.matchAll(FEATURE)]
+      const kept = all.filter((t) => !SIZE.test(t[1]))
+      if (kept.length < all.length) {
+        const out = kept.map((t) => (t[2] === undefined ? t[1] : t[1] + '=' + t[2]))
+        if (!kept.some((t) => /^popup$/i.test(t[1]))) out.push('popup')
+        features = out.join(',')
+      }
+    }
+    return open.call(this, url, target, features)
+  }
+})()`

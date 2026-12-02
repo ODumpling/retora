@@ -3106,6 +3106,14 @@ describe('record → judge → replay in Chrome', () => {
     const report = JSON.parse(await readFile(join(dir, 'reports', result.report.id, 'report.json'), 'utf8'))
     expect(report.screenshot).toBeUndefined()
     expect(report.screen).toEqual({ width: 1280, height: 800 })
+
+    // with no step to measure, the size the page had as recording began
+    await c.startRecording({ name: 'Closed at once', startUrl: site.url + 'screen', browser: 'chrome', capture: { network: false, database: null } })
+    await lastHandle!.page!.waitForSelector('#size:has-text("x")')
+    await lastHandle!.close()
+    const early = await c.finishRecording({ verdict: 'fail', qaNote: 'Closed' })
+    if (early.kind !== 'report') throw new Error('expected a report')
+    expect(JSON.parse(await readFile(join(dir, 'reports', early.report.id, 'report.json'), 'utf8')).screen).toEqual({ width: 1280, height: 800 })
   })
 
   it('replays at an edited screen size, and reports the size used', async () => {

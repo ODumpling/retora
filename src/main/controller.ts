@@ -87,6 +87,8 @@ interface ActiveRecording {
   req: RecordStartRequest & { startUrl: string }
   handle: BrowserHandle
   recorder: Recorder
+  /** The page's size as recording began, for the report of a recording whose browser has closed. */
+  viewport?: ScreenSize
   network?: NetworkCapture
   /** Requests the page makes, for network checks; kept whether or not the report captures requests. */
   requests: RequestLog
@@ -116,6 +118,14 @@ export interface SuiteRunOutcome {
   total: number
   /** Whether it was stopped before every test ran. */
   stopped: boolean
+}
+
+/** The page's viewport size, read in the page. */
+const VIEWPORT = '({ width: innerWidth, height: innerHeight })'
+
+/** A size, if it has one: a page not laid out yet measures 0 × 0. */
+function positiveSize(s: ScreenSize | undefined): ScreenSize | undefined {
+  return s && s.width > 0 && s.height > 0 ? { width: s.width, height: s.height } : undefined
 }
 
 /** How long a report waits for its screenshot of the page. */
@@ -238,6 +248,9 @@ export class Controller {
       })
       await this.loadSuiteVariables(active)
       await recorder.start(req.startUrl)
+      void evaluate<ScreenSize>(handle.session, VIEWPORT)
+        .then((v) => (active.viewport = positiveSize(v)))
+        .catch(() => undefined)
     } catch (err) {
       // Cancelled meanwhile, another recording may have started.
       if (this.active === active) this.active = undefined
@@ -651,6 +664,7 @@ export class Controller {
       steps: a.recorder.steps,
       // The tab the user was in.
       session: a.closed || a.recorder.activeTab.closed ? undefined : a.recorder.activeTab.session,
+      viewport: a.viewport,
       network: a.network,
       screencast: a.screencast,
       capture: a.req.capture
@@ -1116,6 +1130,8 @@ export class Controller {
     row?: Report['row']
     /** The test's screen setting; without one, the report notes the size the browser had. */
     screen?: ScreenSize
+    /** The page's size as the run began, for when the browser has closed. */
+    viewport?: ScreenSize
     qaNote: string
     steps: Step[]
     failedStepIndex?: number
@@ -1140,15 +1156,17 @@ export class Controller {
       ])
       // Without a screen setting, the size the page had. Skipped if the page didn't answer for the screenshot.
       if (!screen && screenshot) {
-        screen = await Promise.race([
-          evaluate<ScreenSize>(o.session, '({ width: innerWidth, height: innerHeight })').catch(() => undefined),
-          new Promise<undefined>((r) => setTimeout(r, SCREENSHOT_TIMEOUT_MS))
-        ])
+        screen = positiveSize(
+          await Promise.race([
+            evaluate<ScreenSize>(o.session, VIEWPORT).catch(() => undefined),
+            new Promise<undefined>((r) => setTimeout(r, SCREENSHOT_TIMEOUT_MS))
+          ])
+        )
       }
     }
-    // Or, with the browser closed, the size the page had at the last step that kept where its element was.
-    const vp = !screen ? o.steps.findLast((s) => s.rect)?.rect : undefined
-    if (vp) screen = { width: Math.round(vp.vw), height: Math.round(vp.vh) }
+    // Or, with the browser closed, the size the page had at the last step that kept where its element was, or as it began.
+    const rect = !screen ? o.steps.findLast((s) => s.rect)?.rect : undefined
+    screen ??= positiveSize(rect && { width: Math.round(rect.vw), height: Math.round(rect.vh) }) ?? o.viewport
     return {
       id: Store.newId(),
       testId: o.testId,

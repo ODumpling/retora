@@ -1,4 +1,5 @@
 import { chromium, type BrowserContext, type CDPSession, type Dialog, type Frame, type Page } from 'playwright-core'
+import { POPUP_FULL_SCREEN } from '../shared/screens'
 import type { BrowserKind, ScreenSize } from '../shared/types'
 import type { CdpSession } from './cdp'
 
@@ -50,23 +51,6 @@ export interface LaunchOptions {
 const UNANSWERED_DIALOG_MS = 1000
 
 export type InAppLauncher = (opts: LaunchOptions) => Promise<BrowserHandle>
-
-/**
- * Drops the size and position from window.open's features, keeping the rest (noopener, and that it's a popup).
- * Run in every page of a browser with a screen size.
- */
-export const IGNORE_POPUP_SIZE = `(() => {
-  const open = window.open
-  const SIZE = /^\\s*(width|height|innerwidth|innerheight|outerwidth|outerheight|left|top|screenx|screeny)\\s*=/i
-  window.open = function (url, target, features) {
-    if (typeof features === 'string' && features) {
-      const all = features.split(',')
-      const kept = all.filter((f) => !SIZE.test(f))
-      if (kept.length < all.length) features = [...kept, 'popup'].join(',')
-    }
-    return open.call(this, url, target, features)
-  }
-})()`
 
 /** Viewport of a headless browser, which has no window to size the page. */
 const HEADLESS_VIEWPORT = { width: 1280, height: 800 }
@@ -120,9 +104,9 @@ export async function launchExternal(
         }
       : { viewport: opts.headless ? HEADLESS_VIEWPORT : null }
   )
-  // On a phone a popup opens full screen, whatever size window.open asks for. Without the size, Playwright opens it
-  // at the test's screen from its first script; with it, at the size asked for.
-  if (screen) await context.addInitScript(IGNORE_POPUP_SIZE)
+  // On a phone or tablet a popup opens full screen, whatever size window.open asks for. Without the size, Playwright
+  // opens it at the test's screen from its first script; with it, at the size asked for.
+  if (screen?.mobile) await context.addInitScript(POPUP_FULL_SCREEN)
   const page = await context.newPage()
   // Playwright dismisses dialogs nobody listens for. Leave them to the user while recording and to the replayer,
   // in every tab; listening on the context catches a popup's dialog before Playwright has announced the popup.
@@ -299,7 +283,8 @@ export class Tabs {
  */
 export async function emulateScreen(session: CdpSession, screen: ScreenSize, fit = 1): Promise<void> {
   const mobile = !!screen.mobile
-  const touch = { enabled: true, maxTouchPoints: 5 }
+  // One touch point, as Playwright gives Chrome and Edge.
+  const touch = { enabled: true, maxTouchPoints: 1 }
   // The size last: a page that has loaded already reads the rest again when it resizes.
   if (screen.userAgent) {
     await session.send('Emulation.setUserAgentOverride', { userAgent: screen.userAgent, userAgentMetadata: userAgentMetadata(screen.userAgent, mobile) })

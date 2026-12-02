@@ -2001,6 +2001,22 @@ it('fits a screen bigger than the display into the in-app browser while recordin
     return b.width <= area.width && b.height <= area.height
   })
   expect(fits).toBe(true)
+  // picking in the smaller drawn page still finds the element under the pointer
+  await ui.getByRole('button', { name: 'Add a check' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  // A click as the user makes it, in the window's pixels, where the page is drawn smaller. (Playwright's click
+  // works in the page's own pixels, which the drawing scale doesn't apply to.)
+  const at = await browserWin.evaluate(() => {
+    const r = document.querySelector('#size')!.getBoundingClientRect()
+    return { x: r.x + 20, y: r.y + r.height / 2 }
+  })
+  await app.evaluate(({ BrowserWindow, webContents }, { x, y }) => {
+    const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Retora – in-app browser')!
+    const fit = win.getContentBounds().width / 3000
+    const page = webContents.getAllWebContents().find((w) => w.getURL().endsWith('/screen'))!
+    for (const type of ['mouseDown', 'mouseUp'] as const) page.sendInputEvent({ type, x: Math.round(x * fit), y: Math.round(y * fit), button: 'left', clickCount: 1 })
+  }, at)
+  await expect.poll(() => ui.getByLabel('Must show', { exact: true }).inputValue().catch(() => '')).toBe('3000x2000 touch:false ua:desktop')
   if (shots) await ui.screenshot({ path: join(shots, '16-wide-recording.png') })
   await ui.getByRole('button', { name: 'Discard' }).click()
   await ui.getByRole('button', { name: 'New recording', exact: true }).waitFor()

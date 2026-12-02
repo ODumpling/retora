@@ -126,8 +126,9 @@ const NOISY = `<!doctype html><h1 id="title">Prices</h1>
 const SCREEN = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><h1>Screen</h1>
 <p id="size"></p><p id="device"></p><p id="first"></p><button id="go">Go</button>
 <script>
-// #first is the size as the page's first script ran, never updated
+// #first is the size as the page's first script ran, never updated; a popup tells its opener too
 document.getElementById('first').textContent = innerWidth + 'x' + innerHeight;
+opener?.document.getElementById('popup')?.replaceChildren(innerWidth + 'x' + innerHeight);
 const show = () => {
   document.getElementById('size').textContent =
     innerWidth + 'x' + innerHeight + ' touch:' + (navigator.maxTouchPoints > 0) + ' ua:' + (/iPhone/.test(navigator.userAgent) ? 'iPhone' : 'desktop');
@@ -673,7 +674,7 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
     if (req.url === '/screen-popup') {
       // opens /screen in a popup window of its own size, as a sign-in window does
       res.writeHead(200, { 'content-type': 'text/html' })
-      return res.end(`<!doctype html><button id="open" onclick="window.open('/screen', 'sized', 'width=500,height=400')">Open</button>`)
+      return res.end(`<!doctype html><button id="open" onclick="window.open('/screen', 'sized', 'width=500,height=400')">Open</button><p id="popup"></p>`)
     }
     if (req.url === '/feed-later') {
       // Moves on to /feed a moment after loading, as a sign-in redirect does.

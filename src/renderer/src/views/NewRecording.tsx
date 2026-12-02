@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { DEVICES, MAX_SIDE, MIN_SIDE, screenLabel, WINDOW_SIZES } from '../../../shared/screens'
 import type { BrowserKind, DbConfig, RecordStartRequest, ScreenSize, TestSuite } from '../../../shared/types'
 import { api, BROWSERS, errorText, NO_SUITE, placeFromValue } from '@/lib/app'
@@ -38,8 +38,13 @@ const CUSTOM = 'custom'
 const SAVED = 'saved'
 const keyOf = (s: ScreenSize): string => (s.device ? `device:${s.device}` : `size:${s.width}x${s.height}`)
 const PRESETS = [...DEVICES, ...WINDOW_SIZES]
+/** The same fields with the same values, in whatever order. */
+const sameScreen = (a: ScreenSize, b: ScreenSize): boolean => {
+  const keys = Object.keys(a) as (keyof ScreenSize)[]
+  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k])
+}
 /** A preset the screen is exactly, so picking it again changes nothing. */
-const presetOf = (s: ScreenSize): ScreenSize | undefined => PRESETS.find((p) => JSON.stringify(p) === JSON.stringify(s))
+const presetOf = (s: ScreenSize): ScreenSize | undefined => PRESETS.find((p) => sameScreen(p, s))
 
 /** Picks the screen size or device a test runs at; used when recording and when editing a test. */
 export function ScreenPicker({
@@ -54,12 +59,13 @@ export function ScreenPicker({
   /** Picked "Custom size…", so the size stays editable even while it matches a preset. */
   const [picked, setPicked] = useState(() => !!value && !value.device && !presetOf(value))
   // A value from outside (an undo in the editor) shows as what it is: a preset, or custom if no preset has it.
+  // Worked out while rendering, so it never shows the old choice first.
   const emitted = useRef(value)
-  useEffect(() => {
-    if (value === emitted.current) return
-    emitted.current = value
-    setPicked(!!value && !value.device && !presetOf(value))
-  }, [value])
+  const [seen, setSeen] = useState(value)
+  if (value !== seen) {
+    setSeen(value)
+    if (value !== emitted.current) setPicked(!!value && !value.device && !presetOf(value))
+  }
   const emit = (s: ScreenSize | undefined, typing?: 'width' | 'height'): void => {
     emitted.current = s
     onChange(s, typing)

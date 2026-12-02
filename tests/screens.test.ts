@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { validateEdit } from '../src/main/controller'
-import { DEVICES, screenLabel, validateScreen, WINDOW_SIZES } from '../src/shared/screens'
+import { asksForSize, DEVICES, POPUP_FULL_SCREEN, screenLabel, validateScreen, WINDOW_SIZES } from '../src/shared/screens'
 
 describe('screen sizes', () => {
   it('keeps presets as they are, so a saved device matches its preset', () => {
@@ -18,6 +18,22 @@ describe('screen sizes', () => {
     expect(() => validateScreen({ width: 800, height: 600.5 })).toThrow('Screen height')
     expect(() => validateScreen({ width: 800, height: 600, scale: 9 })).toThrow('Screen scale')
     expect(() => validateScreen('big')).toThrow('Pick a screen size.')
+  })
+
+  it('drops the size and place a popup asks for, keeping its other features', () => {
+    const opened: unknown[] = []
+    const win = { open: (...args: unknown[]) => (opened.push(args[2]), null) } as { open: (url?: string, target?: string, features?: string) => null }
+    new Function('window', POPUP_FULL_SCREEN)(win)
+    const open = (features?: string): unknown => (win.open('/a', 'x', features), opened.at(-1))
+    expect(open('width=500,height=400')).toBe('popup')
+    expect(open('width=500 noopener')).toBe('noopener,popup')
+    expect(open('noopener width = 500 height=400 left=10')).toBe('noopener,popup')
+    expect(open('popup=0,width=500')).toBe('popup=0')
+    expect(open('noopener')).toBe('noopener')
+    expect(open('')).toBe('')
+    expect(open(undefined)).toBeUndefined()
+    expect(asksForSize('noopener height=400')).toBe(true)
+    expect(asksForSize('noopener,popup')).toBe(false)
   })
 
   it('labels a device with its size', () => {
