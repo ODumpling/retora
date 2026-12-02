@@ -29,8 +29,11 @@ function actionFromPage(d: Record<string, unknown>): Step | undefined {
   const common = { selector: d.selector, at: 0, ...(fallbacks ? { fallbacks } : {}), ...(rect ? { rect } : {}), ...(span ? { span } : {}) }
   switch (d.type) {
     case 'click':
-    case 'hover':
-      return { type: d.type, ...common, ...(typeof d.text === 'string' && d.text ? { text: d.text } : {}) }
+      return { type: 'click', ...common, ...(typeof d.text === 'string' && d.text ? { text: d.text } : {}) }
+    case 'hover': {
+      const point = cleanBoxPoint(d.point)
+      return { type: 'hover', ...common, ...(typeof d.text === 'string' && d.text ? { text: d.text } : {}), ...(point ? { point } : {}) }
+    }
     case 'fill':
       if (typeof d.value !== 'string') return undefined
       // What the user typed is typed as it is on replay, even text such as {{name}} meant for the page.

@@ -92,8 +92,8 @@ document.addEventListener('click', (e) => {
 
 // Hover menus of other shapes: a plain box that renders its menu into the page, a panel shown by CSS on its group's
 // hover, a drawer collapsed to no height, a menu parked off the page until hovered, a menu that scrolls, a disabled
-// button's flyout, a fixed drawer parked past the window's right edge, and a narrow trigger in a wide list item.
-// #side is a panel that scrolls.
+// button's flyout, a fixed drawer parked past the window's right edge, a narrow trigger in a wide list item, a caret
+// in a wide button that opens a menu, and a menu clipped to nothing until hovered. #side is a panel that scrolls.
 const MENUS = `<!doctype html><style>
 body{margin:0;font:14px sans-serif}
 #shop{position:absolute;left:20px;top:20px;height:20px;padding:8px;background:#ddd}
@@ -123,6 +123,11 @@ body{margin:0;font:14px sans-serif}
 #narrow{width:60px;padding:6px;background:#ddd}
 #wide .fly3{display:none;background:#eee}
 #side{position:absolute;left:20px;top:450px;width:200px;height:100px;overflow:auto;background:#f4f4f4}
+#caretbtn{position:absolute;left:300px;top:450px;width:300px;text-align:left}
+#caretmenu{display:none;position:absolute;left:560px;top:472px;background:#eee}
+#clipwrap{position:absolute;left:700px;top:450px;padding:8px;background:#ddd}
+#clipwrap .clipmenu{clip-path:inset(0 0 100% 0)}
+#clipwrap:hover .clipmenu{clip-path:none}
 </style>
 <div id="shop">Shop</div>
 <div class="group"><span>Team</span><div class="panel"><a href="#" data-pick="Alice">Alice</a></div></div>
@@ -134,6 +139,8 @@ body{margin:0;font:14px sans-serif}
 <div id="drawer-btn">Drawer</div><div id="drawer"><a href="#" data-pick="Drawn">Drawn</a></div>
 <ul id="wide"><li><div id="narrow">Narrow</div><div class="fly3"><a href="#" data-pick="Thin">Thin</a></div></li></ul>
 <div id="side"><div style="height:600px">Side</div></div>
+<button id="caretbtn">Options <span id="caret" style="float:right">▾</span></button><div id="caretmenu"><a href="#" data-pick="Caret item">Caret item</a></div>
+<div id="clipwrap">Clip<div class="clipmenu"><a href="#" data-pick="Clipped">Clipped</a></div></div>
 <script>
 const shop = document.getElementById('shop');
 shop.addEventListener('mouseenter', () => {
@@ -143,6 +150,11 @@ shop.addEventListener('mouseenter', () => {
   pop.innerHTML = '<div>Apples</div><div>Pears</div>';
   pop.querySelectorAll('div').forEach((o) => o.addEventListener('click', () => fetch('/api/picked?' + o.textContent)));
   document.body.append(pop);
+});
+const caretMenu = document.getElementById('caretmenu');
+document.getElementById('caret').addEventListener('pointerenter', () => (caretMenu.style.display = 'block'));
+document.addEventListener('pointerover', (e) => {
+  if (!document.getElementById('caretbtn').contains(e.target) && !caretMenu.contains(e.target)) caretMenu.style.display = 'none';
 });
 const narrow = document.getElementById('narrow'), fly3 = document.querySelector('#wide .fly3');
 narrow.addEventListener('pointerenter', () => (fly3.style.display = 'block'));
@@ -810,9 +822,12 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(req.url === '/slow' ? SLOW : req.url === '/hover' ? HOVER : FEED)
     }
-    if (req.url === '/menu' || req.url === '/menus') {
+    if (req.url === '/menu' || req.url === '/menus' || req.url === '/menu-heavy') {
       res.writeHead(200, { 'content-type': 'text/html' })
-      return res.end(req.url === '/menu' ? MENU : MENUS)
+      if (req.url === '/menus') return res.end(MENUS)
+      // /menu-heavy: the menu above a table of 5,000 rows of links, on which watching what shows is slow.
+      const rows = req.url === '/menu-heavy' ? Array.from({ length: 5000 }, (_, i) => `<tr><td><a href="#">Row ${i}</a></td><td><button>Edit</button></td></tr>`).join('') : ''
+      return res.end(rows ? MENU.replace('<div id="cart"></div>', `<div id="cart"></div><table>${rows}</table>`) : MENU)
     }
     if (req.url?.startsWith('/api/picked?')) {
       picks.push(decodeURIComponent(req.url.slice('/api/picked?'.length)))

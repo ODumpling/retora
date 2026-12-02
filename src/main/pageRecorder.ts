@@ -15,7 +15,8 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
   const kit = makeKit()
 
   /** Elements the pointer entered since the last action, and when; see revealedBy. */
-  let hovers: { el: Element; at: number; first?: boolean }[] = []
+  type Hover = { el: Element; raw: Element; at: number; point?: { x: number; y: number }; first?: boolean }
+  let hovers: Hover[] = []
   const send = (step: Record<string, unknown>): void => {
     // Only hovers since the last action (a step, or picking an element to capture or check) can reveal the next click.
     // Typing and scrolling don't end them: a fill is sent when its field loses focus, which may be the mousedown of that
@@ -242,6 +243,15 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
   /** Clips found in this sample, by element and by how what they hold is placed. */
   let clipMemo = new Map<Element, { flow?: Clip; absolute?: Clip; fixed?: Clip }>()
   const clips = (o: string): boolean => o === 'hidden' || o === 'clip'
+  /** Whether an inset clip-path leaves nothing of the box, as a menu clipped to nothing until hovered. */
+  const clippedAway = (s: CSSStyleDeclaration, r: DOMRect): boolean => {
+    const m = /^inset\(([^)]*)\)/.exec(s.clipPath)
+    if (!m) return false
+    const v = m[1].split(/\s+round\s+/)[0].trim().split(/\s+/)
+    const [top, right = top, bottom = top, left = right] = v
+    const px = (t: string, size: number): number => (t.endsWith('%') ? (parseFloat(t) / 100) * size : parseFloat(t))
+    return px(top, r.height) + px(bottom, r.height) >= r.height || px(left, r.width) + px(right, r.width) >= r.width
+  }
   /** Whether a box with this style holds fixed boxes, as a transformed one does. */
   const holdsFixed = (s: CSSStyleDeclaration): boolean =>
     s.transform !== 'none' || s.filter !== 'none' || s.perspective !== 'none' || /paint|layout|strict|content/.test(s.contain)
@@ -260,7 +270,8 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     const s = styleOf(a)
     let clip: Clip
     const holds = key === 'flow' || holdsFixed(s) || (key === 'absolute' && s.position !== 'static')
-    if (!holds) clip = clipFor(a.parentElement, position)
+    if (s.clipPath !== 'none' && clippedAway(s, a.getBoundingClientRect())) clip = { ...OPEN, ok: false }
+    else if (!holds) clip = clipFor(a.parentElement, position)
     else {
       const above = clipFor(a.parentElement, s.position)
       if (['auto', 'scroll'].includes(s.overflowX) || ['auto', 'scroll'].includes(s.overflowY)) {
@@ -294,9 +305,12 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
    * Whether the element shows: rendered, not see-through, and some of it left once cut by what clips it. A menu
    * collapsed to no height in an overflow-hidden box doesn't show, nor one parked left of or above the page.
    */
-  const shown = (el: Element): boolean =>
-    el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
-    cut(el.getBoundingClientRect(), clipFor(el.parentElement, styleOf(el).position))
+  const shown = (el: Element): boolean => {
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
+    const r = el.getBoundingClientRect()
+    const s = styleOf(el)
+    return !(s.clipPath !== 'none' && clippedAway(s, r)) && cut(r, clipFor(el.parentElement, s.position))
+  }
   /** The last time after `after` the page added or changed the element or what holds it, if it did. */
   const changedSince = (el: Element, after: number): number | undefined => {
     let latest: number | undefined
@@ -328,6 +342,36 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     styles = new Map()
     clipMemo = new Map()
     sampleCost = now() - lastSampleAt
+  }
+  /**
+   * Samples only what's near `el`: the largest box around it of a few hundred elements, and the next few after that
+   * box (a menu beside its trigger). Done at a pointerover on a page where a full sample is slow: what showed there
+   * since the last full sample showed now, and what was hidden there is seen as hidden, so showing again is new.
+   */
+  const sampleNear = (el: Element): void => {
+    // A big box itself (a whole table, say) isn't sampled here.
+    let scope: Element | null = null
+    for (let a: Element | null = el; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+      if (a.getElementsByTagName('*').length > 400) break
+      scope = a
+    }
+    if (!scope) return
+    const roots = [scope]
+    for (let n = scope.nextElementSibling; n && roots.length < 4; n = n.nextElementSibling) if (n.getElementsByTagName('*').length <= 400) roots.push(n)
+    const t = now()
+    styles = new Map()
+    clipMemo = new Map()
+    for (const root of roots) {
+      for (const e of [root, ...Array.from(root.querySelectorAll(SAMPLED))]) {
+        if (!e.matches(SAMPLED)) continue
+        const info = shownSince.get(e)
+        if (!shown(e)) {
+          if (info) info.seen = -1
+        } else if (!info || info.seen !== sampleNo) shownSince.set(e, { since: changedSince(e, lastSampleAt) ?? t, seen: sampleNo })
+      }
+    }
+    styles = new Map()
+    clipMemo = new Map()
   }
   // At most one sample per SAMPLE_MS, after the page has handled the event that asked for it. With the pointer still,
   // only the page changes what shows, and its changes are dated as they happen: sampling then is less often.
@@ -372,6 +416,12 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     attributeFilter: ['class', 'style', 'hidden', 'open', 'aria-hidden', 'aria-expanded', 'data-state', 'data-open']
   })
   document.addEventListener('visibilitychange', scheduleSample)
+  /** Samples once the page has handled what may show something without changing the page (a popover, a :focus-within menu). */
+  const sampleSoon = (): void => {
+    setTimeout(() => (sampleCost <= 4 ? sample() : scheduleSample()), 0)
+  }
+  document.addEventListener('toggle', sampleSoon, true)
+  document.addEventListener('focusin', sampleSoon, true)
   // What already shows when the recorder starts (say, in a page it joined late) showed before any hover.
   sample()
   // What the pointer was on in a panel the user scrolled has moved away from it. (A scroll counts as the user's as for
@@ -409,15 +459,23 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     (e) => {
       if (!e.isTrusted || !(e.target instanceof Element) || e.pointerType === 'touch') return
       if (pointerAt && pointerAt.x === e.clientX && pointerAt.y === e.clientY) return
-      // The element entered, or the control it's in; not a wider box it's in (a list item, say), whose middle may be elsewhere.
-      const el = e.target.closest(CLICKABLE) ?? e.target
-      if (hovers.at(-1)?.el === el) return
+      const raw = e.target
+      const last = hovers.at(-1)
+      if (last?.raw === raw) return
+      // The element entered, or the control it's in; not a wider box it's in (a list item, say), whose middle may be
+      // elsewhere. Where in it the pointer is: a replay hovers there, as on a caret in a wide button that opens a menu.
+      const el = raw.closest(CLICKABLE) ?? raw
       // Before the pointer first moves on a page, what it's over came under it as the page loaded, unless it moves now.
-      hovers.push({ el, at: now(), ...(pointerAt ? {} : { first: true }) })
+      hovers.push({ el, raw, at: now(), point: pointIn(el, e.clientX, e.clientY), ...(pointerAt ? {} : { first: true }) })
       if (hovers.length > 100) hovers.shift()
       followUntil = now() + REVEAL_MS
-      // On a page where sampling is slow, a CSS menu may be dated a moment late.
-      if (sampleCost <= 4 || now() - lastSampleAt >= sampleCost * 10) sample()
+      // On a page where a full sample is slow, it's left to the timer: only what's near where the pointer was and is
+      // now is sampled here.
+      if (sampleCost <= 4) sample()
+      else {
+        if (last?.raw.isConnected) sampleNear(last.raw)
+        sampleNear(raw)
+      }
       scheduleSample()
     },
     true
@@ -444,28 +502,35 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
    * wrapper, such as an app's root, which the pointer is over whatever it does; on top at its centre if that's in
    * view, or under what it showed (a menu opened over its trigger).
    */
-  const canReveal = (h: Element, since: number): boolean => {
-    if (h === document.documentElement || h === document.body || !h.isConnected) return false
-    const r = h.getBoundingClientRect()
+  const canReveal = (h: Hover, since: number): boolean => {
+    const el = h.el
+    if (el === document.documentElement || el === document.body || !el.isConnected) return false
+    const r = el.getBoundingClientRect()
     if (r.width < 1 || r.height < 1) return false
-    if (!h.matches(HOVERABLE) && r.width * r.height > (innerWidth * innerHeight) / 2) return false
-    const x = r.left + r.width / 2
-    const y = r.top + r.height / 2
+    const big = (b: DOMRect): boolean => b.width * b.height > (innerWidth * innerHeight) / 2
+    if (!el.matches(HOVERABLE) && big(r)) return false
+    const x = r.left + r.width * (h.point?.x ?? 0.5)
+    const y = r.top + r.height * (h.point?.y ?? 0.5)
     if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return true // scrolled away; a replay scrolls to it
     const hit = document.elementFromPoint(x, y)
     if (!hit) return false
-    if (hit === h || h.contains(hit)) return true
-    const over = shownAt(hit)
-    return over !== undefined && over >= since
+    if (hit === el || el.contains(hit)) return true
+    // Covered by what showed: a menu opened over its trigger, which a replay hovers before it opens. Not by something
+    // the size of the page (a dialog and its backdrop), which may be open before a replay gets to hover.
+    const showedAfter = (e: Element | null): e is Element => !!e && e !== document.body && (shownAt(e) ?? -Infinity) >= since
+    if (!showedAfter(hit)) return false
+    let cover = hit
+    while (showedAfter(cover.parentElement)) cover = cover.parentElement
+    return !big(cover.getBoundingClientRect())
   }
   /**
    * The hovers that revealed `el`, outermost first: say, the menu and then its submenu. Each is the element the pointer
    * last entered before the one after it appeared, other than one that appeared with it (another entry of the same
    * menu). None when `el` was already showing before the pointer moved.
    */
-  const revealedBy = (el: Element): { el: Element; at: number }[] => {
+  const revealedBy = (el: Element): Hover[] => {
     sample()
-    const out: { el: Element; at: number }[] = []
+    const out: Hover[] = []
     let target = el
     let before = Infinity
     for (let depth = 0; depth < 3; depth++) {
@@ -479,7 +544,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
         if (shownFrom === undefined) return !h.el.contains(target) || h.el.matches(HOVERABLE)
         return shownFrom < since
       })
-      if (!hover || since - hover.at > REVEAL_MS + SAMPLE_MS || !canReveal(hover.el, since)) break
+      if (!hover || since - hover.at > REVEAL_MS + SAMPLE_MS || !canReveal(hover, since)) break
       out.unshift(hover)
       target = hover.el
       before = hover.at
@@ -609,12 +674,14 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
       // Found before the steps sent below end the hovers.
       const revealing = revealedBy(el)
       flushTyping()
-      const hoverSteps = revealing.map((h) => ({ type: 'hover', ...locate(h.el), text: label(h.el), rect: rectOf(h.el) }))
+      const hoverSteps = revealing.map((h) => ({ type: 'hover', ...locate(h.el), text: label(h.el), point: h.point, rect: rectOf(h.el) }))
       // A panel scrolled after the pointer opened the menu (say, the menu itself) is scrolled once the replay opens it.
-      // A scroll goes between the hovers by when it began: after the one that opened the menu it's in, and before one
-      // over something it brought into view.
+      // A scroll in the menu (of what holds the clicked element, or in what was hovered) goes between the hovers by when
+      // it began: after the one that opened the menu, before one over something it brought into view. Another goes first.
+      const scroller = scrolled?.el
       const scroll = takeScroll()
-      const before = scroll ? revealing.filter((h) => h.at <= scroll.span.from).length : 0
+      const ofMenu = !!scroller && (scroller.contains(el) || revealing.some((h) => h.el.contains(scroller)))
+      const before = scroll && ofMenu ? revealing.filter((h) => h.at <= scroll.span.from).length : 0
       const inMenu = before > 0
       const text = (el.textContent ?? '').trim().slice(0, 60)
       const click = { type: 'click', ...locate(el), text: text || undefined, rect: rectOf(el) }
@@ -629,6 +696,8 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
         if (scroll && !inMenu) send(scroll)
         pendingDrag.click = later
       } else steps.forEach(send)
+      // What the click shows without changing the page (a popover, a checkbox-driven menu) showed now, not at the next hover.
+      sampleSoon()
     },
     true
   )

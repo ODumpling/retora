@@ -1330,7 +1330,13 @@ describe('record → judge → replay in Chrome', () => {
     await page.mouse.wheel(0, 100)
     await page.hover('#more')
     await page.click('[data-pick=Settings]')
-    const picked = ['Apples', 'Alice', 'Settings', 'Flown', 'Item 7', 'Why', 'Drawn', 'Thin', 'Settings']
+    // A caret in a wide button opens its menu: the replay hovers where the pointer was, not the button's middle.
+    await page.hover('#caret')
+    await page.click('[data-pick="Caret item"]')
+    // A menu clipped to nothing until hovered.
+    await page.hover('#clipwrap')
+    await page.click('[data-pick=Clipped]')
+    const picked = ['Apples', 'Alice', 'Settings', 'Flown', 'Item 7', 'Why', 'Drawn', 'Thin', 'Settings', 'Caret item', 'Clipped']
     await expect.poll(() => site.picks).toEqual(picked)
     const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
     if (result.kind !== 'test') throw new Error('expected a test')
@@ -1356,12 +1362,42 @@ describe('record → judge → replay in Chrome', () => {
       ['click', 'Thin'],
       ['scroll', '-'],
       ['hover', 'More'],
-      ['click', 'Settings']
+      ['click', 'Settings'],
+      ['hover', 'Options'],
+      ['click', 'Caret item'],
+      ['hover', 'Clip'],
+      ['click', 'Clipped']
     ])
+    const caret = result.test.steps.find((s) => s.type === 'hover' && s.text === 'Options')
+    expect(caret).toMatchObject({ selector: '#caretbtn', point: { x: expect.any(Number), y: expect.any(Number) } })
+    expect(caret?.type === 'hover' && caret.point!.x).toBeGreaterThan(0.8)
     expect(result.test.steps.filter((s) => s.type === 'hover').map((s) => 'selector' in s && s.selector)).toContain('#narrow')
 
     expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
     await expect.poll(() => site.picks).toEqual([...picked, ...picked])
+  })
+
+  it('records each level of a hover menu on a page where watching what shows is slow', async () => {
+    site.picks.length = 0
+    const c = controller()
+    await c.startRecording({ name: 'Heavy menu', startUrl: site.url + 'menu-heavy', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#products')
+    // Give the recorder a full sample of the big page to learn it's slow.
+    await page.mouse.move(5, 300)
+    await page.waitForTimeout(700)
+    await page.hover('#products')
+    await page.hover('#mugs')
+    await page.click('[data-pick="Blue mug"]')
+    await expect.poll(() => site.picks).toEqual(['Blue mug'])
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.map((s) => [s.type, 'text' in s ? s.text : '-'])).toEqual([
+      ['navigate', '-'],
+      ['hover', 'Products'],
+      ['hover', 'Mugs'],
+      ['click', 'Blue mug']
+    ])
   })
 
   it('can’t reach a hover menu’s item without hovering first', async () => {

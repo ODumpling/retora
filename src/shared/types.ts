@@ -66,8 +66,11 @@ export interface Located {
 export type Step = (
   | { type: 'navigate'; url: string; at: number }
   | { type: 'click'; selector: string; text?: string; at: number }
-  /** Moves the pointer over an element, recorded when that reveals the element clicked next (say, a menu that opens on hover). */
-  | { type: 'hover'; selector: string; text?: string; at: number }
+  /**
+   * Moves the pointer over an element, recorded when that reveals the element clicked next (say, a menu that opens on
+   * hover). `point` is where in it the pointer was when that happened (say, on a caret in a wide button); the centre if missing.
+   */
+  | { type: 'hover'; selector: string; text?: string; point?: BoxPoint; at: number }
   /**
    * `value` may use suite variables, captured and generated values (such as `{{random.email}}`) as `{{name}}`,
    * filled in on replay (not in secret fills).

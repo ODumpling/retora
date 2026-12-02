@@ -18,7 +18,7 @@ import {
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, frameName, nextDialogStep, oneLine, readsOnly, runsInTab } from '../shared/steps'
 import { queryResultText, type QueryStep } from '../shared/queries'
 import { isCriterion, judgeRequest, requestResultText, type RequestStep } from '../shared/requests'
-import type { CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch, UploadFile } from '../shared/types'
+import type { BoxPoint, CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch, UploadFile } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
 import { consoleFailure } from './console'
 import { FrameTracker, type FoundFrame } from './frames'
@@ -834,8 +834,9 @@ async function runStep(
       return
     }
     case 'hover': {
-      // Rests the pointer on the element, say to open the menu the next step clicks in. A disabled one can be hovered.
-      const box = await waitFor<{ x: number; y: number } & Hit>(frames, target(step, timeoutMs), timeoutMs, 'hover', closed)
+      // Rests the pointer on the element where it was when recorded, say to open the menu the next step clicks in.
+      // A disabled one can be hovered.
+      const box = await waitFor<{ x: number; y: number } & Hit>(frames, target(step, timeoutMs), timeoutMs, 'hover', closed, step.point)
       found(box)
       acted.done = true
       await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y })
@@ -1227,8 +1228,11 @@ async function waitFor<T extends Hit>(
   t: Target,
   timeoutMs: number,
   mode: 'center' | 'hover' | 'exists',
-  closed: () => boolean
+  closed: () => boolean,
+  point?: BoxPoint
 ): Promise<T> {
+  // Where in the element to aim, as fractions of its box; the middle of what shows of it if not given.
+  const aim = JSON.stringify(cleanBoxPoint(point) ?? null)
   const expr = (t: Target): string => `(() => {
     const found = ${lookup(t)};
     if (!found) return null;
@@ -1251,7 +1255,9 @@ async function waitFor<T extends Hit>(
         left = Math.max(left, 0), top = Math.max(top, 0), right = Math.min(right, innerWidth), bottom = Math.min(bottom, innerHeight);
         if (right - left < 1 || bottom - top < 1) return null;
       }
-      const x = (left + right) / 2, y = (top + bottom) / 2;
+      const p = ${aim};
+      const x = p ? r.left + r.width * p.x : (left + right) / 2, y = p ? r.top + r.height * p.y : (top + bottom) / 2;
+      if (p && visible && (x < left || x >= right || y < top || y >= bottom)) return null;
       const hit = document.elementFromPoint(x, y);
       if (!hit || !(hit === el || el.contains(hit) || (el instanceof HTMLLabelElement && el.control === hit))) return null;
       return { x, y };

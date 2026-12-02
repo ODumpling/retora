@@ -897,7 +897,7 @@ describe('exported Node.js script', () => {
           { type: 'hover', selector: '#products', text: 'Products' },
           { type: 'hover', selector: '#mugs', text: 'Mugs' },
           { type: 'click', selector: '[data-pick="Blue mug"]', text: 'Blue mug' },
-          { type: 'hover', selector: '#account', text: 'Account' },
+          { type: 'hover', selector: '#account', text: 'Account', point: { x: 0.2, y: 0.5 } },
           { type: 'click', selector: '[data-pick="Sign out"]', text: 'Sign out' }
         ],
         { name: 'Menu' }
@@ -913,6 +913,9 @@ describe('exported Node.js script', () => {
   it.each(LANGS)('hovers before clicking in the %s script', (lang) => {
     const script = exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }, { type: 'hover', selector: '#products' }]), lang)
     expect(script).toMatch(/[hH]over\("#products"\)/)
+    // Where in it the pointer was, when recorded.
+    const at = exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }, { type: 'hover', selector: '#products', point: { x: 0.9, y: 0.5 } }]), lang)
+    expect(at).toMatch(/[hH]over\("#products", (\[0\.9, 0\.5\]|\(0\.9, 0\.5\)|new\[\] \{ 0\.9f, 0\.5f \})\)/)
   })
 
   it('rejects unknown options', async () => {
