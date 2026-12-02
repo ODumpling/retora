@@ -63,8 +63,8 @@ const RECORDED = 'recorded'
 interface SuiteRun extends PoolProgress {
   runId: string
 }
-/** The tag filter value showing tests with any tags or none. */
-const ANY_TAG = 'any'
+/** The tag filter value showing tests with any tags or none. No tag has a comma, so none can be this. */
+const ANY_TAG = ','
 
 export function TestsView(props: {
   suites: TestSuite[]
@@ -157,6 +157,10 @@ export function TestsView(props: {
   /** Every tag a test has, and the one picked if a test still has it. */
   const allTags = [...new Set(tests.flatMap((t) => t.tags ?? []))].sort()
   const tag = tagFilter !== null && allTags.includes(tagFilter) ? tagFilter : null
+  // Once no test has the picked tag, forget it, so tagging a test with it later doesn't filter the list unasked.
+  useEffect(() => {
+    if (tagFilter !== null && tag === null) setTagFilter(null)
+  }, [tagFilter, tag])
   /** The tests shown with the tag filter. */
   const tagged = (items: TestCase[]): TestCase[] => (tag === null ? items : items.filter((t) => t.tags?.includes(tag)))
 
@@ -381,7 +385,10 @@ export function TestsView(props: {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
               <DropdownMenuItem onSelect={() => setRenaming({ id: t.id, name: t.name })}>Rename…</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setTagging({ id: t.id, name: t.name, text: (t.tags ?? []).join(', ') })}>Tags…</DropdownMenuItem>
+              {/* Not while a run is under way: a run by tag would lose the tag it's showing. */}
+              <DropdownMenuItem disabled={suiteRun !== null} onSelect={() => setTagging({ id: t.id, name: t.name, text: (t.tags ?? []).join(', ') })}>
+                Tags…
+              </DropdownMenuItem>
               {suites.length > 0 && (
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger disabled={running.has(t.id) || suiteRun !== null}>Move to</DropdownMenuSubTrigger>
@@ -441,10 +448,10 @@ export function TestsView(props: {
     return shown.length ? <ul className="list overflow-hidden rounded-xl border bg-card shadow-xs">{shown.map(row)}</ul> : null
   }
 
-  /** A titled block of tests, such as a group. Left out when a tag is picked and none of its tests has it. */
+  /** A titled block of tests, such as a group. Left out when a tag is picked and none of its tests has it; an empty one still shows. */
   const block = (id: string, title: string, items: TestCase[], opts: { empty?: string; action?: ReactNode; onTitle?: () => void } = {}) => {
     const shown = tagged(items)
-    if (tag !== null && !shown.length) return null
+    if (tag !== null && items.length && !shown.length) return null
     return (
       <section key={id} className="flex flex-col gap-2.5" aria-labelledby={id}>
         <header className="flex items-center gap-2 px-1">
@@ -491,6 +498,8 @@ export function TestsView(props: {
       onPick={setTagFilter}
       count={tag === null ? 0 : tagged(pageTests).length}
       busy={busy}
+      // The pick stays while any run is under way, so a run by tag keeps showing with its Stop button.
+      locked={suiteRun !== null}
       run={suiteRun?.runId === tagRunId ? suiteRun : null}
       result={tag === null ? undefined : suiteResults[tagRunId]}
       // On a suite or group page, as many at once as the suite allows, on its picked environment; elsewhere one at a time,
@@ -1104,6 +1113,8 @@ function TagBar(props: {
   /** Tests on the page with the tag. */
   count: number
   busy: boolean
+  /** Whether the pick can't change now. */
+  locked: boolean
   run: SuiteRun | null
   result?: SuiteResult
   onRun: () => void
@@ -1117,7 +1128,7 @@ function TagBar(props: {
           <Tag className="size-4 text-muted-foreground" aria-hidden />
           Tag
         </Label>
-        <Select value={props.tag ?? ANY_TAG} disabled={props.run !== null} onValueChange={(v) => props.onPick(v === ANY_TAG ? null : v)}>
+        <Select value={props.tag ?? ANY_TAG} disabled={props.locked} onValueChange={(v) => props.onPick(v === ANY_TAG ? null : v)}>
           <SelectTrigger id="tag-filter" size="sm" className="min-w-36">
             <SelectValue />
           </SelectTrigger>

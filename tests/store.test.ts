@@ -284,7 +284,7 @@ describe('copies of uploaded files', () => {
 
 describe('tags', () => {
   it('tidies tags, keeps them through renames, moves and edits, and drops the field when cleared', async () => {
-    expect((await store.setTags(test.id, [' Smoke ', '#checkout', 'smoke', '', 'Guest   cart'])).tags).toEqual(['checkout', 'guest cart', 'smoke'])
+    expect((await store.setTags(test.id, [' Smoke ', '#checkout', '# smoke', '', 'Guest   cart'])).tags).toEqual(['checkout', 'guest cart', 'smoke'])
     expect((await store.renameTest(test.id, 'Checkout 2')).tags).toEqual(['checkout', 'guest cart', 'smoke'])
     expect((await store.moveTest(test.id, null)).tags).toEqual(['checkout', 'guest cart', 'smoke'])
     expect((await store.editTest(test.id, { name: 'Checkout 3', startUrl: test.startUrl, browser: test.browser, steps: test.steps })).tags).toEqual(['checkout', 'guest cart', 'smoke'])
@@ -296,6 +296,10 @@ describe('tags', () => {
   it('keeps the replay history, as tags don’t change what a replay runs', async () => {
     await store.saveReplay(test.id, test, { ok: true, at: 5 })
     expect((await store.setTags(test.id, ['smoke'])).replays).toEqual([{ ok: true, at: 5 }])
+  })
+
+  it('splits tags at commas, so no tag has one', async () => {
+    expect((await store.setTags(test.id, ['smoke,checkout', ','])).tags).toEqual(['checkout', 'smoke'])
   })
 
   it('refuses a tag that is too long', async () => {

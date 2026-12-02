@@ -700,10 +700,16 @@ export function mimeType(name: string): string {
   return MIME_TYPES[/\.([^.]+)$/.exec(name)?.[1]?.toLowerCase() ?? ''] ?? ''
 }
 
-/** Tags as stored: trimmed, without a leading #, lowercase, inner spaces collapsed, no blanks or repeats, sorted. */
+/**
+ * Tags as stored: without a leading #, trimmed, lowercase, inner spaces collapsed, no blanks or repeats, sorted.
+ * A comma separates tags, so no tag has one.
+ */
 export function normalizeTags(tags: unknown): string[] {
   if (!Array.isArray(tags)) throw new Error('Tags must be a list.')
-  const clean = tags.map((t) => String(t).trim().replace(/^#+/, '').replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
+  const clean = tags
+    .flatMap((t) => String(t).split(','))
+    .map((t) => t.replace(/^\s*#+/, '').replace(/\s+/g, ' ').trim().toLowerCase())
+    .filter(Boolean)
   const long = clean.find((t) => t.length > 40)
   if (long) throw new Error(`“${long}” is too long for a tag. Keep tags to 40 characters.`)
   return [...new Set(clean)].sort()
