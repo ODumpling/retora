@@ -144,6 +144,7 @@ app.whenReady().then(() => {
     store.updateSelectors(req.id, req.shown)
   )
   ipcMain.handle('tests:delete', (_e, id: string) => store.deleteTest(id))
+  ipcMain.handle('tests:baseline', (_e, req: { testId: string; baseline: string }) => controller.baselinePicture(req?.testId, req?.baseline))
   ipcMain.handle('tests:export', async (_e, req: { id: string; lang: ScriptLanguage }) => {
     const { fileName, content } = await controller.exportTest(req.id, req.lang)
     const { label, ext } = SCRIPT_LANGUAGES[req.lang]

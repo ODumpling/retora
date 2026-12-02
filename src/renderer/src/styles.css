@@ -158,3 +158,10 @@
     animation: none;
   }
 }
+
+/* A region a screenshot check ignores, outlined over its picture; the report draws them the same way. */
+.shot-region {
+  box-sizing: border-box;
+  border: 2px dashed #2563eb;
+  background: repeating-linear-gradient(45deg, rgb(37 99 235 / 0.28) 0 4px, rgb(37 99 235 / 0.08) 4px 8px);
+}

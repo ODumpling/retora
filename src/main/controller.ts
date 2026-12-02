@@ -61,10 +61,11 @@ import type {
   TestSuite,
   ShotImages,
   ShotPreview,
+  ShotRegion,
   ShotViewport,
   UploadFile
 } from '../shared/types'
-import { isBaselineId, validThreshold } from '../shared/screenshots'
+import { isBaselineId, validRegions, validThreshold } from '../shared/screenshots'
 import { pngSize, viewportOf } from './screenshot'
 import { cleanLocators } from '../shared/locators'
 import { scrollOffset } from '../shared/scroll'
@@ -514,6 +515,7 @@ export class Controller {
       if (a.recorder.steps.some((s) => s.type === 'screenshot' && s.baseline === input.shot)) throw new Error('This picture is already a check.')
       if (shot.steps !== a.recorder.steps.length || shot.last !== a.recorder.steps.at(-1)) throw new Error('Steps were recorded since the picture was taken. Take it again.')
       const { el } = shot
+      const ignore = validRegions(input.ignore, pngSize(shot.png))
       step = {
         type: 'screenshot',
         selector: el.selector,
@@ -521,6 +523,7 @@ export class Controller {
         viewport: shot.viewport,
         ...(shot.scroll ? { scroll: shot.scroll } : {}),
         threshold: validThreshold(input.threshold),
+        ...(ignore.length ? { ignore } : {}),
         at: Date.now(),
         rect: el.rect,
         ...located(el),
@@ -797,6 +800,19 @@ export class Controller {
     const variables = (saved && (await this.suiteOf(saved))?.variables) ?? []
     // A screenshot check keeps the baseline, page size and scroll position it was recorded with (see Store.editTest).
     return this.store.editTest(id, validateEdit(edit, dialect, variables.map((v) => v.name)))
+  }
+
+  /**
+   * A screenshot check's baseline picture, for drawing the regions it ignores on in the editor; null if the test has
+   * no such picture (say, the check was removed meanwhile).
+   */
+  async baselinePicture(testId: string, baseline: string): Promise<{ image: string; width: number; height: number } | null> {
+    if (!isBaselineId(baseline)) return null
+    const read = await this.store.readBaseline(String(testId), baseline).catch(() => undefined)
+    if (!read || read.png.length < 24) return null
+    const size = pngSize(read.png)
+    // A picture without a size can't be drawn on.
+    return size.width > 0 && size.height > 0 ? { image: read.png.toString('base64'), ...size } : null
   }
 
   /** Makes the picture a replay took for a failed screenshot check (step `index` of the report) the test's new baseline. */
@@ -1562,15 +1578,27 @@ export function validateEdit(
           if (baselines.has(raw.baseline)) throw new Error(`Step ${n} has the same baseline picture as step ${baselines.get(raw.baseline)! + 1}.`)
           baselines.set(raw.baseline, i)
           let threshold: number
+          let ignore: ShotRegion[]
           try {
             threshold = validThreshold(raw.threshold)
+            ignore = validRegions(raw.ignore)
           } catch (err) {
             throw new Error(`Step ${n}: ${(err as Error).message}`)
           }
           const viewport = shotViewport(raw.viewport)
           if (!viewport) throw new Error(`Step ${n} has no page size for its picture.`)
           const scroll = scrollPoint(raw.scroll)
-          return { type: 'screenshot', selector: selector(), baseline: raw.baseline, viewport, ...(scroll ? { scroll } : {}), threshold, at, ...fallbacks }
+          return {
+            type: 'screenshot',
+            selector: selector(),
+            baseline: raw.baseline,
+            viewport,
+            ...(scroll ? { scroll } : {}),
+            threshold,
+            ...(ignore.length ? { ignore } : {}),
+            at,
+            ...fallbacks
+          }
         }
         case 'dialog': {
           if (!DIALOG_KINDS.includes(raw.dialog)) throw new Error(`Step ${n} has an unknown kind of dialog.`)

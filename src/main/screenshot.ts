@@ -1,6 +1,7 @@
 import pixelmatch from 'pixelmatch'
 import { PNG } from 'pngjs'
-import type { ShotViewport } from '../shared/types'
+import { clipRegion } from '../shared/screenshots'
+import type { ShotRegion, ShotViewport } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
 
 /**
@@ -141,21 +142,50 @@ export function readPng(png: Buffer): Decoded {
 }
 
 /**
+ * Gives `actual` the baseline's pixels inside the regions, where both pictures have them, so they compare the same.
+ * Returns how many pixels that is, counting a pixel regions overlap on once.
+ */
+function maskRegions(baseline: Decoded, actual: Decoded, w: number, h: number, ignore: ShotRegion[]): number {
+  const masked = new Uint8Array(w * h)
+  for (const region of ignore) {
+    const r = clipRegion(region, { width: w, height: h })
+    if (r) for (let y = r.y; y < r.y + r.height; y++) masked.fill(1, y * w + r.x, y * w + r.x + r.width)
+  }
+  // Row by row, a run of masked pixels at a time.
+  let count = 0
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      if (!masked[y * w + x]) continue
+      let end = x
+      while (end < w && masked[y * w + end]) end++
+      count += end - x
+      baseline.data.copy(actual.data, (y * actual.width + x) * 4, (y * baseline.width + x) * 4, (y * baseline.width + end) * 4)
+      x = end
+    }
+  return count
+}
+
+/**
  * Compares two PNGs pixel by pixel. A pixel differs when its colour moved by more than PIXEL_TOLERANCE, not
  * counting anti-aliasing. Pictures of different sizes are compared where they overlap, from their top left; the
  * pixels only one of them has all differ. The baseline may be given decoded, to compare many pictures with it.
+ * `ignore`: regions of the baseline left out, where both pictures have them; the share is of the pixels compared.
+ * `withImage`: also draw the difference.
  */
-export function compareShots(baseline: Buffer | Decoded, actual: Buffer, withImage = false): ShotDiff {
+export function compareShots(baseline: Buffer | Decoded, actual: Buffer, { withImage = false, ignore = [] }: { withImage?: boolean; ignore?: ShotRegion[] } = {}): ShotDiff {
   const a = Buffer.isBuffer(baseline) ? readPng(baseline) : baseline
   const b = readPng(actual)
   const [w, h] = [Math.min(a.width, b.width), Math.min(a.height, b.height)]
   const [width, height] = [Math.max(a.width, b.width), Math.max(a.height, b.height)]
+  // What shows in an ignored region is the baseline's, in the actual picture (decoded here, so the baseline's own stays as it is).
+  const ignored = ignore.length && w && h ? maskRegions(a, b, w, h, ignore) : 0
   // The same pixels, as a picture of an unchanged page mostly is: nothing to compare.
   if (!withImage && a.width === b.width && a.height === b.height && a.data.equals(b.data)) return { diff: 0 }
   const overlap = withImage ? new PNG({ width: w, height: h }) : undefined
   const changed = w && h ? pixelmatch(topLeft(a, w, h), topLeft(b, w, h), overlap?.data, w, h, { threshold: PIXEL_TOLERANCE }) : 0
   // The pixels either picture has: a 400×100 picture and a 100×400 one share 100×100, and neither has the rest of 400×400.
-  const total = a.width * a.height + b.width * b.height - w * h
+  // Ignored pixels aren't compared, so they're not counted either.
+  const total = a.width * a.height + b.width * b.height - w * h - ignored
   const resized = a.width !== b.width || a.height !== b.height ? { from: `${a.width}×${a.height}`, to: `${b.width}×${b.height}` } : undefined
   let image: Buffer | undefined
   if (overlap && !resized) image = PNG.sync.write(overlap)
@@ -167,5 +197,7 @@ export function compareShots(baseline: Buffer | Decoded, actual: Buffer, withIma
     for (let y = 0; y < h; y++) overlap.data.copy(out.data, y * width * 4, y * w * 4, (y + 1) * w * 4)
     image = PNG.sync.write(out)
   }
-  return { diff: total ? (changed + total - w * h) / total : 0, ...(resized ? { resized } : {}), ...(image ? { image } : {}) }
+  // The pixels only one picture has all differ.
+  const outside = a.width * a.height + b.width * b.height - 2 * w * h
+  return { diff: total ? (changed + outside) / total : 0, ...(resized ? { resized } : {}), ...(image ? { image } : {}) }
 }

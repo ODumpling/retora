@@ -34,8 +34,8 @@ import { renderReportHtml, requestsByStep } from './report'
 import { normalizeSlackWebhook } from './slack'
 import { account, hasPlainSecrets, joinSecrets, keepUnresolved, KeychainError, slotsOf, splitSecrets, type SecretVault, type StoredTest } from './secrets'
 import { normalizeBaseUrl } from './urls'
-import { baselineIds, isBaselineId } from '../shared/screenshots'
-import { readPng } from './screenshot'
+import { baselineIds, clipRegion, isBaselineId } from '../shared/screenshots'
+import { pngSize, readPng } from './screenshot'
 
 /**
  * JSON-on-disk storage for tests and failure reports.
@@ -141,12 +141,22 @@ export class Store {
         throw new Error('The baseline changed since this replay. Replay the test, and accept the picture from its report.')
       }
       const png = await readFile(join(dir, shotFile(index)))
+      let size: { width: number; height: number }
       try {
-        readPng(png)
+        size = readPng(png)
       } catch {
         throw new Error('This report’s picture can’t be read, so it can’t become the baseline.')
       }
       await this.saveBaseline(test.id, step.baseline, png)
+      // The regions the check ignores are cut to the new picture, which may be smaller; one wholly off it goes.
+      const checks = test.steps.filter((s) => same(s) && s.type === 'screenshot' && s.ignore?.length)
+      for (const s of checks) {
+        if (s.type !== 'screenshot') continue
+        const kept = s.ignore!.flatMap((r) => clipRegion(r, size) ?? [])
+        if (kept.length) s.ignore = kept
+        else delete s.ignore
+      }
+      if (checks.length) await this.writeTest(test)
       const newBaselines = offered.filter((i) => i !== index)
       await writeWhole(join(dir, 'report.json'), JSON.stringify({ ...report, newBaselines }, null, 2))
     })
@@ -325,6 +335,19 @@ export class Store {
         if (was.scroll) s.scroll = was.scroll
         else delete s.scroll
       })
+      // Ignored regions are cut to the baseline as it is now. A smaller one accepted since may leave a region off it
+      // altogether, which goes rather than keeping the test from being saved.
+      for (const s of fields.steps) {
+        if (s.type !== 'screenshot' || !s.ignore?.length) continue
+        const png = await readFile(this.baselineFile(id, s.baseline)).catch(() => undefined)
+        if (!png || png.length < 24) continue
+        const size = pngSize(png)
+        // A picture that doesn't say its size (corrupt) leaves the regions as they are.
+        if (!(size.width > 0 && size.height > 0)) continue
+        const kept = s.ignore.flatMap((r) => clipRegion(r, size) ?? [])
+        if (kept.length) s.ignore = kept
+        else delete s.ignore
+      }
       const edited: TestCase = { ...test, ...fields, id: test.id }
       // A rename in the editor keeps the history.
       if (replays && sameRun(saved, edited)) edited.replays = replays

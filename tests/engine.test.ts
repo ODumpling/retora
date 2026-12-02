@@ -3548,6 +3548,125 @@ describe('record → judge → replay in Chrome', () => {
     // turned on its side: the pixels only one has differ, not those neither has
     expect(compareShots(png(40, 10, () => [255, 255, 255]), png(10, 40, () => [255, 255, 255])).diff).toBe(600 / 700)
   }, 10_000)
+
+  it('leaves regions drawn on a baseline out of the comparison, and outlines them in the report', async () => {
+    const c = controller()
+    Object.assign(site.look, { color: '#0891b2', width: 120, below: '#ffffff', hidden: false })
+    await c.startRecording({ name: 'Changing badge', startUrl: site.url + 'look', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#badge')
+    // the badge stands in for a date or an ad that changes on every run
+    const badge = await page.evaluate(() => {
+      const r = document.getElementById('badge')!.getBoundingClientRect()
+      return { x: Math.floor(r.left), y: Math.floor(r.top), width: Math.ceil(r.width), height: Math.ceil(r.height) }
+    })
+    const whole = await c.screenshot({ selector: PAGE })
+    expect(whole).toMatchObject({ width: 1280, height: 800 })
+    // a region must be on the picture
+    expect(() => c.addStep({ type: 'screenshot', shot: whole.shot, threshold: 0, ignore: [{ x: 1280, y: 0, width: 10, height: 10 }] })).toThrow(
+      'Ignored region 1 is outside the picture.'
+    )
+    expect(() => c.addStep({ type: 'screenshot', shot: whole.shot, threshold: 0, ignore: [{ x: -1, y: 0, width: 10, height: 10 }] })).toThrow(
+      'Ignored region 1 isn’t a rectangle on the picture.'
+    )
+    // one reaching past it is cut to it
+    const around = { x: badge.x - 2, y: badge.y - 2, width: badge.width + 4, height: badge.height + 4 }
+    expect(c.addStep({ type: 'screenshot', shot: whole.shot, threshold: 0, ignore: [around, { x: 1270, y: 790, width: 50, height: 50 }] })).toMatchObject({
+      ignore: [around, { x: 1270, y: 790, width: 10, height: 10 }]
+    })
+    // the badge's own check ignores its left half
+    const half = await c.screenshot({ selector: '#badge' })
+    c.addStep({ type: 'screenshot', shot: half.shot, threshold: 0, ignore: [{ x: 0, y: 0, width: 60, height: 40 }] })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    const id = result.test.id
+    expect(describeStep(result.test.steps[1])).toBe('Check the page looks like its baseline screenshot (up to 0% different, 2 regions ignored)')
+    expect(describeStep(result.test.steps[2])).toBe('Check #badge looks like its baseline screenshot (up to 0% different, 1 region ignored)')
+    expect(await c.replayTest(id)).toMatchObject({ ok: true, checks: { passed: 2, total: 2 } })
+
+    // the badge turns red: the page's check doesn't see it; the badge's sees its right half, all of what it compares
+    site.look.color = '#b91c1c'
+    const failed = await c.replayTest(id)
+    expect(failed).toMatchObject({ ok: false, failedStepIndex: 2, checks: { passed: 1, total: 2 } })
+    expect(failed.error).toBe('Expected #badge to look like its baseline screenshot. 100% of the pixels compared differ from the baseline, more than the 0% allowed.')
+    const reportDir = join(dir, 'reports', failed.reportId!)
+    const json = JSON.parse(await readFile(join(reportDir, 'report.json'), 'utf8'))
+    expect(json.steps[1].result).toEqual({ ok: true, diff: 0 })
+    expect(json.steps[2].result).toEqual({ ok: false, diff: 1 })
+    const html = await readFile(join(reportDir, 'report.html'), 'utf8')
+    expect(html).toContain('#badge looks like its baseline screenshot (up to 0% different, 1 region ignored)')
+    expect(html).toContain('100% of the pixels compared differ from the baseline, more than the 0% allowed')
+    expect(html).toContain('Looks like the baseline (0% of the pixels compared differ, up to 0% allowed)')
+    // each picture of the badge has its left half outlined
+    const outlined = [...html.matchAll(/alt="(\w+) picture, step 3, 1 region outlined as ignored" src="data:image\/png;base64,([^"]+)">(<span class="ign"[^>]*><\/span>)/g)]
+    expect(outlined.map((m) => m[1])).toEqual(['Baseline', 'Actual', 'Difference'])
+    for (const m of outlined) expect(m[3]).toContain('style="left:0%;top:0%;width:50%;height:100%"')
+    expect(colours(outlined[2][2]).get('#ff0000')).toBe(60 * 40) // only the right half differs, in red
+    // the page's met check shows its baseline with both regions
+    const pageShot = /alt="Baseline picture, step 2, 2 regions outlined as ignored" src="[^"]+">((?:<span class="ign"[^>]*><\/span>)+)/.exec(html)
+    expect(pageShot?.[1].match(/class="ign"/g)).toHaveLength(2)
+    expect(html).toContain('2 regions ignored: what shows there doesn’t count.')
+
+    // a new baseline keeps the regions
+    await c.acceptBaseline(failed.reportId!, 2)
+    expect(await c.replayTest(id)).toMatchObject({ ok: true, checks: { passed: 2, total: 2 } })
+    expect((await store.getTest(id)).steps[2]).toMatchObject({ ignore: [{ x: 0, y: 0, width: 60, height: 40 }] })
+
+    // the badge narrows to 50px: the report outlines only what the run left out (the 50×40 both pictures have), and
+    // accepting the narrower picture cuts the region to it
+    site.look.width = 50
+    const narrower = await c.replayTest(id)
+    expect(narrower).toMatchObject({ ok: false, failedStepIndex: 2 })
+    expect(narrower.error).toContain('The picture is 50×40 pixels, but the baseline is 120×40.')
+    const narrowHtml = await readFile(join(dir, 'reports', narrower.reportId!, 'report.html'), 'utf8')
+    const outlines = (label: string) => new RegExp(`alt="${label} picture, step 3, 1 region outlined as ignored" src="[^"]+">(<span class="ign" style="([^"]+)")`).exec(narrowHtml)?.[2]
+    expect(outlines('Baseline')).toBe('left:0%;top:0%;width:41.6667%;height:100%')
+    expect(outlines('Actual')).toBe('left:0%;top:0%;width:100%;height:100%')
+    expect(outlines('Difference')).toBe('left:0%;top:0%;width:41.6667%;height:100%')
+    await c.acceptBaseline(narrower.reportId!, 2)
+    expect((await store.getTest(id)).steps[2]).toMatchObject({ ignore: [{ x: 0, y: 0, width: 50, height: 40 }] })
+    expect((await store.getTest(id)).name).toBe('Changing badge')
+    expect(await c.replayTest(id)).toMatchObject({ ok: true })
+    site.look.width = 120
+
+    // without its regions, the page's check sees the badge changed
+    const saved = await store.getTest(id)
+    const withRegions = (ignore: unknown) => ({ ...saved, steps: saved.steps.map((s, i) => (i === 1 ? { ...s, ignore } : s)) as Step[] })
+    site.look.color = '#15803d'
+    await c.updateTest(id, withRegions(undefined))
+    expect((await store.getTest(id)).steps[1]).not.toHaveProperty('ignore')
+    const unmasked = await c.replayTest(id)
+    expect(unmasked).toMatchObject({ ok: false, failedStepIndex: 1 })
+    expect(unmasked.error).toMatch(/^Expected the page to look like its baseline screenshot\. [\d.]+% of pixels differ from the baseline, more than the 0% allowed\.$/)
+    // an edit draws them again, cut to the picture; one off the picture goes
+    await c.updateTest(id, withRegions([{ ...around, width: 5000 }, { x: 0, y: 800, width: 1, height: 1 }]))
+    expect((await store.getTest(id)).steps[1]).toMatchObject({ ignore: [{ ...around, width: 1280 - around.x }] })
+    await expect(c.updateTest(id, withRegions([{ x: 0, y: 0, width: 0, height: 1 }]))).rejects.toThrow('Step 2: Ignored region 1 isn’t a rectangle on the picture.')
+    expect((await c.replayTest(id)).failedStepIndex).toBe(2) // the page passes again; the badge is wider than its baseline
+    // the editor reads the baseline to draw on
+    expect(await c.baselinePicture(id, saved.steps[1].type === 'screenshot' ? saved.steps[1].baseline : '')).toMatchObject({ width: 1280, height: 800 })
+    expect(await c.baselinePicture(id, 'missing')).toBeNull()
+    expect(await c.baselinePicture(id, '../x')).toBeNull()
+
+    // a smaller baseline, accepted since the regions were drawn: an edit cuts them to it, drops one wholly off it, and
+    // still saves; replays skip what's off the picture meanwhile
+    const badgeBaseline = saved.steps[2].type === 'screenshot' ? saved.steps[2].baseline : ''
+    await store.saveBaseline(id, badgeBaseline, PNG.sync.write(new PNG({ width: 50, height: 20 })))
+    const now = await store.getTest(id)
+    await c.updateTest(id, {
+      ...now,
+      name: 'Changing badge, renamed',
+      steps: now.steps.map((s, i) => (i === 2 ? { ...s, ignore: [{ x: 0, y: 0, width: 60, height: 40 }, { x: 55, y: 0, width: 5, height: 5 }] } : s)) as Step[]
+    })
+    expect((await store.getTest(id)).steps[2]).toMatchObject({ ignore: [{ x: 0, y: 0, width: 50, height: 20 }] })
+    await c.updateTest(id, { ...now, steps: now.steps.map((s, i) => (i === 2 ? { ...s, ignore: [{ x: 55, y: 0, width: 5, height: 5 }] } : s)) as Step[] })
+    expect((await store.getTest(id)).steps[2]).not.toHaveProperty('ignore')
+    // a baseline that doesn't say its size (corrupt) leaves an edit's regions as they are
+    await store.saveBaseline(id, badgeBaseline, Buffer.alloc(40))
+    await c.updateTest(id, { ...now, steps: now.steps.map((s, i) => (i === 2 ? { ...s, ignore: [{ x: 1, y: 2, width: 3, height: 4 }] } : s)) as Step[] })
+    expect((await store.getTest(id)).steps[2]).toMatchObject({ ignore: [{ x: 1, y: 2, width: 3, height: 4 }] })
+    site.look.color = '#0891b2'
+  }, 180_000)
   it('pictures only what shows of an element a scrolling box clips, and hides scrollbars while it does', async () => {
     const c = controller()
     Object.assign(site.look, { color: '#0891b2', width: 120, below: '#ffffff' })

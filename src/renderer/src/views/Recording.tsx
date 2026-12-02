@@ -32,7 +32,8 @@ import {
   type Criterion
 } from '../../../shared/requests'
 import { announceStep, describeStep, frameName, usesTabs } from '../../../shared/steps'
-import { percent, SHOT_THRESHOLD, shotResultText } from '../../../shared/screenshots'
+import { clipRegion, percent, regionCount, SHOT_THRESHOLD, shotResultText } from '../../../shared/screenshots'
+import { RegionEditor } from '@/components/RegionEditor'
 import type {
   CheckMatch,
   NewCheckStep,
@@ -43,6 +44,7 @@ import type {
   SeenRequest,
   SavedStateSummary,
   ShotPreview,
+  ShotRegion,
   StateMatch,
   Step,
   SuiteVariable,
@@ -400,7 +402,7 @@ function StepsCard(props: { title: string; steps: Step[]; note?: string; childre
 function criterionText(s: Criterion): string {
   if (!s.result) return ''
   if (s.type === 'check') return resultText(s.match, s.result, s)
-  if (s.type === 'screenshot') return s.result.ok && s.result.diff === 0 ? 'Baseline picture taken' : shotResultText(s.result, s.threshold)
+  if (s.type === 'screenshot') return s.result.ok && s.result.diff === 0 ? 'Baseline picture taken' : shotResultText(s.result, s)
   return s.type === 'query' ? queryResultText(s.match, s.result) : requestResultText(s, s.result)
 }
 
@@ -527,6 +529,8 @@ function CheckTools({
   /** Counts pictures asked for, so one that arrives after another element was picked is dropped. */
   const shotRequest = useRef(0)
   const [allowed, setAllowed] = useState(String(SHOT_THRESHOLD * 100))
+  /** Regions drawn on the picture for the check to ignore, in its pixels. */
+  const [ignore, setIgnore] = useState<ShotRegion[]>([])
   const [saving, setSaving] = useState(false)
   /** The network check being written, with the requests made since the last action to pick from. */
   const [requestForm, setRequestForm] = useState<RecentRequests | null>(null)
@@ -581,6 +585,7 @@ function CheckTools({
     setShot(null)
     setShooting(false)
     setAllowed(String(SHOT_THRESHOLD * 100))
+    setIgnore([])
   }
 
   /**
@@ -595,7 +600,10 @@ function CheckTools({
     try {
       const { selector, frame, fallbacks, rect, tab } = el
       const taken = await api.invoke<ShotPreview>('record:screenshot', { selector, frame, fallbacks, rect, tab })
-      if (request === shotRequest.current) setShot(taken)
+      if (request !== shotRequest.current) return
+      setShot(taken)
+      // A picture taken again keeps the regions drawn on the one before, as far as they're on it.
+      setIgnore((drawn) => drawn.flatMap((r) => clipRegion(r, taken) ?? []))
     } catch (err) {
       if (request !== shotRequest.current) return
       onError(errorText(err))
@@ -655,7 +663,7 @@ function CheckTools({
       picked.mode === 'capture'
         ? { type: 'capture', selector: picked.el.selector, frame, name, value: text, rect, fallbacks, tab }
         : screenshot && shot
-          ? { type: 'screenshot', shot: shot.shot, threshold: Number(allowed) / 100 }
+          ? { type: 'screenshot', shot: shot.shot, threshold: Number(allowed) / 100, ...(ignore.length ? { ignore } : {}) }
           : isStateMatch(match)
           ? { type: 'check', selector, frame, expected, match, attribute: match === 'attribute' ? attribute.trim() : undefined, actual: probe?.actual ?? '', rect, fallbacks, tab }
           : { type: 'check', selector: picked.el.selector, frame, expected, match, actual: text, rect, fallbacks, tab }
@@ -895,10 +903,14 @@ function CheckTools({
               </p>
             ) : (
               shot && (
-                <img
-                  src={`data:image/png;base64,${shot.image}`}
+                <RegionEditor
+                  image={shot.image}
+                  width={shot.width}
+                  height={shot.height}
                   alt={`Baseline picture of ${whole ? 'the page' : picked.el.selector}`}
-                  className="max-h-48 max-w-full self-start rounded border bg-card object-contain"
+                  regions={ignore}
+                  onChange={setIgnore}
+                  disabled={saving}
                 />
               )
             )}
@@ -1385,7 +1397,10 @@ function Judge(props: {
                       </span>
                     </div>
                     {s.type === 'screenshot' ? (
-                      <p className="text-[12.5px]">Looks like the picture taken now, up to {percent(s.threshold)} of pixels different.</p>
+                      <p className="text-[12.5px]">
+                        Looks like the picture taken now, up to {percent(s.threshold)} of pixels different
+                        {s.ignore?.length ? `, ${regionCount(s.ignore.length)} ignored` : ''}.
+                      </p>
                     ) : (
                       <dl className="grid grid-cols-[80px_1fr] gap-x-3 gap-y-1 font-mono text-[12.5px] [overflow-wrap:anywhere]">
                         {s.type === 'query' && (

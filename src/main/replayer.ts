@@ -794,7 +794,7 @@ export function checkFailure(step: CheckStep, r: CheckResult): string {
 }
 
 function shotFailure(step: ShotStep, r: ScreenshotResult): string {
-  const text = shotResultText(r, step.threshold)
+  const text = shotResultText(r, step)
   return `Expected ${step.frame?.length ? where(step) : shotTarget(step.selector)} to look like its baseline screenshot. ${text}${/[.!?]$/.test(text) ? '' : '.'}`
 }
 
@@ -1036,6 +1036,7 @@ async function takeSteady(
  * Takes the picture again until it matches the baseline or `timeoutMs` passes; the page may still be loading.
  * The page must already be shown at the baseline's size (see showAt). A pixel differs when its colour moved
  * noticeably, not counting anti-aliasing; the check fails when more than `threshold` of them do, or the size changed.
+ * The step's ignored regions aren't compared.
  */
 export async function runShot(
   frames: FrameTracker,
@@ -1078,7 +1079,7 @@ async function compareUntil(
     if (shot && 'png' in shot) {
       found?.(shot.hit)
       ;[last, missing] = [shot.png, undefined]
-      const { diff, resized } = compareShots(decoded, shot.png)
+      const { diff, resized } = compareShots(decoded, shot.png, { ignore: step.ignore })
       if (!resized && diff <= step.threshold) return { result: { ok: true, diff }, baseline, actual: shot.png }
     } else if (shot) {
       ;[last, missing] = [undefined, shot.missing]
@@ -1088,7 +1089,7 @@ async function compareUntil(
   }
   const unread = step.selector === PAGE && !step.frame?.length ? 'Couldn’t picture the page: it didn’t settle.' : `Couldn’t picture ${named(step)}: the page didn’t settle, or the selector isn’t valid CSS.`
   if (!last) return { result: { ok: false, note: missing ?? unread }, baseline }
-  const { diff, resized, image } = compareShots(decoded, last, true)
+  const { diff, resized, image } = compareShots(decoded, last, { withImage: true, ignore: step.ignore })
   const note = resized && `The picture is ${resized.to} pixels, but the baseline is ${resized.from}.`
   return { result: { ok: false, diff, ...(note ? { note } : {}) }, baseline, actual: last, ...(image ? { diffImage: image } : {}) }
 }

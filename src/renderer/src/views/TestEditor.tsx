@@ -4,7 +4,9 @@ import { isStateMatch, PAGE, PAGE_URL, unknownRandomText } from '../../../shared
 import { GENERATED_NAMES, generatedKind, isUnknownRandom } from '../../../shared/generated'
 import { namesUsed } from '../../../shared/queries'
 import { frameName, runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
-import type { BrowserKind, CheckMatch, ScreenSize, Step, TestCase, TestData, TestEdit, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
+import type { BrowserKind, CheckMatch, ScreenSize, ShotRegion, Step, TestCase, TestData, TestEdit, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
+import { regionCount, shotTarget, type ShotStep } from '../../../shared/screenshots'
+import { RegionEditor, RegionList } from '@/components/RegionEditor'
 import { validateScreen } from '../../../shared/screens'
 import { formatBytes } from '../../../shared/uploads'
 import { api, errorText } from '@/lib/app'
@@ -127,8 +129,9 @@ export function TestEditor(props: {
         d.rows.some((r) => r.key === key)
           ? { ...d, rows: d.rows.map((r) => (r.key === key ? { ...r, step: { ...r.step, ...patch, ...('selector' in patch ? { fallbacks: undefined } : {}), ...('target' in patch ? { targetFallbacks: undefined } : {}) } as Step } : r)) }
           : d,
-      // Picking a match, files or a dialog's answer is one edit; typing into a field is one edit until something else changes.
-      'match' in patch || 'files' in patch || 'accept' in patch ? undefined : `${key}:${Object.keys(patch).join()}`
+      // Picking a match, files or a dialog's answer, or drawing or removing an ignored region, is one edit; typing into a
+      // field is one edit until something else changes.
+      'match' in patch || 'files' in patch || 'accept' in patch || 'ignore' in patch ? undefined : `${key}:${Object.keys(patch).join()}`
     )
   const move = (i: number, by: -1 | 1): void =>
     change((d) => {
@@ -520,11 +523,16 @@ function StepFields({
       )
     }
     case 'screenshot':
-      return row(
-        <>
-          {selector}
-          <ThresholdField threshold={step.threshold} onChange={(threshold) => onChange({ threshold })} />
-        </>
+      return (
+        <div className="flex flex-col gap-3">
+          {row(
+            <>
+              {selector}
+              <ThresholdField threshold={step.threshold} onChange={(threshold) => onChange({ threshold })} />
+            </>
+          )}
+          <IgnoredRegions testId={testId} step={step} onChange={(ignore) => onChange({ ignore: ignore.length ? ignore : undefined })} />
+        </div>
       )
     case 'query':
       return (
@@ -630,6 +638,61 @@ function ThresholdField({ threshold, onChange }: { threshold: number; onChange: 
         }}
       />
     </Field>
+  )
+}
+
+/** A screenshot check's baseline picture, with the regions it ignores drawn on it to change. */
+function IgnoredRegions({ testId, step, onChange }: { testId: string; step: ShotStep; onChange: (ignore: ShotRegion[]) => void }) {
+  type Picture = { image: string; width: number; height: number }
+  /** The baseline as read, for the picture it's of; null when the test has none (yet); undefined while it's read. */
+  const [picture, setPicture] = useState<{ of: string; picture: Picture | null } | undefined>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    setError('')
+    api
+      .invoke<Picture | null>('tests:baseline', { testId, baseline: step.baseline })
+      .then((p) => live && setPicture({ of: step.baseline, picture: p }))
+      .catch((err) => live && setError(errorText(err)))
+    return () => {
+      live = false
+    }
+  }, [testId, step.baseline])
+  const label = <span className="text-[13px] font-semibold">Ignored regions</span>
+  const shown = picture?.of === step.baseline ? picture.picture : undefined
+  if (error || shown === null) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        {label}
+        <p className="text-xs text-muted-foreground">
+          {error || 'The baseline picture is missing, so no regions can be drawn on it.'}
+          {step.ignore?.length ? ` The check ignores ${regionCount(step.ignore.length)}.` : ''}
+        </p>
+        <RegionList regions={step.ignore ?? []} onChange={onChange} />
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      {label}
+      {shown ? (
+        <RegionEditor
+          image={shown.image}
+          width={shown.width}
+          height={shown.height}
+          alt={`Baseline picture of ${shotTarget(step.selector)}`}
+          regions={step.ignore ?? []}
+          onChange={onChange}
+        />
+      ) : (
+        <>
+          <p className="text-xs text-muted-foreground" role="status">
+            Reading the baseline picture…
+          </p>
+          <RegionList regions={step.ignore ?? []} onChange={onChange} />
+        </>
+      )}
+    </div>
   )
 }
 
