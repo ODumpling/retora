@@ -702,7 +702,7 @@ it('replays a test once per row of a CSV file attached in the editor, with a res
   await row
     .getByRole('list', { name: 'Failed rows of Order per customer' })
     .locator('.error', { hasText: 'Row 2 (customer = “Grace”, expected = “Hopper”): Failed at step 4: ' })
-    .getByRole('button', { name: 'Open report' })
+    .getByRole('button', { name: 'Open row 2’s report' })
     .waitFor()
   const passedRows = row.getByRole('list', { name: 'Passed rows of Order per customer' })
   expect(await passedRows.isVisible()).toBe(false)
