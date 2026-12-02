@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { launchExternal, type BrowserHandle } from '../src/main/browsers'
+import { launchExternal, type BrowserHandle, type BrowserTab } from '../src/main/browsers'
 import type { CdpSession } from '../src/main/cdp'
 import { Controller, maskSecrets, normalizeUrl, validateEdit } from '../src/main/controller'
 import { Recorder } from '../src/main/recorder'
@@ -317,6 +317,22 @@ describe('record → judge → replay in Chrome', () => {
       return { result: { value: String(params?.expression).includes('readyState') ? 'complete' : { x: 1, y: 1 } } } as T
     },
     on: () => undefined
+  })
+
+  it('counts a popup that a closing window opened as the page’s, opened by that window', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const tabs: BrowserTab[] = []
+      handle.onNewTab((t) => tabs.push(t))
+      await handle.page!.goto(site.url + 'handoff')
+      await handle.page!.click('#go')
+      for (const until = Date.now() + 10_000; tabs.length < 2 && Date.now() < until; ) await new Promise((r) => setTimeout(r, 50))
+      expect(tabs.map((t) => t.page?.url())).toEqual([site.url + 'handoff-a', site.url + 'handoff-b'])
+      expect(tabs[0].openerId).toBeUndefined() // the first tab opened it
+      expect(tabs.every((t) => t.openedByPage)).toBe(true)
+    } finally {
+      await handle.close()
+    }
   })
 
   it('fails a check at once when its tab closes, without a retry', async () => {

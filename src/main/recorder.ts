@@ -34,6 +34,8 @@ interface RecordedTab {
   id: object
   /** The browser knows the page opened it (see BrowserTab). */
   openedByPage?: true
+  /** The tab the user was in before they moved to this one. */
+  cameFrom?: RecordedTab
   /** When it opened (epoch ms), and the tab that opened it, if not the first (see BrowserTab). */
   openedAt: number
   openerId?: object
@@ -48,6 +50,7 @@ export class Recorder {
   private lastActionAt = 0
   private listeners: ((step: Step) => void)[] = []
   private tabListeners: ((session: CdpSession) => void)[] = []
+  private droppedListeners: ((session: CdpSession) => void)[] = []
   private resolvePick?: (picked: PickedElement | null) => void
   /** While paused, what the user does in the page isn't recorded. */
   private isPaused = false
@@ -74,6 +77,11 @@ export class Recorder {
 
   onStep(listener: (step: Step) => void): void {
     this.listeners.push(listener)
+  }
+
+  /** Called when a tab that was being recorded turns out to be one the user opened themselves, with its session. */
+  onTabDropped(listener: (session: CdpSession) => void): void {
+    this.droppedListeners.push(listener)
   }
 
   /** Called when the user moves to another tab, with its session. */
@@ -158,7 +166,8 @@ export class Recorder {
     newest.dropped = true
     newest.closed = true
     this.skipped.add(newest.id)
-    if (this.active === newest) this.activate(this.tabs.findLast((o) => !o.closed) ?? this.tabs[0])
+    if (this.active === newest) this.activate(this.backFrom(newest))
+    this.droppedListeners.forEach((l) => l(newest.session))
   }
 
   private tabClosed(t: RecordedTab): void {
@@ -166,13 +175,22 @@ export class Recorder {
     t.closed = true
     this.dropUnreadUploads(t.index) // its page can't finish reading them
     if (this.active !== t) return
-    // Back to the tab the user was in before: the newest one still open.
-    const back = [...this.tabs].reverse().find((o) => !o.closed)
-    if (back) this.activate(back)
+    this.activate(this.backFrom(t))
+  }
+
+  /** The tab to go back to from a tab that closed: the one the user came from, or the newest one still open. */
+  private backFrom(t: RecordedTab): RecordedTab {
+    const seen = new Set<RecordedTab>([t]) // moving back and forth makes the trail loop
+    for (let from = t.cameFrom; from && !seen.has(from); from = from.cameFrom) {
+      if (!from.closed) return from
+      seen.add(from)
+    }
+    return this.tabs.findLast((o) => !o.closed) ?? this.tabs[0]
   }
 
   private activate(t: RecordedTab): void {
     if (this.active === t) return
+    t.cameFrom = this.active
     this.active = t
     this.tabListeners.forEach((l) => l(t.session))
   }

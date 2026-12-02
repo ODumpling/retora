@@ -11,8 +11,9 @@ export class NetworkCapture {
   private entries = new Map<string, NetworkEntry>()
   private startTs = new Map<string, number>()
 
-  /** Tabs being recorded, to tell their request ids apart. */
-  private tabs = 0
+  /** Tabs being recorded, to tell their request ids apart; and tabs no longer recorded. */
+  private tabs = new Map<CdpSession, number>()
+  private dropped = new Set<number>()
 
   constructor(private session: CdpSession) {}
 
@@ -22,9 +23,11 @@ export class NetworkCapture {
 
   /** Records another tab's requests too, such as a popup the page opened. */
   async add(s: CdpSession): Promise<void> {
-    const tab = this.tabs++
+    const tab = this.tabs.size
+    this.tabs.set(s, tab)
     const key = (requestId: string): string => `${tab}:${requestId}`
     s.on('Network.requestWillBeSent', (p) => {
+      if (this.dropped.has(tab)) return
       const id = key(p.requestId)
       if (this.entries.size >= MAX_ENTRIES && !this.entries.has(id)) return
       this.entries.set(id, {
@@ -65,6 +68,14 @@ export class NetworkCapture {
     await s.send('Network.enable')
   }
 
+  /** Forgets a tab's requests, and records no more of them: it turned out not to be the page's. */
+  drop(s: CdpSession): void {
+    const tab = this.tabs.get(s)
+    if (tab === undefined) return
+    this.dropped.add(tab)
+    for (const id of this.entries.keys()) if (id.startsWith(`${tab}:`)) this.entries.delete(id)
+  }
+
   snapshot(): NetworkEntry[] {
     return [...this.entries.values()].map((e) => ({ ...e }))
   }
@@ -89,8 +100,10 @@ type Logged = LoggedRequest & { resourceType: string }
 export class RequestLog {
   private list: Logged[] = []
   private current = new Map<string, Logged>()
-  /** Tabs being logged, to tell their request ids apart. */
-  private tabs = 0
+  /** Tabs being logged, to tell their request ids apart; the tab of each request; and tabs no longer logged. */
+  private tabs = new Map<CdpSession, number>()
+  private tabOf = new WeakMap<Logged, number>()
+  private dropped = new Set<number>()
 
   constructor(private session: CdpSession) {}
 
@@ -100,14 +113,17 @@ export class RequestLog {
 
   /** Logs another tab's requests too, such as a popup the page opened. */
   async add(s: CdpSession): Promise<void> {
-    const tab = this.tabs++
+    const tab = this.tabs.size
+    this.tabs.set(s, tab)
     const key = (requestId: string): string => `${tab}:${requestId}`
     s.on('Network.requestWillBeSent', (p) => {
+      if (this.dropped.has(tab)) return
       const prev = this.current.get(key(p.requestId))
       if (prev && p.redirectResponse) prev.status = p.redirectResponse.status
       if (this.list.length >= MAX_LOGGED) this.list.splice(0, this.list.length - MAX_LOGGED + 1)
       const entry: Logged = { method: p.request.method, url: p.request.url, startedAt: Date.now(), resourceType: p.type ?? 'Other' }
       this.current.set(key(p.requestId), entry)
+      this.tabOf.set(entry, tab)
       this.list.push(entry)
     })
     // The status the page got: a response revalidated from the cache counts as the cached 200, so a check doesn't depend on what's cached.
@@ -125,6 +141,14 @@ export class RequestLog {
   }
 
   /** Requests started at or after `from`, oldest first, with their resource type (Document, XHR, Image, …). */
+  /** Forgets a tab's requests, and logs no more of them: it turned out not to be the page's. */
+  drop(s: CdpSession): void {
+    const tab = this.tabs.get(s)
+    if (tab === undefined) return
+    this.dropped.add(tab)
+    this.list = this.list.filter((e) => this.tabOf.get(e) !== tab)
+  }
+
   since(from: number): (LoggedRequest & { resourceType: string })[] {
     return this.list.filter((e) => e.startedAt >= from).map((e) => ({ ...e }))
   }

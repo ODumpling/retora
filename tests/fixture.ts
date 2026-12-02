@@ -243,6 +243,17 @@ export async function startFixture(): Promise<{
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(req.url === '/popup' ? ACCOUNT : SIGNIN)
     }
+    // A window that hands off to another and closes itself, as some sign-in flows do.
+    if (req.url?.startsWith('/handoff')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      return res.end(
+        req.url === '/handoff'
+          ? `<button id="go" onclick="window.open('/handoff-a')">Go</button>`
+          : req.url === '/handoff-a'
+            ? `<script>window.open('/handoff-b'); setTimeout(() => window.close(), 50)</script>`
+            : '<h1 id="b">Handed off</h1>'
+      )
+    }
     if (req.url?.startsWith('/api/signin')) {
       state.signins.push(new URL(req.url, 'http://x').searchParams.get('name') ?? '')
       return res.end('ok')

@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import type { BrowserTab } from '../src/main/browsers'
 import type { CdpSession } from '../src/main/cdp'
+import { RequestLog } from '../src/main/network'
 import { Recorder } from '../src/main/recorder'
 
 /** A CDP session whose events the test fires; every command succeeds. */
@@ -57,13 +58,17 @@ describe('recording tabs', () => {
     expect(r.addTab(own)).toBe(false)
     // nor is a popup it opens
     expect(r.addTab(tab({ openerId: own.id }))).toBe(false)
-    // told just after: the window is dropped again
+    // told just after: the window is dropped again, and its requests are forgotten
+    const dropped: CdpSession[] = []
+    r.onTabDropped((s) => dropped.push(s))
     const clickedAt = Date.now()
     await sleep(5)
-    expect(r.addTab(tab())).toBe(true)
+    const late = tab()
+    expect(r.addTab(late)).toBe(true)
     expect(r.activeTab.index).toBe(1)
     userOpened(clickedAt)
     expect(r.activeTab.index).toBe(0)
+    expect(dropped).toEqual([late.session])
     // the next tab the page opens takes its number, as on replay
     expect(r.addTab(tab())).toBe(true)
     expect(r.activeTab.index).toBe(1)
@@ -77,5 +82,36 @@ describe('recording tabs', () => {
     userOpened()
     expect(r.addTab(tab({ openedByPage: true }))).toBe(true)
     expect(r.activeTab.index).toBe(2)
+  })
+
+  it('goes back to the tab the user came from when a tab closes', async () => {
+    const first = fakeSession()
+    const r = new Recorder(first)
+    await r.start('https://shop.test/')
+    let closeB = (): void => undefined
+    expect(r.addTab(tab({ openedByPage: true }))).toBe(true) // A, left open
+    // the user goes back to the first tab and clicks, which opens B
+    first.fire('Runtime.bindingCalled', { name: '__retoraRecord', payload: JSON.stringify({ type: 'click', selector: '#pay' }) })
+    expect(r.activeTab.index).toBe(0)
+    expect(r.addTab(tab({ openedByPage: true, onClosed: (l) => void (closeB = l) }))).toBe(true)
+    expect(r.activeTab.index).toBe(2)
+    closeB()
+    expect(r.activeTab.index).toBe(0)
+  })
+})
+
+describe('request log', () => {
+  it('forgets a tab it drops, and logs no more of it', async () => {
+    const [first, popup] = [fakeSession(), fakeSession()]
+    const log = new RequestLog(first)
+    await log.start()
+    await log.add(popup)
+    const sent = (s: typeof first, id: string, url: string): void =>
+      s.fire('Network.requestWillBeSent', { requestId: id, type: 'Fetch', request: { method: 'GET', url } })
+    sent(first, '1', 'https://shop.test/api/cart')
+    sent(popup, '1', 'https://shop.test/api/mine')
+    log.drop(popup)
+    sent(popup, '2', 'https://shop.test/api/mine-again')
+    expect(log.since(0).map((r) => r.url)).toEqual(['https://shop.test/api/cart'])
   })
 })

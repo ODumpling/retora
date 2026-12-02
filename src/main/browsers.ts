@@ -91,24 +91,37 @@ export async function launchExternal(
   const tabListeners: ((tab: BrowserTab) => void)[] = []
   // Sessions attach one tab at a time, so tabs are announced in the order they opened.
   let opening = Promise.resolve()
-  /** Tabs the user opened themselves, and tabs those opened: none of them are the page's. */
-  const ownPages = new WeakSet<Page>()
+  const targetOf = async (s: CdpSession): Promise<{ targetId?: string; openerId?: string } | undefined> =>
+    (await s.send('Target.getTargetInfo').catch(() => undefined))?.targetInfo
+  const firstTarget = (await targetOf(session))?.targetId
+  /** Tabs the page opened, by target id, to tell which tab opened another. */
+  const pages = new Map<string, Page>()
+  /** Target ids of tabs the user opened themselves, and of tabs those opened: none of them are the page's. */
+  const ownTargets = new Set<string>()
   context.on('page', (p) => {
     if (p === page) return
     const openedAt = Date.now()
     const tabClosed = once()
     p.on('close', tabClosed.fire)
     opening = opening.then(async () => {
+      const s = (await context.newCDPSession(p).catch(() => undefined)) as unknown as CdpSession | undefined
+      // A tab that closed before Retora could attach still counts as the page's, as it will on replay.
+      const info = s && (await targetOf(s))
+      if (!s || !info) return announce({ ...closedTab(), openedByPage: true, openedAt, id: p })
       // A tab the user opened themselves (with Ctrl+T, or by Ctrl/⌘-, Shift- or middle-clicking a link) has no
-      // opener: it isn't the page's, and a replay won't open it.
-      const opener = await p.opener().catch(() => null)
-      if ((!opener && !p.isClosed()) || (opener && ownPages.has(opener))) return void ownPages.add(p)
-      const s = await context.newCDPSession(p).catch(() => undefined)
-      const known = { openedByPage: true as const, openedAt, id: p, ...(opener && opener !== page ? { openerId: opener } : {}) }
-      const tab: BrowserTab = s ? { session: s as unknown as CdpSession, page: p, onClosed: tabClosed.on, ...known } : { ...closedTab(), ...known }
-      tabListeners.forEach((l) => l(tab))
+      // opener: it isn't the page's, and a replay won't open it. The browser's opener id stays once the opener has
+      // closed, unlike Playwright's opener(), so a popup a closing sign-in window opened still counts.
+      if (!info.openerId || ownTargets.has(info.openerId)) {
+        if (info.targetId) ownTargets.add(info.targetId)
+        await (s as unknown as { detach(): Promise<void> }).detach().catch(() => undefined)
+        return
+      }
+      if (info.targetId) pages.set(info.targetId, p)
+      const opener = info.openerId === firstTarget ? undefined : pages.get(info.openerId)
+      announce({ session: s, page: p, onClosed: tabClosed.on, openedByPage: true, openedAt, id: p, ...(opener ? { openerId: opener } : {}) })
     }).catch(() => undefined) // keep announcing later tabs
   })
+  const announce = (tab: BrowserTab): void => tabListeners.forEach((l) => l(tab))
   return {
     session,
     page,

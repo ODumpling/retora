@@ -148,6 +148,11 @@ export class Controller {
       this.emit('record:step', step)
     })
     recorder.onActiveTab((session) => screencast.show(session))
+    // A window the user opened themselves, found out a moment late: its requests aren't the page's.
+    recorder.onTabDropped((session) => {
+      active.requests.drop(session)
+      active.network?.drop(session)
+    })
     try {
       await screencast.start()
       await active.requests.start()
