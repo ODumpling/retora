@@ -1,8 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { writeSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, TestEdit, TestPlace } from '../shared/types'
 import { launchBrowser } from './browsers'
+import { parseCliArgs, runCli, type CliCommand } from './cli'
 import { Controller } from './controller'
 import { testDatabase } from './db'
 import { SCRIPT_LANGUAGES, type ScriptLanguage } from './exportScript'
@@ -11,6 +13,34 @@ import { Store } from './store'
 
 let mainWindow: BrowserWindow | null = null
 let controller: Controller
+/** `retora run <test>`: replay a test headless, print the result and exit, with no window. */
+const cli = parseCliArgs(process.argv.slice(1), !!process.defaultApp)
+if (cli) {
+  // Keep Chromium's own log lines out of the command's output.
+  app.commandLine.appendSwitch('log-level', '3')
+  // Output piped to a reader that quits early (`| head -1`) must not crash the app into an error dialog that
+  // never closes, and nor must any other error: with nobody at the screen, the command has to exit.
+  for (const stream of [process.stdout, process.stderr]) stream.on('error', () => undefined)
+  process.on('uncaughtException', crash)
+  // A stray rejection (such as a hidden window's page load cut short) doesn't decide the result; it's only logged.
+  process.on('unhandledRejection', (err) => void process.stderr.write(`${describe(err)}\n`))
+  // No Dock icon for the run; hidden before the app is ready, so it doesn't flash.
+  app.dock?.hide()
+}
+
+/** Ends the command with exit code 2 after an error it couldn't handle. */
+function crash(err: unknown): void {
+  // Written at once: app.exit doesn't wait for a pipe to take queued output.
+  try {
+    writeSync(2, `${describe(err)}\n`)
+  } catch {
+    // stderr is closed; the exit code still says it failed.
+  }
+  app.exit(2)
+}
+function describe(err: unknown): string {
+  return err instanceof Error ? (err.stack ?? err.message) : String(err)
+}
 
 const emit = (channel: string, payload?: unknown): void => mainWindow?.webContents.send(channel, payload)
 
@@ -36,6 +66,8 @@ function createWindow(): void {
 app.whenReady().then(() => {
   const store = new Store(process.env.RETORA_DATA_DIR ?? join(app.getPath('userData'), 'data'))
   controller = new Controller(store, (kind, opts) => launchBrowser(kind, launchInApp, opts), emit)
+  registerInAppBrowserIpc()
+  if (cli) return runFromCommandLine(cli, store)
 
   ipcMain.handle('tests:list', () => store.listTests())
   ipcMain.handle('tests:rename', (_e, req: { id: string; name: string }) => store.renameTest(req.id, req.name))
@@ -86,14 +118,31 @@ app.whenReady().then(() => {
   ipcMain.handle('record:resume', () => controller.resumeRecording())
   ipcMain.handle('replay:run', (_e, req: ReplayRequest) => controller.replayTest(req.id, { visible: req.visible, environmentId: req.environmentId }))
   ipcMain.handle('db:test', (_e, cfg: DbConfig) => testDatabase(cfg))
-  registerInAppBrowserIpc()
 
   createWindow()
   app.on('activate', () => {
     if (!mainWindow) createWindow()
   })
-})
+}).catch((err) => (cli ? crash(err) : Promise.reject(err)))
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
+  // From the command line, the app exits once the replay is done, not when its hidden browser closes.
+  if (process.platform !== 'darwin' && !cli) app.quit()
 })
+
+async function runFromCommandLine(cmd: CliCommand, store: Store): Promise<void> {
+  const code = await runCli(cmd, {
+    listTests: () => store.listTests(),
+    replayTest: (id) => controller.replayTest(id),
+    reportPath: (id) => store.reportHtmlPath(id),
+    out: (line) => void process.stdout.write(`${line}\n`),
+    err: (line) => void process.stderr.write(`${line}\n`)
+  }).catch((err: Error) => {
+    process.stderr.write(`${err.message}\n`)
+    return 2
+  })
+  // Output to a pipe can still be queued; let it drain before the app exits.
+  const flush = (stream: NodeJS.WriteStream): Promise<void> => new Promise((resolve) => stream.write('', () => resolve()))
+  await Promise.all([flush(process.stdout), flush(process.stderr)])
+  app.exit(code)
+}
