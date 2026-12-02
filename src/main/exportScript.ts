@@ -66,6 +66,7 @@ type Part = { text: string } | { value: string } | { site: string }
 type Op =
   | { kind: 'goto'; url: string; onSite: boolean }
   | { kind: 'click' | 'press'; selector: string }
+  | { kind: 'hover'; selector: string; at?: BoxPoint }
   | { kind: 'fill'; selector: string; value: Part[]; secret?: string }
   | { kind: 'select'; selector: string; value: string }
   /** Indexes into the plan's files. */
@@ -184,6 +185,8 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
       }
       case 'click':
         return { kind: 'click', selector: step.selector }
+      case 'hover':
+        return { kind: 'hover', selector: step.selector, at: cleanBoxPoint(step.point) }
       case 'press':
         return { kind: 'press', selector: step.selector }
       case 'drag':
@@ -495,6 +498,8 @@ function body(
         return `${l.await}${l.fn('goto')}(${op.onSite ? `${l.fn('site')}(${lit(op.url)})` : lit(op.url)})`
       case 'click':
         return `${l.await}${l.fn('click')}(${lit(op.selector)})`
+      case 'hover':
+        return `${l.await}${l.fn('hover')}(${lit(op.selector)}${op.at ? `, ${l.point(op.at)}` : ''})`
       case 'press':
         return `${l.await}${l.fn('press_enter')}(${lit(op.selector)})`
       case 'drag':
@@ -713,6 +718,16 @@ async function act(selector, action) {
 
 function click(selector) {
   return act(selector, (el) => el.click())
+}
+
+/** Rests the pointer on an element: at "at", [x, y] as fractions of its width and height, or its middle. */
+function hover(selector, at) {
+  return act(selector, async (el) => {
+    const box = at && (await el.waitFor(), await el.boundingBox())
+    // Playwright measures the position from inside the element's border.
+    const border = box ? await el.evaluate((e) => [e.clientLeft, e.clientTop]) : [0, 0]
+    await el.hover(box ? { position: { x: box.width * at[0] - border[0], y: box.height * at[1] - border[1] } } : {})
+  })
 }
 
 function pressEnter(selector) {
@@ -1298,6 +1313,23 @@ def act(selector, action):
 
 def click(selector):
     act(selector, lambda el: el.click())
+
+
+def hover(selector, at=None):
+    """Rests the pointer on an element: at "at", (x, y) as fractions of its width and height, or its middle."""
+    def go(el):
+        box = None
+        if at:
+            el.wait_for()
+            box = el.bounding_box()
+        if box:
+            # Playwright measures the position from inside the element's border.
+            border = el.evaluate("e => [e.clientLeft, e.clientTop]")
+            el.hover(position={"x": box["width"] * at[0] - border[0], "y": box["height"] * at[1] - border[1]})
+        else:
+            el.hover()
+
+    act(selector, go)
 
 
 def press_enter(selector):
@@ -2040,6 +2072,23 @@ async Task Act(string selector, Func<ILocator, Task> action)
 }
 
 Task Click(string selector) => Act(selector, el => el.ClickAsync());
+// Rests the pointer on an element: at "at", { x, y } as fractions of its width and height, or its middle.
+Task Hover(string selector, float[]? at = null) => Act(selector, async el =>
+{
+    LocatorBoundingBoxResult? box = null;
+    if (at != null)
+    {
+        await el.WaitForAsync();
+        box = await el.BoundingBoxAsync();
+    }
+    // Playwright measures the position from inside the element's border.
+    if (box != null)
+    {
+        var border = await el.EvaluateAsync<float[]>("e => [e.clientLeft, e.clientTop]");
+        await el.HoverAsync(new() { Position = new() { X = box.Width * at![0] - border[0], Y = box.Height * at[1] - border[1] } });
+    }
+    else await el.HoverAsync();
+});
 Task PressEnter(string selector) => Act(selector, el => el.PressAsync("Enter"));
 // Holds the mouse down on one element and moves it onto another in steps, for HTML5 and pointer-event drags.
 // from and to say where in each element, as [x, y] fractions of its width and height; the middle if null.

@@ -1234,6 +1234,189 @@ describe('record → judge → replay in Chrome', () => {
     }
   })
 
+  it('records the hovers that open a menu before a click in it, and replays them', async () => {
+    site.picks.length = 0
+    const c = controller()
+    await c.startRecording({ name: 'Menu', startUrl: site.url + 'menu', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#products')
+    // Wandering over the menus, then clicking something that was showing all along, adds no hover.
+    await page.hover('#products')
+    await page.hover('#mugs')
+    await page.hover('#account')
+    await page.waitForSelector('#account-menu button', { state: 'visible' })
+    await page.click('[data-pick=Help]')
+    // A CSS menu with a submenu, used straight after typing: the field's fill is sent as the click blurs it.
+    await page.fill('#q', 'mug')
+    await page.hover('#products')
+    await page.hover('#mugs')
+    await page.click('[data-pick="Blue mug"]')
+    // A menu that opens a moment after the pointer arrives.
+    await page.hover('#account')
+    await page.click('[data-pick="Sign out"]')
+    // A menu built on pointerenter.
+    await page.hover('#tools')
+    await page.click('[data-pick=Export]')
+    // Content that a click opens isn't put down to where the pointer happens to be when it shows.
+    await page.click('#open-cart')
+    await page.hover('[data-pick=Help]')
+    await page.mouse.move(20, 500) // the app's empty space
+    expect(await page.evaluate(() => document.elementFromPoint(20, 500)?.id)).toBe('app')
+    await page.click('[data-pick=Checkout]')
+    // Hovering after the last click adds nothing.
+    await page.hover('#products')
+    await page.mouse.move(5, 400)
+    await expect.poll(() => site.picks).toEqual(['Help', 'Blue mug', 'Sign out', 'Export', 'Checkout'])
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.map((s) => [s.type, 'text' in s ? s.text : '-'])).toEqual([
+      ['navigate', '-'],
+      ['click', 'Help'],
+      ['fill', '-'],
+      ['hover', 'Products'],
+      ['hover', 'Mugs'],
+      ['click', 'Blue mug'],
+      ['hover', 'Account'],
+      ['click', 'Sign out'],
+      ['hover', 'Tools'],
+      ['click', 'Export'],
+      ['click', 'Open cart'],
+      ['click', 'Checkout']
+    ])
+    expect(result.test.steps.filter((s) => s.type === 'hover').map((s) => 'selector' in s && s.selector)).toEqual(['#products', '#mugs', '#account', '#tools'])
+
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
+    await expect.poll(() => site.picks).toEqual(['Help', 'Blue mug', 'Sign out', 'Export', 'Checkout', 'Help', 'Blue mug', 'Sign out', 'Export', 'Checkout'])
+  })
+
+  it('records hovers for menus of other shapes: plain boxes, group panels, collapsed and parked menus, a scrolled menu', async () => {
+    site.picks.length = 0
+    const c = controller()
+    await c.startRecording({ name: 'Menus', startUrl: site.url + 'menus', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#shop')
+    // A plain box that renders its menu of plain boxes (with click listeners) into the page.
+    await page.hover('#shop')
+    await page.click('#pop div:first-child')
+    // A panel CSS shows on its group's hover, crossed on the way to its entry: the panel isn't taken for the trigger.
+    await page.hover('.group span')
+    const panel = (await page.locator('.group .panel').boundingBox())!
+    await page.mouse.move(panel.x + 4, panel.y + 4)
+    await page.click('[data-pick=Alice]')
+    // A drawer collapsed to no height, and a menu parked off the page, until hovered.
+    await page.hover('#more')
+    await page.click('[data-pick=Settings]')
+    await page.hover('#parked')
+    await page.click('[data-pick=Flown]')
+    // Typing, then scrolling in a menu and choosing from it: the field's fill comes first, then the hover that opens
+    // the menu, then the scroll in it.
+    await page.fill('#q', 'x')
+    await page.hover('#long')
+    const list = (await page.locator('#long .list').boundingBox())!
+    await page.mouse.move(list.x + 20, list.y + 20)
+    await page.mouse.wheel(0, 150)
+    await expect.poll(() => page.evaluate(() => document.querySelector('#long .list')!.scrollTop)).toBeGreaterThan(100)
+    await page.click('[data-pick="Item 7"]')
+    // A disabled button's flyout, a fixed drawer parked past the window's edge, and a narrow trigger in a wide list
+    // item: the hover is over what was entered, not the list item, whose middle is elsewhere.
+    await page.hover('#locked')
+    await page.click('[data-pick=Why]')
+    await page.hover('#drawer-btn')
+    await page.click('[data-pick=Drawn]')
+    await page.hover('#narrow')
+    await page.click('[data-pick=Thin]')
+    // Wheeling a panel and going straight to a menu: the hover counts, though the panel was still scrolling.
+    await page.hover('#side')
+    await page.mouse.wheel(0, 100)
+    await page.hover('#more')
+    await page.click('[data-pick=Settings]')
+    // A caret in a wide button opens its menu: the replay hovers where the pointer was, not the button's middle.
+    await page.hover('#caret')
+    await page.click('[data-pick="Caret item"]')
+    // A menu clipped to nothing until hovered.
+    await page.hover('#clipwrap')
+    await page.click('[data-pick=Clipped]')
+    const picked = ['Apples', 'Alice', 'Settings', 'Flown', 'Item 7', 'Why', 'Drawn', 'Thin', 'Settings', 'Caret item', 'Clipped']
+    await expect.poll(() => site.picks).toEqual(picked)
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.map((s) => [s.type, 'text' in s ? s.text : '-'])).toEqual([
+      ['navigate', '-'],
+      ['hover', 'Shop'],
+      ['click', 'Apples'],
+      ['hover', 'Team'],
+      ['click', 'Alice'],
+      ['hover', 'More'],
+      ['click', 'Settings'],
+      ['hover', 'Parked'],
+      ['click', 'Flown'],
+      ['fill', '-'],
+      ['hover', 'Long'],
+      ['scroll', '-'],
+      ['click', 'Item 7'],
+      ['hover', 'Locked'],
+      ['click', 'Why'],
+      ['hover', 'Drawer'],
+      ['click', 'Drawn'],
+      ['hover', 'Narrow'],
+      ['click', 'Thin'],
+      ['scroll', '-'],
+      ['hover', 'More'],
+      ['click', 'Settings'],
+      ['hover', 'Options'],
+      ['click', 'Caret item'],
+      ['hover', 'Clip'],
+      ['click', 'Clipped']
+    ])
+    const caret = result.test.steps.find((s) => s.type === 'hover' && s.text === 'Options')
+    expect(caret).toMatchObject({ selector: '#caretbtn', point: { x: expect.any(Number), y: expect.any(Number) } })
+    expect(caret?.type === 'hover' && caret.point!.x).toBeGreaterThan(0.8)
+    expect(result.test.steps.filter((s) => s.type === 'hover').map((s) => 'selector' in s && s.selector)).toContain('#narrow')
+
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
+    await expect.poll(() => site.picks).toEqual([...picked, ...picked])
+  })
+
+  it('records each level of a hover menu on a page where watching what shows is slow', async () => {
+    site.picks.length = 0
+    const c = controller()
+    await c.startRecording({ name: 'Heavy menu', startUrl: site.url + 'menu-heavy', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#products')
+    // Give the recorder a full sample of the big page to learn it's slow.
+    await page.mouse.move(5, 300)
+    await page.waitForTimeout(700)
+    await page.hover('#products')
+    await page.hover('#mugs')
+    await page.click('[data-pick="Blue mug"]')
+    await expect.poll(() => site.picks).toEqual(['Blue mug'])
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.map((s) => [s.type, 'text' in s ? s.text : '-'])).toEqual([
+      ['navigate', '-'],
+      ['hover', 'Products'],
+      ['hover', 'Mugs'],
+      ['click', 'Blue mug']
+    ])
+  })
+
+  it('can’t reach a hover menu’s item without hovering first', async () => {
+    const test = {
+      id: Store.newId(),
+      name: 'Menu without hovers',
+      startUrl: site.url + 'menu',
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate' as const, url: site.url + 'menu', at: 0 },
+        { type: 'click' as const, selector: '[data-pick="Blue mug"]', at: 0 }
+      ]
+    }
+    await store.saveTest(test)
+    expect(await controller().replayTest(test.id)).toMatchObject({ ok: false, failedStepIndex: 1 })
+  })
+
   it('removes the last step, such as a click made by mistake', async () => {
     const c = controller()
     await c.startRecording({ name: 'Oops', startUrl: site.url + 'shop', browser: 'chrome', capture: { network: false, database: null } })

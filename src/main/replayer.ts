@@ -18,7 +18,7 @@ import {
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, frameName, nextDialogStep, oneLine, readsOnly, runsInTab } from '../shared/steps'
 import { queryResultText, type QueryStep } from '../shared/queries'
 import { isCriterion, judgeRequest, requestResultText, type RequestStep } from '../shared/requests'
-import type { CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch, UploadFile } from '../shared/types'
+import type { BoxPoint, CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch, UploadFile } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
 import { consoleFailure } from './console'
 import { FrameTracker, type FoundFrame } from './frames'
@@ -833,6 +833,15 @@ async function runStep(
       if (res.errorText) throw new Error(`Navigation to ${step.url} failed: ${res.errorText}`)
       return
     }
+    case 'hover': {
+      // Rests the pointer on the element where it was when recorded, say to open the menu the next step clicks in.
+      // A disabled one can be hovered.
+      const box = await waitFor<{ x: number; y: number } & Hit>(frames, target(step, timeoutMs), timeoutMs, 'hover', closed, step.point)
+      found(box)
+      acted.done = true
+      await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y })
+      return
+    }
     case 'click': {
       const t = target(step, timeoutMs)
       const hover = await waitFor<{ x: number; y: number } & Hit>(frames, t, timeoutMs, 'center', closed)
@@ -1210,22 +1219,26 @@ async function scrollTo(
 /**
  * Polls until the selector, or failing that a backup locator, matches an element, in its iframe if it's in one;
  * resolves with the backup's index as `via`. In 'center' mode the element must also be visible, enabled and the
- * topmost element at its centre, so the click reaches it; the point is in the page's viewport.
+ * topmost element at its centre, so the click reaches it; the point is in the page's viewport. 'hover' mode is the same
+ * but for being enabled.
  * Survives navigations mid-poll.
  */
 async function waitFor<T extends Hit>(
   frames: FrameTracker,
   t: Target,
   timeoutMs: number,
-  mode: 'center' | 'exists',
-  closed: () => boolean
+  mode: 'center' | 'hover' | 'exists',
+  closed: () => boolean,
+  point?: BoxPoint
 ): Promise<T> {
+  // Where in the element to aim, as fractions of its box; the middle of what shows of it if not given.
+  const aim = JSON.stringify(cleanBoxPoint(point) ?? null)
   const expr = (t: Target): string => `(() => {
     const found = ${lookup(t)};
     if (!found) return null;
     const el = found.el, via = found.via, selector = found.selector;
     if (${JSON.stringify(mode)} === 'exists') return { via, selector };
-    if (el.matches(':disabled')) return null;
+    if (${JSON.stringify(mode)} === 'center' && el.matches(':disabled')) return null;
     // The middle of the element or, when visible is set, of the part of it the window and the elements it's in let show.
     const hitAt = (visible) => {
       const r = el.getBoundingClientRect();
@@ -1242,7 +1255,9 @@ async function waitFor<T extends Hit>(
         left = Math.max(left, 0), top = Math.max(top, 0), right = Math.min(right, innerWidth), bottom = Math.min(bottom, innerHeight);
         if (right - left < 1 || bottom - top < 1) return null;
       }
-      const x = (left + right) / 2, y = (top + bottom) / 2;
+      const p = ${aim};
+      const x = p ? r.left + r.width * p.x : (left + right) / 2, y = p ? r.top + r.height * p.y : (top + bottom) / 2;
+      if (p && visible && (x < left || x >= right || y < top || y >= bottom)) return null;
       const hit = document.elementFromPoint(x, y);
       if (!hit || !(hit === el || el.contains(hit) || (el instanceof HTMLLabelElement && el.control === hit))) return null;
       return { x, y };
@@ -1291,7 +1306,7 @@ async function waitFor<T extends Hit>(
     }
     await sleep(100)
   }
-  const what = mode === 'center' ? 'Element not found or not clickable' : 'Element not found'
+  const what = mode === 'center' ? 'Element not found or not clickable' : mode === 'hover' ? 'Element not found or not shown' : 'Element not found'
   throw new Error(`${what}: ${where(t)}${lastError ? ` (${lastError})` : ''}`)
 }
 

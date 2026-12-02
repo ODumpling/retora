@@ -388,7 +388,7 @@ function StepFields({
         ? 'Selector (body is the whole page)'
         : step.type === 'check' && step.selector === PAGE_URL
           ? 'Selector (@url is the page’s URL)'
-          : step.type === 'click' && step.text
+          : (step.type === 'click' || step.type === 'hover') && step.text
             ? `Selector (“${step.text}”)`
             : 'Selector'
       : ''
@@ -402,6 +402,7 @@ function StepFields({
     case 'navigate':
       return row(field('URL', step.url, 'url'))
     case 'click':
+    case 'hover':
       return row(selector)
     case 'fill':
       return row(

@@ -38,6 +38,139 @@ go.addEventListener('mouseenter', () => {
 go.addEventListener('click', () => fetch('/api/clicked'));
 </script>`
 
+// A menu that opens on hover with CSS, with a submenu, and one that JavaScript opens a moment after the pointer arrives.
+const MENU = `<!doctype html><style>
+nav ul{list-style:none;margin:0;padding:0}
+nav>ul>li{display:inline-block;position:relative;padding:8px 16px}
+nav li ul{display:none;position:absolute;left:0;top:100%;background:#eee;min-width:160px}
+nav li ul li ul{left:100%;top:0}
+nav li:hover>ul{display:block}
+#account{position:absolute;left:500px;top:8px;padding:8px 16px}
+#account-menu{display:none}
+#tools{position:absolute;left:700px;top:8px;padding:8px 16px}
+#tools-menu{position:absolute;left:700px;top:44px}
+</style>
+<div id="app" style="min-height:100vh">
+<nav><ul>
+  <li><a href="#" id="products">Products</a>
+    <ul>
+      <li><a href="#" id="mugs">Mugs</a><ul><li><a href="#" data-pick="Blue mug">Blue mug</a></li></ul></li>
+      <li><a href="#" data-pick="Plates">Plates</a></li>
+    </ul>
+  </li>
+</ul></nav>
+<div id="tools" aria-haspopup="menu">Tools</div><div id="tools-menu"></div>
+<div id="account">Account<div id="account-menu"><button data-pick="Sign out">Sign out</button></div></div>
+<p style="margin-top:200px"><input id="q" placeholder="Search"> <button data-pick="Help">Help</button> <button id="open-cart">Open cart</button></p>
+<div id="cart"></div>
+</div>
+<script>
+// A menu that opens on pointerenter, before any mouseover: built when the pointer arrives, gone when it leaves for elsewhere.
+const tools = document.getElementById('tools'), toolsMenu = document.getElementById('tools-menu');
+tools.addEventListener('pointerenter', () => (toolsMenu.innerHTML = '<button data-pick="Export">Export</button>'));
+tools.addEventListener('pointerenter', () => {
+  for (const end = performance.now() + 5; performance.now() < end; ); // the page takes a moment over it, as frameworks do
+});
+document.addEventListener('pointerover', (e) => {
+  if (!tools.contains(e.target) && !toolsMenu.contains(e.target)) toolsMenu.innerHTML = '';
+});
+// The cart shows a moment after it's opened, like content fetched on click.
+document.getElementById('open-cart').addEventListener('click', () =>
+  setTimeout(() => (document.getElementById('cart').innerHTML = '<button data-pick="Checkout">Checkout</button>'), 300)
+);
+const account = document.getElementById('account'), menu = document.getElementById('account-menu');
+let opening;
+account.addEventListener('mouseenter', () => (opening = setTimeout(() => (menu.style.display = 'block'), 200)));
+account.addEventListener('mouseleave', () => (clearTimeout(opening), (menu.style.display = 'none')));
+document.addEventListener('click', (e) => {
+  const item = e.target.closest('[data-pick]');
+  if (!item) return;
+  e.preventDefault();
+  fetch('/api/picked?' + encodeURIComponent(item.dataset.pick));
+});
+</script>`
+
+// Hover menus of other shapes: a plain box that renders its menu into the page, a panel shown by CSS on its group's
+// hover, a drawer collapsed to no height, a menu parked off the page until hovered, a menu that scrolls, a disabled
+// button's flyout, a fixed drawer parked past the window's right edge, a narrow trigger in a wide list item, a caret
+// in a wide button that opens a menu, and a menu clipped to nothing until hovered. #side is a panel that scrolls.
+const MENUS = `<!doctype html><style>
+body{margin:0;font:14px sans-serif}
+#shop{position:absolute;left:20px;top:20px;height:20px;padding:8px;background:#ddd}
+#pop{position:absolute;left:20px;top:56px;background:#eee}
+#pop div{padding:6px}
+.group{position:absolute;left:200px;top:20px;padding:8px;background:#ddd}
+.group .panel{display:none;position:absolute;left:0;top:100%;padding:20px;background:#eee}
+.group:hover .panel{display:block}
+#more{position:absolute;left:400px;top:20px;padding:8px;background:#ddd}
+#more .drawer{max-height:0;overflow:hidden}
+#more:hover .drawer{max-height:200px}
+#parked{position:absolute;left:600px;top:20px;padding:8px;background:#ddd}
+#parked .fly{position:absolute;top:100%;left:0;transform:translateX(-100vw);background:#eee}
+#parked:hover .fly{transform:none}
+#long{position:absolute;left:800px;top:20px;padding:8px;background:#ddd}
+#long .list{display:none;position:absolute;top:100%;left:0;height:90px;overflow:auto;background:#eee;width:140px}
+#long:hover .list{display:block}
+#long .list a{display:block;height:30px}
+#lockwrap{position:absolute;left:20px;top:200px}
+#lockwrap .fly2{display:none;background:#eee}
+#locked:hover ~ .fly2,#lockwrap .fly2:hover{display:block}
+#drawer-btn{position:absolute;left:200px;top:200px;padding:8px;background:#ddd}
+#drawer{position:fixed;right:0;top:0;width:200px;height:100px;background:#eee;transform:translateX(100%)}
+#drawer-btn:hover + #drawer,#drawer:hover{transform:none}
+#wide{position:absolute;left:300px;top:300px;width:600px;list-style:none;margin:0;padding:0}
+#wide li{width:600px;background:#f4f4f4}
+#narrow{width:60px;padding:6px;background:#ddd}
+#wide .fly3{display:none;background:#eee}
+#side{position:absolute;left:20px;top:450px;width:200px;height:100px;overflow:auto;background:#f4f4f4}
+#caretbtn{position:absolute;left:300px;top:450px;width:300px;text-align:left;border:8px solid #999}
+#caretmenu{display:none;position:absolute;left:580px;top:484px;background:#eee}
+#clipwrap{position:absolute;left:700px;top:450px;padding:8px;background:#ddd}
+#clipwrap .clipmenu{clip-path:inset(0 0 100% 0)}
+#clipwrap:hover .clipmenu{clip-path:none}
+</style>
+<div id="shop">Shop</div>
+<div class="group"><span>Team</span><div class="panel"><a href="#" data-pick="Alice">Alice</a></div></div>
+<div id="more">More<div class="drawer"><a href="#" data-pick="Settings">Settings</a></div></div>
+<div id="parked">Parked<div class="fly"><a href="#" data-pick="Flown">Flown</a></div></div>
+<div id="long">Long<div class="list">${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<a href="#" data-pick="Item ${n}">Item ${n}</a>`).join('')}</div></div>
+<input id="q" style="position:absolute;left:20px;top:400px">
+<div id="lockwrap"><button id="locked" disabled>Locked</button><div class="fly2"><a href="#" data-pick="Why">Why</a></div></div>
+<div id="drawer-btn">Drawer</div><div id="drawer"><a href="#" data-pick="Drawn">Drawn</a></div>
+<ul id="wide"><li><div id="narrow">Narrow</div><div class="fly3"><a href="#" data-pick="Thin">Thin</a></div></li></ul>
+<div id="side"><div style="height:600px">Side</div></div>
+<button id="caretbtn">Options <span id="caret" style="float:right">▾</span></button><div id="caretmenu"><a href="#" data-pick="Caret item">Caret item</a></div>
+<div id="clipwrap">Clip<div class="clipmenu"><a href="#" data-pick="Clipped">Clipped</a></div></div>
+<script>
+const shop = document.getElementById('shop');
+shop.addEventListener('mouseenter', () => {
+  if (document.getElementById('pop')) return;
+  const pop = document.createElement('div');
+  pop.id = 'pop';
+  pop.innerHTML = '<div>Apples</div><div>Pears</div>';
+  pop.querySelectorAll('div').forEach((o) => o.addEventListener('click', () => fetch('/api/picked?' + o.textContent)));
+  document.body.append(pop);
+});
+const caretMenu = document.getElementById('caretmenu');
+document.getElementById('caret').addEventListener('pointerenter', () => (caretMenu.style.display = 'block'));
+document.addEventListener('pointerover', (e) => {
+  if (!document.getElementById('caretbtn').contains(e.target) && !caretMenu.contains(e.target)) caretMenu.style.display = 'none';
+});
+const narrow = document.getElementById('narrow'), fly3 = document.querySelector('#wide .fly3');
+narrow.addEventListener('pointerenter', () => (fly3.style.display = 'block'));
+document.getElementById('wide').addEventListener('pointerleave', () => (fly3.style.display = 'none'));
+document.addEventListener('pointerover', (e) => {
+  const pop = document.getElementById('pop');
+  if (pop && !shop.contains(e.target) && !pop.contains(e.target)) pop.remove();
+});
+document.addEventListener('click', (e) => {
+  const item = e.target.closest('[data-pick]');
+  if (!item) return;
+  e.preventDefault();
+  fetch('/api/picked?' + encodeURIComponent(item.dataset.pick));
+});
+</script>`
+
 // An infinite list in a panel: scrolling to its end loads 20 more items. Items past 20 exist only after scrolling.
 // The page itself also scrolls; #log is a chat whose Send button scrolls it to its end.
 // #side is a short panel with a scrollbar to drag; #notes scrolls on Page Down from the field in it; #closed is a
@@ -493,6 +626,8 @@ card.addEventListener('pointerup', (e) => {
 export async function startFixture(): Promise<{
   url: string
   orders: string[]
+  /** Menu items clicked on /menu. */
+  picks: string[]
   /** How far /feed was scrolled when each of its items was clicked. */
   feedTops: number[]
   clicks: number
@@ -519,6 +654,7 @@ export async function startFixture(): Promise<{
   close(): Promise<void>
 }> {
   const orders: string[] = []
+  const picks: string[] = []
   const feedTops: number[] = []
   const uploads: string[] = []
   const drops: string[] = []
@@ -686,6 +822,17 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(req.url === '/slow' ? SLOW : req.url === '/hover' ? HOVER : FEED)
     }
+    if (req.url === '/menu' || req.url === '/menus' || req.url === '/menu-heavy') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      if (req.url === '/menus') return res.end(MENUS)
+      // /menu-heavy: the menu above a table of 5,000 rows of links, on which watching what shows is slow.
+      const rows = req.url === '/menu-heavy' ? Array.from({ length: 5000 }, (_, i) => `<tr><td><a href="#">Row ${i}</a></td><td><button>Edit</button></td></tr>`).join('') : ''
+      return res.end(rows ? MENU.replace('<div id="cart"></div>', `<div id="cart"></div><table>${rows}</table>`) : MENU)
+    }
+    if (req.url?.startsWith('/api/picked?')) {
+      picks.push(decodeURIComponent(req.url.slice('/api/picked?'.length)))
+      return res.end('ok')
+    }
     if (req.url === '/drag') {
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(DRAG)
@@ -742,6 +889,7 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
   return {
     url: `http://127.0.0.1:${port}/`,
     orders,
+    picks,
     paths,
     feedTops,
     uploads,

@@ -58,6 +58,8 @@ function describeAction(step: Step): string {
       return `Go to ${step.url}`
     case 'click':
       return `Click ${step.text ? `“${step.text}” ` : ''}(${step.selector})`
+    case 'hover':
+      return `Hover over ${step.text ? `“${step.text}” ` : ''}(${step.selector})`
     case 'fill':
       return `Type “${step.secret ? '••••••' : step.value}” into ${step.selector}`
     case 'select':

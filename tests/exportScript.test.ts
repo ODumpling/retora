@@ -888,6 +888,54 @@ describe('exported Node.js script', () => {
     expect(p.out).toContain('Passed: Phone popup (1 of 1 checks met)')
   })
 
+  it('hovers to open a menu before clicking in it', async () => {
+    site.picks.length = 0
+    const file = await save(
+      testCase(
+        [
+          { type: 'navigate', url: site.url + 'menu' },
+          { type: 'hover', selector: '#products', text: 'Products' },
+          { type: 'hover', selector: '#mugs', text: 'Mugs' },
+          { type: 'click', selector: '[data-pick="Blue mug"]', text: 'Blue mug' },
+          { type: 'hover', selector: '#account', text: 'Account', point: { x: 0.2, y: 0.5 } },
+          { type: 'click', selector: '[data-pick="Sign out"]', text: 'Sign out' }
+        ],
+        { name: 'Menu' }
+      )
+    )
+    const r = await run(file, [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('  2. Hover over “Products” (#products)')
+    expect(site.picks).toEqual(['Blue mug', 'Sign out'])
+  })
+
+  it('hovers where the pointer was, inside a bordered element', async () => {
+    site.picks.length = 0
+    const file = await save(
+      testCase(
+        [
+          { type: 'navigate', url: site.url + 'menus' },
+          { type: 'hover', selector: '#caretbtn', text: 'Options', point: { x: 0.933, y: 0.5 } }, // near the caret's left edge: past it, unless the border is allowed for
+          { type: 'click', selector: '[data-pick="Caret item"]', text: 'Caret item' }
+        ],
+        { name: 'Caret' }
+      )
+    )
+    const r = await run(file, [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(site.picks).toEqual(['Caret item'])
+  })
+
+  it.each(LANGS)('hovers before clicking in the %s script', (lang) => {
+    const script = exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }, { type: 'hover', selector: '#products' }]), lang)
+    expect(script).toMatch(/[hH]over\("#products"\)/)
+    // Where in it the pointer was, when recorded.
+    const at = exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }, { type: 'hover', selector: '#products', point: { x: 0.9, y: 0.5 } }]), lang)
+    expect(at).toMatch(/[hH]over\("#products", (\[0\.9, 0\.5\]|\(0\.9, 0\.5\)|new\[\] \{ 0\.9f, 0\.5f \})\)/)
+  })
+
   it('rejects unknown options', async () => {
     const r = await run(await save(buyMug()), ['--nope'])
     expect(r.code).toBe(2)
