@@ -34,8 +34,8 @@ import { renderReportHtml, requestsByStep } from './report'
 import { normalizeSlackWebhook } from './slack'
 import { account, hasPlainSecrets, joinSecrets, keepUnresolved, KeychainError, slotsOf, splitSecrets, type SecretVault, type StoredTest } from './secrets'
 import { normalizeBaseUrl } from './urls'
-import { baselineIds, isBaselineId } from '../shared/screenshots'
-import { readPng } from './screenshot'
+import { baselineIds, isBaselineId, validRegions } from '../shared/screenshots'
+import { pngSize, readPng } from './screenshot'
 
 /**
  * JSON-on-disk storage for tests and failure reports.
@@ -325,6 +325,17 @@ export class Store {
         if (was.scroll) s.scroll = was.scroll
         else delete s.scroll
       })
+      // Ignored regions are cut to the baseline as it is now, which a new one accepted since may have resized.
+      for (const [i, s] of fields.steps.entries()) {
+        if (s.type !== 'screenshot' || !s.ignore?.length) continue
+        const png = await readFile(this.baselineFile(id, s.baseline)).catch(() => undefined)
+        if (!png || png.length < 24) continue
+        try {
+          s.ignore = validRegions(s.ignore, pngSize(png))
+        } catch (err) {
+          throw new Error(`Step ${i + 1}: ${(err as Error).message}`)
+        }
+      }
       const edited: TestCase = { ...test, ...fields, id: test.id }
       // A rename in the editor keeps the history.
       if (replays && sameRun(saved, edited)) edited.replays = replays

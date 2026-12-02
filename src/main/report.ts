@@ -1,11 +1,11 @@
-import type { Frame, MockedRequest, NetworkEntry, Report, ShotImages, Step, StepRect } from '../shared/types'
+import type { Frame, MockedRequest, NetworkEntry, Report, ShotImages, ShotRegion, Step, StepRect } from '../shared/types'
 import { screenLabel } from '../shared/screens'
 import { describeStep, usesTabs } from '../shared/steps'
 import { describeLocator } from '../shared/locators'
 import { checkSummary, resultText } from '../shared/checks'
 import { namesUsed, queryResultText, queryVerb } from '../shared/queries'
 import { describeRequest, isCriterion, isUnmet, requestResultText, type Criterion } from '../shared/requests'
-import { shotResultText, shotSummary } from '../shared/screenshots'
+import { clipRegion, regionCount, shotResultText, shotSummary } from '../shared/screenshots'
 
 /** Header values hidden in reports, since reports are meant to be shared. */
 const REDACTED_HEADERS = new Set(['authorization', 'cookie', 'set-cookie', 'proxy-authorization', 'x-api-key'])
@@ -147,7 +147,7 @@ function criterionResult(s: Step): string | undefined {
   if (s.type === 'check' && s.result) return resultText(s.match, s.result, s)
   if (s.type === 'request' && s.result) return requestResultText(s, s.result)
   if (s.type === 'query' && s.result) return queryResultText(s.match, s.result)
-  if (s.type === 'screenshot' && s.result) return shotResultText(s.result, s.threshold)
+  if (s.type === 'screenshot' && s.result) return shotResultText(s.result, s)
   return undefined
 }
 
@@ -225,9 +225,39 @@ function shotsHtml(r: Report, index: number): string {
     r.source === 'replay' && r.testId && step?.type === 'screenshot' && step.result?.ok === false && shots.actual
       ? `<p class="muted">If the change is expected, use “Accept step ${index + 1} as new baseline” on this report in Retora’s Reports tab.</p>`
       : ''
+  const ignore = step?.type === 'screenshot' ? (step.ignore ?? []) : []
+  const ignored = ignore.length
+    ? `<p class="muted"><span class="ign-key" aria-hidden="true"></span> ${regionCount(ignore.length)} ignored: what shows there doesn’t count.</p>`
+    : ''
   return `<div class="shots">${pics
-    .map(([label, data]) => `<figure><figcaption>${label}</figcaption><img loading="lazy" alt="${label} picture, step ${index + 1}" src="data:image/png;base64,${esc(data)}"></figure>`)
-    .join('')}</div>${accept}`
+    .map(
+      ([label, data]) =>
+        `<figure><figcaption>${label}</figcaption><div class="pic"><img loading="lazy" alt="${label} picture, step ${index + 1}${ignore.length ? `, ${regionCount(ignore.length)} outlined as ignored` : ''}" src="data:image/png;base64,${esc(data)}">${regionsHtml(ignore, data!)}</div></figure>`
+    )
+    .join('')}</div>${ignored}${accept}`
+}
+
+/** Ignored regions outlined over a picture (base64 PNG), placed in percent of its size so they scale with it. */
+function regionsHtml(ignore: ShotRegion[], png: string): string {
+  const size = pictureSize(png)
+  if (!size) return ''
+  const pct = (v: number, of: number): string => `${Math.round((v / of) * 1e6) / 1e4}%`
+  return ignore
+    .flatMap((region) => {
+      const r = clipRegion(region, size)
+      return r
+        ? [`<span class="ign" style="left:${pct(r.x, size.width)};top:${pct(r.y, size.height)};width:${pct(r.width, size.width)};height:${pct(r.height, size.height)}" title="Ignored: ${r.width}×${r.height} at ${r.x}, ${r.y}"></span>`]
+        : []
+    })
+    .join('')
+}
+
+/** Width and height of a base64 PNG, from its header. */
+function pictureSize(png: string): { width: number; height: number } | undefined {
+  const head = Buffer.from(png.slice(0, 32), 'base64')
+  if (head.length < 24) return undefined
+  const [width, height] = [head.readUInt32BE(16), head.readUInt32BE(20)]
+  return width && height ? { width, height } : undefined
 }
 
 /** The row of the test's data the replay ran with, so a failed row can be told from the others and tried again. */
@@ -448,7 +478,10 @@ h4{margin:12px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;
 .ac .err{margin-top:2px}
 .shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-top:8px}
 .shots figure{margin:0}.shots figcaption{font-size:12px;color:var(--muted);margin-bottom:2px}
-.shots img{display:block;background:repeating-conic-gradient(var(--code) 0 25%,transparent 0 50%) 0 0/16px 16px}
+.shots .pic{position:relative;display:inline-block;max-width:100%;vertical-align:top;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.shots img{display:block;border:0;border-radius:0;background:repeating-conic-gradient(var(--code) 0 25%,transparent 0 50%) 0 0/16px 16px}
+.ign,.ign-key{position:absolute;box-sizing:border-box;border:2px dashed #2563eb;background:repeating-linear-gradient(45deg,rgba(37,99,235,.28) 0 4px,rgba(37,99,235,.08) 4px 8px)}
+.ign-key{position:relative;display:inline-block;width:14px;height:10px;vertical-align:-1px}
 code{font:12px ui-monospace,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:4px}code.sql{white-space:pre-wrap;overflow-wrap:anywhere}
 .console{list-style:none;padding:0;margin:0;display:grid;gap:6px}.ce{border:1px solid var(--bad);border-radius:8px;padding:10px 12px;overflow-wrap:anywhere}.ce pre{margin:6px 0 0;white-space:pre-wrap}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
+import { _electron as electron, type ElectronApplication, type Locator, type Page } from 'playwright-core'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { clickIn, startFixture, startSlackHook } from '../tests/fixture'
 
@@ -2218,4 +2218,71 @@ it('mocks responses from a cURL command and a HAR file on replay, and reports th
   await popupRow.getByRole('button', { name: 'Replay', exact: true }).click()
   await popupRow.locator('.ok:has-text("Passed")').waitFor()
   expect(site.paths.filter((p) => p === '/signin')).toHaveLength(signins)
+})
+
+it('ignores regions drawn on a screenshot check’s baseline, while recording and in the editor', async () => {
+  Object.assign(site.look, { color: '#0891b2', width: 120 })
+  await newRecording('Badge with a changing half', site.url + 'look')
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#badge')
+  await ui.getByRole('button', { name: 'Add a check' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  await browserWin.click('#badge')
+  await ui.getByLabel('Check', { exact: true }).click()
+  await ui.getByRole('option', { name: 'Screenshot', exact: true }).click()
+  await ui.getByRole('listbox').waitFor({ state: 'detached' })
+  /** Drags across a baseline picture, from and to fractions of its width and height (beyond 1 is past its edge). */
+  const drag = async (img: Locator, from: [number, number], to: [number, number]): Promise<void> => {
+    await img.scrollIntoViewIfNeeded()
+    const box = (await img.boundingBox())!
+    await ui.mouse.move(box.x + box.width * from[0], box.y + box.height * from[1])
+    await ui.mouse.down()
+    await ui.mouse.move(box.x + box.width * to[0], box.y + box.height * to[1], { steps: 5 })
+    await ui.mouse.up()
+  }
+  const picture = ui.getByRole('img', { name: 'Baseline picture of #badge' })
+  await picture.waitFor()
+  const regions = ui.getByRole('list', { name: 'Ignored regions' })
+
+  // the left half of the 120×40 badge, dragged from its top left corner to past its bottom edge
+  await drag(picture, [0.001, 0.001], [0.5, 1.5])
+  await expect.poll(() => regions.getByRole('listitem').allTextContents()).toEqual(['1: 60×40 at 0, 0'])
+  // a click draws nothing; a second region can be taken off again
+  await picture.click({ position: { x: 5, y: 5 } })
+  await drag(picture, [0.6, 0.2], [0.8, 0.6])
+  await expect.poll(() => regions.getByRole('listitem').count()).toBe(2)
+  if (shots) await ui.screenshot({ path: join(shots, '23-ignore-regions-recording.png') })
+  await regions.getByRole('button', { name: 'Stop ignoring region 2' }).click()
+  await expect.poll(() => regions.getByRole('listitem').allTextContents()).toEqual(['1: 60×40 at 0, 0'])
+  await ui.getByRole('button', { name: 'Add screenshot check' }).click()
+  await ui.waitForSelector('.steps li.met:nth-child(2)')
+  expect(await ui.locator('.steps .desc').nth(1).textContent()).toBe('Check #badge looks like its baseline screenshot (up to 1% different, 1 region ignored)')
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Badge with a changing half' })
+  await row.waitFor()
+
+  // the editor shows the baseline with its region, and draws the other half too
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const check = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') }).getByRole('group', { name: 'Step 2' })
+  const edited = check.getByRole('list', { name: 'Ignored regions' })
+  expect(await edited.getByRole('listitem').allTextContents()).toEqual(['1: 60×40 at 0, 0'])
+  await drag(check.getByRole('img', { name: 'Baseline picture of #badge' }), [0.5, 0.001], [1.2, 1.2])
+  await expect.poll(() => edited.getByRole('listitem').allTextContents()).toEqual(['1: 60×40 at 0, 0', '2: 60×40 at 60, 0'])
+  if (shots) await ui.screenshot({ path: join(shots, '24-ignore-regions-editor.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+
+  // the whole badge is ignored: turning it red doesn't fail the check
+  site.look.color = '#b91c1c'
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · 1 of 1 checks met")').waitFor()
+
+  // without the second region, the red right half fails it
+  await row.getByRole('button', { name: 'Edit' }).click()
+  await check.getByRole('button', { name: 'Stop ignoring region 2' }).click()
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.error:has-text("Failed at step 2")').waitFor()
+  expect(await row.locator('.error').textContent()).toContain('100% of the pixels compared differ from the baseline, more than the 1% allowed')
+  site.look.color = '#0891b2'
 })

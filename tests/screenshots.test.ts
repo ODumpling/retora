@@ -1,0 +1,89 @@
+import { PNG } from 'pngjs'
+import { describe, expect, it } from 'vitest'
+import { compareShots, readPng } from '../src/main/screenshot'
+import { clipRegion, MAX_REGIONS, shotSummary, validRegions } from '../src/shared/screenshots'
+
+/** A PNG of `w` × `h` pixels painted by `paint`. */
+const png = (w: number, h: number, paint: (x: number, y: number) => [number, number, number]): Buffer => {
+  const img = new PNG({ width: w, height: h })
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const [r, g, b] = paint(x, y)
+      img.data.set([r, g, b, 255], (y * w + x) * 4)
+    }
+  return PNG.sync.write(img)
+}
+const WHITE: [number, number, number] = [255, 255, 255]
+const BLACK: [number, number, number] = [0, 0, 0]
+
+describe('ignored regions of a screenshot check', () => {
+  const white = png(10, 10, () => WHITE)
+  /** White, with a black 3×3 square at the top left: 9 of 100 pixels differ from white. */
+  const stamped = png(10, 10, (x, y) => (x < 3 && y < 3 ? BLACK : WHITE))
+
+  it('leaves what changes inside a region out of the comparison', () => {
+    expect(compareShots(white, stamped).diff).toBe(0.09)
+    expect(compareShots(white, stamped, { ignore: [{ x: 0, y: 0, width: 3, height: 3 }] })).toEqual({ diff: 0 })
+    // the share is of the pixels compared: 3 of the 94 left differ
+    expect(compareShots(white, stamped, { ignore: [{ x: 0, y: 0, width: 2, height: 3 }] }).diff).toBe(3 / 94)
+    // overlapping regions leave each pixel out once
+    expect(compareShots(white, stamped, { ignore: [{ x: 0, y: 0, width: 2, height: 3 }, { x: 1, y: 0, width: 1, height: 3 }] }).diff).toBe(3 / 94)
+    // a region reaching past the picture is cut to it
+    expect(compareShots(white, stamped, { ignore: [{ x: 0, y: 0, width: 50, height: 3 }] })).toEqual({ diff: 0 })
+    // a region outside the picture leaves nothing out
+    expect(compareShots(white, stamped, { ignore: [{ x: 20, y: 20, width: 5, height: 5 }] }).diff).toBe(0.09)
+    // all of it ignored: nothing to compare, nothing differs
+    expect(compareShots(white, stamped, { ignore: [{ x: 0, y: 0, width: 10, height: 10 }] })).toEqual({ diff: 0 })
+  })
+
+  it('keeps the baseline as it is, to compare many pictures with it', () => {
+    const decoded = readPng(stamped)
+    const before = Buffer.from(decoded.data)
+    expect(compareShots(decoded, white, { ignore: [{ x: 0, y: 0, width: 3, height: 3 }] })).toEqual({ diff: 0 })
+    expect(decoded.data.equals(before)).toBe(true)
+    expect(compareShots(decoded, white).diff).toBe(0.09)
+  })
+
+  it('still fails a picture whose size changed, and counts the pixels only one picture has', () => {
+    const wider = png(11, 10, (x, y) => (x < 3 && y < 3 ? BLACK : WHITE))
+    // the extra column differs; the ignored 9 pixels aren't counted: 10 of 110 - 9
+    expect(compareShots(white, wider, { ignore: [{ x: 0, y: 0, width: 3, height: 3 }] })).toEqual({ diff: 10 / 101, resized: { from: '10×10', to: '11×10' } })
+  })
+
+  it('draws the difference without the ignored pixels in red', () => {
+    const { image } = compareShots(white, stamped, { withImage: true, ignore: [{ x: 0, y: 0, width: 2, height: 3 }] })
+    const diff = readPng(image!)
+    const red = (x: number, y: number): boolean => {
+      const i = (y * diff.width + x) * 4
+      return diff.data[i] === 255 && diff.data[i + 1] === 0 && diff.data[i + 2] === 0
+    }
+    expect(red(0, 0)).toBe(false)
+    expect(red(1, 2)).toBe(false)
+    expect(red(2, 0)).toBe(true)
+  })
+
+  it('takes only whole-pixel rectangles, and with the picture’s size, cuts them to it', () => {
+    expect(validRegions(undefined)).toEqual([])
+    expect(validRegions([{ x: 0, y: 1, width: 2, height: 3 }])).toEqual([{ x: 0, y: 1, width: 2, height: 3 }])
+    // only its four numbers are kept
+    expect(validRegions([{ x: 0, y: 1, width: 2, height: 3, colour: 'red' }])).toEqual([{ x: 0, y: 1, width: 2, height: 3 }])
+    expect(() => validRegions({})).toThrow('aren’t a list')
+    for (const bad of [{ x: -1, y: 0, width: 1, height: 1 }, { x: 0, y: 0, width: 0, height: 1 }, { x: 0.5, y: 0, width: 1, height: 1 }, { x: '1', y: 0, width: 1, height: 1 }, null])
+      expect(() => validRegions([{ x: 0, y: 0, width: 1, height: 1 }, bad])).toThrow('Ignored region 2 isn’t a rectangle on the picture.')
+    expect(() => validRegions(Array(MAX_REGIONS + 1).fill({ x: 0, y: 0, width: 1, height: 1 }))).toThrow(`at most ${MAX_REGIONS}`)
+    const size = { width: 100, height: 50 }
+    expect(validRegions([{ x: 90, y: 40, width: 20, height: 20 }], size)).toEqual([{ x: 90, y: 40, width: 10, height: 10 }])
+    expect(() => validRegions([{ x: 100, y: 0, width: 5, height: 5 }], size)).toThrow('Ignored region 1 is outside the picture.')
+    expect(clipRegion({ x: 0, y: 50, width: 5, height: 5 }, size)).toBeUndefined()
+  })
+
+  it('says how many regions a check ignores', () => {
+    expect(shotSummary({ selector: '#card', threshold: 0.01 })).toBe('#card looks like its baseline screenshot (up to 1% different)')
+    expect(shotSummary({ selector: '#card', threshold: 0.01, ignore: [{ x: 0, y: 0, width: 1, height: 1 }] })).toBe(
+      '#card looks like its baseline screenshot (up to 1% different, 1 region ignored)'
+    )
+    expect(shotSummary({ selector: 'body', threshold: 0, ignore: Array(2).fill({ x: 0, y: 0, width: 1, height: 1 }) })).toBe(
+      'the page looks like its baseline screenshot (up to 0% different, 2 regions ignored)'
+    )
+  })
+})

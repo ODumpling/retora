@@ -127,6 +127,11 @@ export type Step = (
       /** For the page: where it was scrolled to, so the replay pictures the same part of it. */
       scroll?: { x: number; y: number }
       threshold: number
+      /**
+       * Parts of the baseline left out of the comparison, such as a date or an ad that changes on every run. Their
+       * pixels count neither as differing nor towards the share that may differ.
+       */
+      ignore?: ShotRegion[]
       at: number
       result?: ScreenshotResult
     }
@@ -151,6 +156,14 @@ export type Step = (
    */
   tab?: number
 } & Located
+
+/** A rectangle drawn on a baseline picture, in the picture's pixels from its top left. */
+export interface ShotRegion {
+  x: number
+  y: number
+  width: number
+  height: number
+}
 
 /** The page's size and pixel ratio when a baseline was taken. Replays show the page at this size, so the pictures line up. */
 export interface ShotViewport {
@@ -292,7 +305,7 @@ export type NewCheckStep =
    * `shot` is the id of a picture taken with `record:screenshot`, which becomes the baseline; the element (and its
    * iframe, backups and tab) is the one the picture was taken of.
    */
-  | { type: 'screenshot'; shot: string; threshold: number }
+  | { type: 'screenshot'; shot: string; threshold: number; ignore?: ShotRegion[] }
 
 /** A picture of an element or the page taken while recording, to become a screenshot check's baseline. */
 export interface ShotPreview {
