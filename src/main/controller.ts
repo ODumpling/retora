@@ -18,6 +18,7 @@ import {
   type Vars
 } from '../shared/checks'
 import { generatedKind, isUnknownRandom } from '../shared/generated'
+import { cleanData, rowSummary, rowsResult, rowValues } from '../shared/data'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, MAX_WAIT_MS, runsInTab, stepList } from '../shared/steps'
 import { generatedForRun, namesUsed, queryNames, quotedNamesProblem, queryStepNames, type SqlDialect } from '../shared/queries'
 import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, requestMatches, windowStart } from '../shared/requests'
@@ -26,6 +27,7 @@ import type {
   CaptureOptions,
   CheckResult,
   ConsoleError,
+  DataRow,
   DbConfig,
   FoundBy,
   Locator,
@@ -37,6 +39,7 @@ import type {
   RecentRequests,
   RecordStartRequest,
   ReplayResult,
+  RowResult,
   QueryResult,
   Report,
   RequestResult,
@@ -807,7 +810,29 @@ export class Controller {
       const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl) } : saved
       const retry = suite?.retryFailedSteps === true
       // The suite's variables at their values for the environment, or the recorded site.
-      const result = await this.runReplay(test, environment, visible, retry, suiteValues(suite?.variables, environment?.id))
+      const vars = suiteValues(suite?.variables, environment?.id)
+      let result: ReplayResult
+      if (!test.data) result = await this.runReplay(test, environment, visible, retry, vars)
+      else {
+        // Once per row, each in a fresh browser, every row run even after one fails. A row's value wins over a suite variable.
+        const rows: RowResult[] = []
+        let single: ReplayResult | undefined
+        for (const [i] of test.data.rows.entries()) {
+          const values = rowValues(test.data, i)
+          const row: DataRow = { row: i + 1, of: test.data.rows.length, file: test.data.file, values }
+          const started = Date.now()
+          const ran: { noState?: boolean } = {}
+          const r = await this.runReplay(test, environment, visible, retry, { ...vars, ...values }, row, ran)
+          // A saved state missing fails every row the same way: the replay fails once, with the first row's result and
+          // report. Other failures, even before a step (a browser that closed as it started, say), are that row's.
+          if (i === 0 && !r.ok && ran.noState) {
+            single = r
+            break
+          }
+          rows.push({ row: i + 1, values, ...r, ms: Date.now() - started })
+        }
+        result = single ?? rowsResult(rows)
+      }
       const replay: PastReplay = { ...result, ...(environment ? { env: environment.name } : {}), at: Date.now() }
       // Added to the test's history. A result that can't be kept still shows until the app restarts.
       await this.store.saveReplay(id, saved, replay).catch(() => undefined)
@@ -824,7 +849,10 @@ export class Controller {
     environment: TestEnvironment | undefined,
     visible: boolean,
     retryFailedSteps: boolean,
-    vars: Vars
+    vars: Vars,
+    row?: DataRow,
+    /** Set when the saved state the test starts from is missing, which fails any run of it the same way. */
+    ran: { noState?: boolean } = {}
   ): Promise<ReplayResult> {
     const id = test.id
     // Made once as the run starts, so a check later in the run sees the value typed earlier.
@@ -852,7 +880,8 @@ export class Controller {
     const checks = (): ReplayResult['checks'] =>
       totalChecks ? { passed: outcomes.filter((o) => 'result' in o && o.result.ok).length, total: totalChecks } : undefined
     const retried = (): Pick<ReplayResult, 'retried'> => (retries.size ? { retried: [...retries.keys()].sort((a, b) => a - b) } : {})
-    const against = environment ? ` against ${environment.name}` : ''
+    // Which row of the test's data, so a failed row's report says which values it ran with.
+    const against = `${environment ? ` against ${environment.name}` : ''}${row ? ` with row ${row.row} of ${row.of} (${rowSummary(row.values)})` : ''}`
     const report = (o: Pick<Report, 'qaNote' | 'failedStepIndex' | 'error' | 'passed'>): Promise<Report> =>
       this.buildReport({
         testId: test.id,
@@ -862,6 +891,7 @@ export class Controller {
         startUrl: test.startUrl,
         environment: environment && { name: environment.name, baseUrl: environment.baseUrl },
         generated,
+        row,
         ...o,
         steps: test.steps.map((s, i) => {
           const step = withOutcome({ ...s, at: startedAt[i] ?? 0, ...(foundBy[i] ? { foundBy: foundBy[i].locator } : {}) }, outcomes[i])
@@ -881,7 +911,12 @@ export class Controller {
         capture: test.capture
       })
     try {
-      const state = test.startState ? await this.requireState(test.startState, test.startUrl, environment) : undefined
+      const state = test.startState
+        ? await this.requireState(test.startState, test.startUrl, environment).catch((err: unknown) => {
+            ran.noState = true
+            throw err
+          })
+        : undefined
       handle = await this.launch(test.browser, { headless: !visible, replay: true })
       // Before the screencast and captures, which are of the test's own steps.
       if (state) await loadState(handle.session, state)
@@ -914,7 +949,7 @@ export class Controller {
         onStep: (index) => {
           startedAt[index] = Date.now()
           screencast?.pin()
-          this.emit('replay:progress', { testId: id, index, total: test.steps.length })
+          this.emit('replay:progress', { testId: id, index, total: test.steps.length, ...(row ? { row: row.row, rows: row.of } : {}) })
         },
         onOutcome: (index, outcome) => (outcomes[index] = outcome),
         onRetry: (index, error) => {
@@ -1066,6 +1101,7 @@ export class Controller {
     startUrl: string
     environment?: Report['environment']
     generated?: Report['generated']
+    row?: Report['row']
     qaNote: string
     steps: Step[]
     failedStepIndex?: number
@@ -1097,6 +1133,7 @@ export class Controller {
       startUrl: o.startUrl,
       ...(o.environment ? { environment: o.environment } : {}),
       ...(o.generated?.length ? { generated: o.generated } : {}),
+      ...(o.row ? { row: o.row } : {}),
       qaNote: o.qaNote,
       steps: o.steps.map((s) => {
         if (s.type === 'fill' && s.secret) return { ...s, value: '••••••' }
@@ -1187,15 +1224,18 @@ const DIALOG_KINDS = ['alert', 'confirm', 'prompt'] as const
 
 /**
  * Checks an edited test and keeps only the fields each step type has. The first step opens the start URL;
- * typed text and checks use only the suite's `variables`, values captured before them and generated values.
+ * typed text and checks use only the suite's `variables`, the columns of the test's data, values captured before them
+ * and generated values.
  */
 export function validateEdit(
   edit: TestEdit,
   dialect: SqlDialect = 'postgres',
   variables: string[] = []
-): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors' | 'startState'> {
+): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors' | 'startState' | 'data'> {
   const name = String(edit.name ?? '').trim()
   if (!name) throw new Error('Give the test a name.')
+  const data = cleanData(edit.data)
+  const columns = data?.columns ?? []
   const startUrl = normalizeUrl(String(edit.startUrl ?? ''))
   if (!BROWSER_KINDS.includes(edit.browser)) throw new Error('Pick a browser.')
   if (!Array.isArray(edit.steps) || edit.steps.length === 0 || edit.steps[0]?.type !== 'navigate') {
@@ -1219,9 +1259,12 @@ export function validateEdit(
         const literally = verb === 'types' ? ` To type it as it is, write \\{{${random[0]}}}.` : ''
         throw new Error(`Step ${n}: ${unknownRandomText(random)}${literally}`)
       }
-      const missing = names.filter((v) => !captured.has(v) && !variables.includes(v) && !generatedKind(v))
+      const missing = names.filter((v) => !captured.has(v) && !variables.includes(v) && !columns.includes(v) && !generatedKind(v))
       if (missing.length) {
-        const what = missing.length === 1 ? 'which isn’t a suite variable or captured before it' : 'which aren’t suite variables or captured before it'
+        const what =
+          missing.length === 1
+            ? `which isn’t a suite variable${data ? ', a column of the test’s data' : ''} or captured before it`
+            : `which aren’t suite variables${data ? ', columns of the test’s data' : ''} or captured before it`
         const literally = verb === 'types' ? ` To type it as it is, write \\{{${missing[0]}}}.` : ''
         throw new Error(`Step ${n} ${verb} ${missing.map((v) => `{{${v}}}`).join(', ')}, ${what}.${literally}`)
       }
@@ -1349,7 +1392,15 @@ export function validateEdit(
   })
   const startState = typeof edit.startState === 'string' ? edit.startState.trim() : ''
   if (startState) siteOf(startUrl) // a file has no site to load a state for
-  return { name, startUrl, browser: edit.browser, steps, ...(edit.noConsoleErrors === true ? { noConsoleErrors: true } : {}), ...(startState ? { startState } : {}) }
+  return {
+    name,
+    startUrl,
+    browser: edit.browser,
+    steps,
+    ...(edit.noConsoleErrors === true ? { noConsoleErrors: true } : {}),
+    ...(startState ? { startState } : {}),
+    ...(data ? { data } : {})
+  }
 }
 
 /** A step's own wait time, in whole ms; undefined to use the default. */

@@ -1,5 +1,5 @@
 import { dueBetween } from '../shared/schedule'
-import type { TestSuite } from '../shared/types'
+import type { ReplayResult, TestSuite } from '../shared/types'
 import type { SuiteRunOutcome } from './controller'
 
 /** How often the scheduler looks for suites that are due. */
@@ -90,15 +90,25 @@ export function failureNotice(o: SuiteRunOutcome): { title: string; body: string
   const failed = o.results.filter((r) => !r.result.ok)
   if (!failed.length) return undefined
   const on = o.env ? ` on ${o.env}` : ''
+  // A test with data failed in its rows: its first failed row says where and why, and has the report.
+  const detail = (r: (typeof failed)[number]): ReplayResult & { row?: number } =>
+    r.result.rows?.find((row) => !row.ok && row.reportId) ?? r.result.rows?.find((row) => !row.ok) ?? r.result
   // The notification opens one report: the first failure's that has one.
-  const first = failed.find((r) => r.result.reportId) ?? failed[0]
-  const at = first.result.failedStepIndex !== undefined ? ` at step ${first.result.failedStepIndex + 1}` : ''
-  const why = (first.result.error ?? 'it didn’t finish').replace(/\.$/, '')
-  const more = failed.length > 1 ? ` ${failed.length - 1} more failed; see Reports.` : ''
+  const firstFailed = failed.find((r) => detail(r).reportId) ?? failed[0]
+  const first = detail(firstFailed)
+  const inRow = first.row !== undefined ? ` in row ${first.row}` : ''
+  const at = first.failedStepIndex !== undefined ? ` at step ${first.failedStepIndex + 1}` : ''
+  const why = (first.error ?? 'it didn’t finish').replace(/\.$/, '')
+  // Other rows of the same test that failed, then other tests.
+  const rowsMore = (firstFailed.result.rows?.filter((row) => !row.ok).length ?? 1) - 1
+  const more = [
+    rowsMore ? ` ${rowsMore} more ${rowsMore === 1 ? 'row' : 'rows'} of it failed.` : '',
+    failed.length > 1 ? ` ${failed.length - 1} more failed; see Reports.` : rowsMore ? ' See Reports.' : ''
+  ].join('')
   return {
     title: `${o.suite}${on}: ${failed.length} of ${o.results.length} ${o.results.length === 1 ? 'test' : 'tests'} failed`,
-    body: `“${first.testName}” failed${at}: ${why}.${more}`,
-    ...(first.result.reportId ? { reportId: first.result.reportId } : {})
+    body: `“${firstFailed.testName}” failed${inRow}${at}: ${why}.${more}`,
+    ...(first.reportId ? { reportId: first.reportId } : {})
   }
 }
 

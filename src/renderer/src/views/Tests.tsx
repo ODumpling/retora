@@ -3,8 +3,9 @@ import { Bell, Braces, CalendarClock, Ellipsis, Eye, Globe, Pencil, Play, Plus, 
 import { passedOnRetry, stepList } from '../../../shared/steps'
 import { generatedSummary } from '../../../shared/generated'
 import { dayName, describeSchedule, WEEK } from '../../../shared/schedule'
-import { parallelOf, runPool, SCHEDULED_RUN_BUSY, suiteRunResult, suiteTests, type PoolProgress } from '../../../shared/suiteRun'
-import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type SuiteRunState, type SuiteRunTestResult, type SuiteSchedule, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
+import { parallelOf, type PoolProgress, runPool, SCHEDULED_RUN_BUSY, suiteRunResult, suiteTests } from '../../../shared/suiteRun'
+import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type RowResult, type SuiteRunState, type SuiteRunTestResult, type SuiteSchedule, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
+import { rowsOutcome, rowSummary, valuesOf } from '../../../shared/data'
 import { foundBySummary, selectorUpdates } from '../../../shared/locators'
 import {
   allPlaces,
@@ -49,6 +50,18 @@ import { FlakyBadge, RECENT, ReplayStrip, TestHistory } from './TestHistory'
 export type Scope = { kind: 'all' } | { kind: 'suite'; suiteId: string } | { kind: 'group'; suiteId: string; groupId: string } | { kind: 'none' }
 
 type RunOutcome = (ReplayResult | { ok: false; error: string }) & { env?: string; at?: number }
+
+/**
+ * How a replay went, after “Passed” or “Failed”: after which retries and with how many checks met, or the step it
+ * failed at and why; for a test with data, in how many rows.
+ */
+function outcomeDetail(outcome: RunOutcome | RowResult): string {
+  const r = outcome as ReplayResult
+  if (r.rows) return rowsOutcome(r.rows)
+  if (r.ok) return `${r.retried?.length ? ` after retrying ${stepList(r.retried)}` : ''}${r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}`
+  const at = r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}${r.retried?.includes(r.failedStepIndex) ? ' after a retry' : ''}` : ''
+  return `${at}: ${r.error}${passedOnRetry(r.retried, r.failedStepIndex)}`
+}
 interface SuiteResult {
   passed: number
   total: number
@@ -68,6 +81,47 @@ const ANY_TAG = ','
 /** Starts the id of a run by tag, which no suite or group id does. */
 const TAG_RUN = 'tag:'
 
+/** Each row of a replay of a test with data: the failed ones listed, the passed ones folded under a line. */
+function RowResults(props: { name: string; rows: RowResult[]; data: TestCase['data']; reports: ReportSummary[] }) {
+  const line = (row: RowResult) => (
+    <li key={row.row} className={cn('text-[12.5px]', row.ok ? 'ok text-success' : 'error text-destructive')}>
+      Row {row.row} ({rowSummary(valuesOf(row, props.data))}): {row.ok ? 'Passed' : 'Failed'}
+      {outcomeDetail(row)}
+      {row.generated?.length ? ` · Generated ${generatedSummary(row.generated)}.` : ''}
+      {row.reportId && props.reports.some((p) => p.id === row.reportId) && (
+        <Button
+          variant="link"
+          size="xs"
+          className="h-auto py-0"
+          aria-label={`Open row ${row.row}’s report`}
+          onClick={() => api.invoke('reports:open', row.reportId)}
+        >
+          Open report
+        </Button>
+      )}
+    </li>
+  )
+  const failed = props.rows.filter((row) => !row.ok)
+  const passed = props.rows.filter((row) => row.ok)
+  return (
+    <>
+      {failed.length > 0 && (
+        <ul aria-label={`Failed rows of ${props.name}`} className="flex flex-col gap-0.5">
+          {failed.map(line)}
+        </ul>
+      )}
+      {passed.length > 0 && (
+        <details className="text-[12.5px]">
+          <summary className="cursor-pointer text-muted-foreground">{passed.length === 1 ? '1 row passed' : `${passed.length} rows passed`}</summary>
+          <ul aria-label={`Passed rows of ${props.name}`} className="flex flex-col gap-0.5">
+            {passed.map(line)}
+          </ul>
+        </details>
+      )}
+    </>
+  )
+}
+
 export function TestsView(props: {
   suites: TestSuite[]
   tests: TestCase[]
@@ -86,7 +140,7 @@ export function TestsView(props: {
   /** Tests replaying now, by id. A suite runs several at once. */
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set())
   /** The step each replaying test is on, by test id. */
-  const [progress, setProgress] = useState<Record<string, { index: number; total: number }>>({})
+  const [progress, setProgress] = useState<Record<string, { index: number; total: number; row?: number; rows?: number }>>({})
   /** Results of replays run since the app started, by test id; null once an edit clears one. Others come from the test's last saved replay. */
   const [results, setResults] = useState<Record<string, RunOutcome | null>>({})
   /** The environment picked in each suite, by suite id. Unset: the site each test was recorded on. */
@@ -145,8 +199,8 @@ export function TestsView(props: {
 
   useEffect(
     () =>
-      api.on('replay:progress', (p: { testId: string; index: number; total: number }) =>
-        setProgress((prev) => ({ ...prev, [p.testId]: { index: p.index, total: p.total } }))
+      api.on('replay:progress', (p: { testId: string; index: number; total: number; row?: number; rows?: number }) =>
+        setProgress((prev) => ({ ...prev, [p.testId]: { index: p.index, total: p.total, row: p.row, rows: p.rows } }))
       ),
     []
   )
@@ -347,10 +401,12 @@ export function TestsView(props: {
           <div className="text-xs text-muted-foreground">
             {props.scope.kind === 'all' && where?.group ? `${where.group.name} · ` : ''}
             {plural(t.steps.length, 'step')}
-            {checkCount(t) ? ` · ${plural(checkCount(t), 'check')}` : ''} · {browserLabel(t.browser)} · {formatDate(t.createdAt)}
+            {checkCount(t) ? ` · ${plural(checkCount(t), 'check')}` : ''}
+            {t.data ? ` · ${plural(t.data.rows.length, 'data row')}` : ''} · {browserLabel(t.browser)} · {formatDate(t.createdAt)}
           </div>
           {running.has(t.id) && progress[t.id] && (
             <div className="text-xs text-muted-foreground" aria-live="polite">
+              {progress[t.id].row !== undefined && `Row ${progress[t.id].row} of ${progress[t.id].rows} · `}
               Step {progress[t.id].index + 1} of {progress[t.id].total}
             </div>
           )}
@@ -358,9 +414,7 @@ export function TestsView(props: {
             <div className={cn('text-[12.5px]', r.ok ? 'ok text-success' : 'error text-destructive')} role="status">
               {r.ok ? 'Passed' : 'Failed'}
               {r.env ? ` on ${r.env}` : ''}
-              {r.ok
-                ? `${'retried' in r && r.retried?.length ? ` after retrying ${stepList(r.retried)}` : ''}${'checks' in r && r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}`
-                : `${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}${r.retried?.includes(r.failedStepIndex) ? ' after a retry' : ''}` : ''}: ${r.error}${'retried' in r ? passedOnRetry(r.retried, r.failedStepIndex) : ''}`}
+              {outcomeDetail(r)}
               {'foundBy' in r && r.foundBy?.length ? ` · ${foundBySummary(r.foundBy)}.` : ''}
               {'generated' in r && r.generated?.length ? ` · Generated ${generatedSummary(r.generated)}.` : ''}
               {'foundBy' in r && selectorUpdates(r).length > 0 && (
@@ -396,6 +450,10 @@ export function TestsView(props: {
                 </Button>
               )}
             </div>
+          )}
+          {r && !running.has(t.id) && 'rows' in r && r.rows && (
+            // Failed rows show; passed ones fold away, so a test with many rows doesn't fill the list.
+            <RowResults name={t.name} rows={r.rows} data={t.data} reports={props.reports} />
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">

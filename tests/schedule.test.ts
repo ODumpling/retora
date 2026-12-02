@@ -224,6 +224,39 @@ describe('failure notices', () => {
       })
     ).toEqual({ title: 'Farm on Staging: 2 of 3 tests failed', body: '“Buy eggs” failed at step 3: Element not found. 1 more failed; see Reports.', reportId: 'r1' })
   })
+  it('names the first failed row of a test with data, and opens its report', () => {
+    const rows = [
+      { row: 1, values: { name: 'Ada' }, ok: true, ms: 1 },
+      { row: 2, values: { name: 'Grace' }, ok: false, ms: 1, error: 'Expected “Hopper”.', failedStepIndex: 3, reportId: 'r2' }
+    ]
+    expect(
+      failureNotice({ suite: 'Farm', stopped: false, total: 1, results: [{ testId: 'a', testName: 'Order as', result: { ok: false, error: '1 of 2 rows failed: row 2.', rows } }] })
+    ).toEqual({ title: 'Farm: 1 of 1 test failed', body: '“Order as” failed in row 2 at step 4: Expected “Hopper”.', reportId: 'r2' })
+    // several failed rows: the first with a report, and how many more
+    const more = [
+      { row: 1, values: { name: 'Ada' }, ok: false, ms: 1, error: 'Gone.', failedStepIndex: 1 },
+      ...rows,
+      { row: 3, values: { name: 'Hal' }, ok: false, ms: 1, error: 'Gone.', failedStepIndex: 1, reportId: 'r3' }
+    ]
+    expect(
+      failureNotice({
+        suite: 'Farm',
+        stopped: false,
+        total: 2,
+        results: [
+          { testId: 'a', testName: 'Order as', result: { ok: false, error: '3 of 4 rows failed: rows 1, 2 and 3.', rows: more } },
+          { testId: 'b', testName: 'Buy', result: { ok: false, error: 'Gone' } }
+        ]
+      })
+    ).toEqual({
+      title: 'Farm: 2 of 2 tests failed',
+      body: '“Order as” failed in row 2 at step 4: Expected “Hopper”. 2 more rows of it failed. 1 more failed; see Reports.',
+      reportId: 'r2'
+    })
+    expect(
+      failureNotice({ suite: 'Farm', stopped: false, total: 1, results: [{ testId: 'a', testName: 'Order as', result: { ok: false, error: '…', rows: more } }] })?.body
+    ).toBe('“Order as” failed in row 2 at step 4: Expected “Hopper”. 2 more rows of it failed. See Reports.')
+  })
 })
 
 describe('Windows toasts', () => {

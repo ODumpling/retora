@@ -133,16 +133,19 @@ function criterionResult(s: Step): string | undefined {
 }
 
 /**
- * Each check and network check with its outcome, and the captured and generated values it refers to: `index` is
- * the step that captured one, missing for a value the replay generated.
+ * Each check and network check with its outcome, and the captured, generated and data values it refers to: `index`
+ * is the step that captured one and `row` the data row one is from; neither, for a value the replay generated.
  */
 export function acceptanceCriteria(r: Report): {
   index: number
   step: Criterion
   status: 'met' | 'unmet' | 'unchecked'
-  uses: { name: string; value: string; index?: number }[]
+  uses: { name: string; value: string; index?: number; row?: number }[]
 }[] {
-  const captures = new Map<string, { value: string; index?: number }>((r.generated ?? []).map((g) => [g.name, { value: g.value }]))
+  const captures = new Map<string, { value: string; index?: number; row?: number }>([
+    ...Object.entries(r.row?.values ?? {}).map(([name, value]): [string, { value: string; row: number }] => [name, { value, row: r.row!.row }]),
+    ...(r.generated ?? []).map((g): [string, { value: string }] => [g.name, { value: g.value }])
+  ])
   const out: ReturnType<typeof acceptanceCriteria> = []
   r.steps.forEach((step, index) => {
     if (step.type === 'capture') captures.set(step.name, { value: step.value, index })
@@ -172,7 +175,7 @@ function criteriaHtml(r: Report): string {
           ? `The query <code class="sql">${esc(step.query)}</code> ${esc(queryVerb(step.match))} “${esc(step.expected)}”`
           : esc(describeRequest(step))
     const linked = uses.length
-      ? `<div class="muted">${uses.map((u) => `<code>{{${esc(u.name)}}}</code> = “${esc(u.value)}”, ${u.index === undefined ? 'generated for this run' : `captured at step ${u.index + 1}`}`).join('<br>')}</div>`
+      ? `<div class="muted">${uses.map((u) => `<code>{{${esc(u.name)}}}</code> = “${esc(u.value)}”, ${u.index !== undefined ? `captured at step ${u.index + 1}` : u.row !== undefined ? `from row ${u.row} of the data` : 'generated for this run'}`).join('<br>')}</div>`
       : ''
     return `<li class="ac ${status}"><span class="mk" aria-hidden="true">${mark}</span><div>
   <div><span class="sr">${label}: </span>${what} <span class="muted">(step ${index + 1})</span></div>
@@ -180,6 +183,15 @@ function criteriaHtml(r: Report): string {
 </div></li>`
   })
   return `<h2>Acceptance criteria (${met} of ${list.length} met)</h2><ul class="criteria">${items.join('')}</ul>`
+}
+
+/** The row of the test's data the replay ran with, so a failed row can be told from the others and tried again. */
+function rowHtml(r: Report): string {
+  if (!r.row) return ''
+  const rows = Object.entries(r.row.values)
+    .map(([name, value]) => `<tr><th><code>{{${esc(name)}}}</code></th><td>${esc(value)}</td></tr>`)
+    .join('')
+  return `<h2>Data row</h2><p class="muted">Row ${r.row.row} of ${r.row.of} in ${esc(r.row.file)}. Each row replays on its own, with these values.</p><table class="kv">${rows}</table>`
 }
 
 /** The values the replay generated, such as `{{random.email}}`, so the run can be followed up (say, the account it made). */
@@ -422,8 +434,9 @@ table{border-collapse:collapse;font-size:12px}.kv th{text-align:left;padding:2px
 </style></head><body><main>
 ${r.passed ? '<span class="badge warn">PASSED AFTER A RETRY</span>' : '<span class="badge">FAILED</span>'}
 <h1>${esc(r.testName)}</h1>
-<div class="meta">${esc(when)} · ${esc(browser)} · ${r.source === 'replay' ? 'Automated replay' : 'Manual recording'}${r.environment ? ` · ${esc(r.environment.name)} environment` : ''} · ${esc(r.startUrl)}</div>
+<div class="meta">${esc(when)} · ${esc(browser)} · ${r.source === 'replay' ? 'Automated replay' : 'Manual recording'}${r.environment ? ` · ${esc(r.environment.name)} environment` : ''}${r.row ? ` · Row ${r.row.row} of ${r.row.of}` : ''} · ${esc(r.startUrl)}</div>
 <h2>QA note</h2><div class="note${r.passed ? ' warn' : ''}">${esc(r.qaNote) || '<span class="muted">No note.</span>'}</div>
+${rowHtml(r)}
 ${generatedHtml(r)}
 ${criteriaHtml(r)}
 ${consoleHtml(r)}

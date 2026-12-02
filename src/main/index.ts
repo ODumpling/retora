@@ -14,7 +14,7 @@ import { launchInApp, registerInAppBrowserIpc } from './inAppBrowser'
 import { failureNotice, Scheduler, toastXml } from './scheduler'
 import { KeychainVault } from './secrets'
 import { postToSlack, type Fetch } from './slack'
-import { Store, type VariableInput } from './store'
+import { readDataFile, Store, type VariableInput } from './store'
 
 let mainWindow: BrowserWindow | null = null
 let controller: Controller
@@ -168,6 +168,20 @@ app.whenReady().then(() => {
     const { canceled, filePaths } = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options)
     if (canceled || filePaths.length === 0) return null
     return Promise.all(filePaths.map((path) => store.addUpload(req.testId, path)))
+  })
+  // A CSV file for the test to replay once per row of, chosen in the editor; its rows are kept when the edit is saved.
+  ipcMain.handle('tests:choose-data', async () => {
+    const options = {
+      title: 'Attach a CSV file',
+      properties: ['openFile'] as 'openFile'[],
+      filters: [
+        { name: 'CSV file', extensions: ['csv'] },
+        { name: 'All files', extensions: ['*'] }
+      ]
+    }
+    const { canceled, filePaths } = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options)
+    if (canceled || filePaths.length === 0) return null
+    return readDataFile(filePaths[0])
   })
   ipcMain.handle('tests:move', (_e, req: { testId: string; place: TestPlace | null }) => store.moveTest(req.testId, req.place))
   ipcMain.handle('suites:list', () => store.listSuites())

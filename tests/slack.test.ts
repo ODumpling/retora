@@ -122,6 +122,20 @@ describe('suite run results', () => {
       reportId: 'r1'
     })
   })
+  it('of a test with data say its first failed row, preferring one with a report', () => {
+    const rows = [
+      { row: 1, values: { name: 'Ada' }, ok: false, ms: 1, error: 'Gone.', failedStepIndex: 1 },
+      { row: 2, values: { name: 'Grace' }, ok: true, ms: 1 },
+      { row: 3, values: { name: 'Hal' }, ok: false, ms: 1, error: 'Expected “Hal”.', failedStepIndex: 3, reportId: 'r3' }
+    ]
+    expect(suiteRunResult('t3', { ok: false, error: '2 of 3 rows failed: rows 1 and 3.', rows })).toEqual({
+      testId: 't3',
+      ok: false,
+      error: 'row 3 of 3 at step 4: Expected “Hal”. (1 more row failed)',
+      reportId: 'r3'
+    })
+    expect(suiteRunResult('t4', { ok: true, rows: [rows[1]] })).toEqual({ testId: 't4', ok: true })
+  })
 })
 
 describe('posting', () => {

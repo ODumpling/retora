@@ -17,6 +17,14 @@ export function suiteTests(suites: TestSuite[], tests: TestCase[], suite: TestSu
  * Run suite, `retora run --suite` and a scheduled run all report their tests this way.
  */
 export function suiteRunResult(testId: string, r: ReplayResult): SuiteRunTestResult {
+  // A test with data failed in its rows: the first failed row (one with a report first) says where and why.
+  const failedRows = r.rows?.filter((row) => !row.ok) ?? []
+  const row = failedRows.find((x) => x.reportId) ?? failedRows[0]
+  if (row) {
+    const at = row.failedStepIndex !== undefined ? ` at step ${row.failedStepIndex + 1}` : ''
+    const more = failedRows.length > 1 ? ` (${failedRows.length - 1} more ${failedRows.length === 2 ? 'row' : 'rows'} failed)` : ''
+    return { testId, ok: false, error: `row ${row.row} of ${r.rows!.length}${at}: ${row.error ?? 'it didn’t finish'}${more}`, ...(row.reportId ? { reportId: row.reportId } : {}) }
+  }
   return {
     testId,
     ok: r.ok,

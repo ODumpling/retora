@@ -17,6 +17,7 @@ import {
   type SuiteSchedule,
   type SuiteVariable,
   type TestCase,
+  type TestData,
   type TestEnvironment,
   type TestGroup,
   type TestPlace,
@@ -27,6 +28,7 @@ import { selectorUpdates } from '../shared/locators'
 import { formatBytes, MAX_UPLOAD_BYTES, safeFileName } from '../shared/uploads'
 import { oneLine } from '../shared/steps'
 import { addReplay } from '../shared/replays'
+import { keptReplay, MAX_DATA_BYTES, parseCsv } from '../shared/data'
 import { renderReportHtml, requestsByStep } from './report'
 import { normalizeSlackWebhook } from './slack'
 import { account, hasPlainSecrets, joinSecrets, keepUnresolved, KeychainError, slotsOf, splitSecrets, type SecretVault, type StoredTest } from './secrets'
@@ -214,12 +216,12 @@ export class Store {
    * Saves changes from the editor. If they change what a replay runs, its replays were of the old test, so they go.
    * Copies of files no step uploads any more go too.
    */
-  editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors' | 'startState'>): Promise<TestCase> {
+  editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors' | 'startState' | 'data'>): Promise<TestCase> {
     // Queued, so a replay finishing as the edit is saved can't write the old steps back.
     return this.serial(async () => {
-      // The edit says whether the test checks for console errors and which state it starts from; leaving either out drops it.
+      // The edit says whether the test checks for console errors, which state it starts from and its data; leaving one out drops it.
       const saved = await this.loadTest(id)
-      const { replays, noConsoleErrors: _check, startState: _state, ...test } = saved
+      const { replays, noConsoleErrors: _check, startState: _state, data: _data, ...test } = saved
       // A password this computer's keychain doesn't have, left empty in the editor, keeps naming the slot it's in elsewhere.
       // The step is the saved one recorded at the same time, as steps may have moved; or else the one in its place with its selector.
       const secretFills = saved.steps.filter((s) => s.type === 'fill' && s.secret)
@@ -298,13 +300,13 @@ export class Store {
 
   /**
    * Adds how a replay of `ran` went to the test's history. Skipped if the test was deleted or its steps, browser,
-   * console check or start state changed while it ran, as the result would describe a test it no longer is.
+   * console check, start state or data changed while it ran, as the result would describe a test it no longer is.
    */
   saveReplay(id: string, ran: RunFields, replay: PastReplay): Promise<void> {
     return this.serial(async () => {
       const test = await this.loadTest(id).catch(() => undefined)
       if (!test || !sameRun(test, ran)) return
-      await this.writeTest({ ...test, replays: addReplay(test.replays, replay) })
+      await this.writeTest({ ...test, replays: addReplay(test.replays, keptReplay(replay)) })
     })
   }
 
@@ -661,6 +663,29 @@ export class Store {
 /** report.json: a report without its frames, which live only in report.html. `video` is missing in reports saved before it was stored. */
 type StoredReport = Omit<Report, 'frames'> & { video?: boolean }
 
+/**
+ * A CSV file chosen in the editor, read as a test's data (see parseCsv). It must be UTF-8 text, as spreadsheet apps
+ * save “CSV UTF-8”, and at most MAX_DATA_BYTES.
+ */
+export async function readDataFile(path: string): Promise<TestData> {
+  const file = safeFileName(basename(path))
+  const tooLarge = (): Error => new Error(`“${file}” is larger than ${formatBytes(MAX_DATA_BYTES)}, too large to attach to a test.`)
+  if ((await stat(path)).size > MAX_DATA_BYTES) throw tooLarge()
+  const content = await readFile(path)
+  if (content.length > MAX_DATA_BYTES) throw tooLarge() // it grew since
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(content)
+  } catch {
+    throw new Error(`“${file}” isn’t UTF-8 text. Save it as CSV UTF-8, then attach it again.`)
+  }
+  try {
+    return { file, ...parseCsv(text) }
+  } catch (err) {
+    throw new Error(`“${file}”: ${(err as Error).message}`)
+  }
+}
+
 export function hasVideo(r: Report): boolean {
   return (r.frames?.length ?? 0) > 0
 }
@@ -830,7 +855,7 @@ function currentTest(test: TestCase): TestCase {
 }
 
 /** What a replay of a test runs. */
-type RunFields = Pick<TestCase, 'steps' | 'browser' | 'noConsoleErrors' | 'startState'>
+type RunFields = Pick<TestCase, 'steps' | 'browser' | 'noConsoleErrors' | 'startState' | 'data'>
 
 /** Whether a replay of `a` runs the same as one of `b`. */
 function sameRun(a: RunFields, b: RunFields): boolean {
@@ -838,6 +863,8 @@ function sameRun(a: RunFields, b: RunFields): boolean {
     a.browser === b.browser &&
     !!a.noConsoleErrors === !!b.noConsoleErrors &&
     a.startState === b.startState &&
+    // Replays of other rows are of another test. The rows are compared as they were read, in order.
+    JSON.stringify(a.data) === JSON.stringify(b.data) &&
     // The editor rebuilds each step, so its fields can come in another order than the recorder wrote them.
     sortedJson(a.steps) === sortedJson(b.steps)
   )
