@@ -223,6 +223,7 @@ function windowSession(win: BrowserWindow, page: WebContents): CdpSession {
       }
       return Promise.resolve({} as never)
     },
-    on: cdp.on
+    on: cdp.on,
+    onFrameSession: cdp.onFrameSession
   }
 }

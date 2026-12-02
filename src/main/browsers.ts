@@ -1,4 +1,4 @@
-import { chromium, type Dialog, type Page } from 'playwright-core'
+import { chromium, type BrowserContext, type CDPSession, type Dialog, type Frame, type Page } from 'playwright-core'
 import type { BrowserKind } from '../shared/types'
 import type { CdpSession } from './cdp'
 
@@ -106,7 +106,7 @@ export async function launchExternal(
       d.dismiss().catch(() => undefined)
     }, UNANSWERED_DIALOG_MS)
   })
-  const session = (await context.newCDPSession(page)) as unknown as CdpSession
+  const session: CdpSession = { ...wrap(await context.newCDPSession(page)), onFrameSession: frameSessions(context, page) }
   const closed = once()
   page.on('close', closed.fire)
   browser.on('disconnected', closed.fire)
@@ -127,10 +127,12 @@ export async function launchExternal(
     const tabClosed = once()
     p.on('close', tabClosed.fire)
     opening = opening.then(async () => {
-      const s = (await context.newCDPSession(p).catch(() => undefined)) as unknown as CdpSession | undefined
+      const raw = await context.newCDPSession(p).catch(() => undefined)
+      // Its iframes are followed as the first tab's are.
+      const s: CdpSession | undefined = raw && { ...wrap(raw), onFrameSession: frameSessions(context, p) }
       // A tab that closed before Retora could attach still counts as the page's, as it will on replay.
       const info = s && (await targetOf(s))
-      const detach = (): Promise<void> => (s as unknown as { detach(): Promise<void> }).detach().catch(() => undefined)
+      const detach = (): Promise<void> => raw!.detach().catch(() => undefined)
       if (!s || !info) {
         if (s) await detach()
         return announce({ ...closedTab(), openedByPage: true, openedAt, id: p })
@@ -157,6 +159,57 @@ export async function launchExternal(
     close: async () => {
       await browser.close().catch(() => undefined)
     }
+  }
+}
+
+function wrap(s: CDPSession): CdpSession {
+  return {
+    send: (method, params) => s.send(method as never, params as never),
+    on: (event, listener) => void s.on(event as never, listener)
+  }
+}
+
+/** Sessions of the page's cross-site iframes, which Chrome runs in processes of their own. */
+function frameSessions(context: BrowserContext, page: Page): NonNullable<CdpSession['onFrameSession']> {
+  const listeners: ((s: CdpSession) => void)[] = []
+  /** By target id. A cross-site iframe's target id is its frame's id, so it comes back when the frame does. */
+  const sessions = new Map<string, { raw: CDPSession; session: CdpSession }>()
+  const alive = (raw: CDPSession): Promise<boolean> => raw.send('Target.getTargetInfo').then(
+    () => true,
+    () => false
+  )
+  const attach = async (frame: Frame): Promise<void> => {
+    if (!frame.parentFrame()) return
+    let raw: CDPSession
+    try {
+      raw = await context.newCDPSession(frame)
+    } catch {
+      return // the frame runs in its parent's process, and the parent's session reaches it
+    }
+    const id = await raw
+      .send('Target.getTargetInfo')
+      .then((r) => r.targetInfo.targetId)
+      .catch(() => undefined)
+    // A frame that navigates within its site keeps its target, and its session. One that left its process and
+    // came back (to another site and back again) has a new target with the same id, which needs a new session.
+    const known = id ? sessions.get(id) : undefined
+    if (!id || (known && (await alive(known.raw)))) return void raw.detach().catch(() => undefined)
+    const session = wrap(raw)
+    sessions.set(id, { raw, session })
+    listeners.forEach((l) => l(session))
+  }
+  // One frame at a time, so a frame announced twice (attached, then navigated) gets one session.
+  let attaching = Promise.resolve()
+  const queue = (frame: Frame): void => void (attaching = attaching.then(() => attach(frame)).catch(() => undefined))
+  let watching = false
+  return (listener) => {
+    listeners.push(listener)
+    sessions.forEach(({ session }) => listener(session))
+    if (watching) return
+    watching = true
+    page.on('frameattached', queue)
+    page.on('framenavigated', queue)
+    page.frames().forEach(queue)
   }
 }
 

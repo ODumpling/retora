@@ -2,16 +2,15 @@ import { locatorKit } from './locatorKit'
 import { MAX_UPLOAD_BYTES } from '../shared/uploads'
 
 /**
- * Runs inside the page under test. It is serialised with toString(), so it
+ * Runs inside each frame of the page under test, iframes included. It is serialised with toString(), so it
  * must not reference anything outside its own body; the locator kit is passed in.
- * Steps are sent as JSON through the `__retoraRecord` CDP binding.
+ * Steps are sent as JSON through the `__retoraRecord` CDP binding, which tells Retora the frame they came from.
  */
 export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number): void {
   const w = window as unknown as Record<string, unknown>
-  // Only the top frame is recorded; replay resolves selectors in the top document.
   // Marked on the document: a popup's first page can reuse the window of the blank page it opened on.
   const doc = document as unknown as Record<string, unknown>
-  if (doc.__retoraInstalled || window !== window.top) return
+  if (doc.__retoraInstalled) return
   doc.__retoraInstalled = true
   const kit = makeKit()
 
@@ -603,10 +602,12 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
   }
   let stopPick: (() => void) | null = null
   w.__retoraCancelPick = () => stopPick?.()
-  w.__retoraPick = (hint: string) => {
+  // Every frame picks, so an element in an iframe can be picked too; the hint shows in the top page only.
+  w.__retoraPick = (hint: string, showHint = true) => {
     stopPick?.()
     flush() // typing so far comes before the picked step
     const box = document.createElement('div')
+    box.setAttribute('data-retora-pick', '')
     box.style.cssText =
       'position:fixed;z-index:2147483647;pointer-events:none;display:none;border:2px solid #0891b2;border-radius:3px;background:rgba(8,145,178,.12);box-shadow:0 0 0 4px rgba(8,145,178,.25)'
     const tip = document.createElement('div')
@@ -614,7 +615,8 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     tip.setAttribute('data-retora-pick', '')
     tip.style.cssText =
       'position:fixed;z-index:2147483647;pointer-events:none;left:50%;top:12px;transform:translateX(-50%);max-width:90vw;background:#111827;color:#fff;font:13px/1.4 system-ui,sans-serif;padding:6px 12px;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.3)'
-    document.documentElement.append(box, tip)
+    document.documentElement.append(box)
+    if (showHint) document.documentElement.append(tip)
     let target: Element | null = null
     const place = (): void => {
       if (!target) return
@@ -622,7 +624,15 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
       Object.assign(box.style, { display: 'block', left: `${r.left - 2}px`, top: `${r.top - 2}px`, width: `${r.width + 4}px`, height: `${r.height + 4}px` })
     }
     const move = (e: Event): void => {
-      if (e.target instanceof Element) (target = e.target), place()
+      if (!(e.target instanceof Element)) return
+      // Over an iframe, the iframe's own picker outlines what's under the pointer.
+      if (e.target instanceof HTMLIFrameElement) {
+        target = null
+        box.style.display = 'none'
+        return
+      }
+      target = e.target
+      place()
     }
     // Swallow the pick's pointer events before the page or the click recorder sees them.
     const block = (e: Event): void => {

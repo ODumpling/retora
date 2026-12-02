@@ -30,7 +30,7 @@ import {
   requestResultText,
   type Criterion
 } from '../../../shared/requests'
-import { announceStep, describeStep, usesTabs } from '../../../shared/steps'
+import { announceStep, describeStep, frameName, usesTabs } from '../../../shared/steps'
 import type {
   CheckMatch,
   NewCheckStep,
@@ -466,8 +466,9 @@ function CheckTools({
 
   // Reads a state check from the page as it's set up, so the form says whether it's met now.
   const stateCheck = picked?.mode === 'check' && isStateMatch(match)
-  // Read in the tab the element was picked in.
+  // Read in the tab, and the iframe, the element was picked in.
   const pickedTab = picked?.el.tab
+  const pickedFrame = picked?.el.frame
   useEffect(() => {
     setProbe(null)
     setProbeError('')
@@ -479,7 +480,7 @@ function CheckTools({
     // when it's added; a page mid-load can't be read, and is read again too.
     const read = (): void => {
       api
-        .invoke<{ ok: boolean; actual: string }>('record:probe', { selector, match, attribute: attribute.trim(), expected, tab: pickedTab })
+        .invoke<{ ok: boolean; actual: string }>('record:probe', { selector, frame: pickedFrame, match, attribute: attribute.trim(), expected, tab: pickedTab })
         .then((r) => {
           if (!live) return
           setProbeError('')
@@ -497,7 +498,7 @@ function CheckTools({
       live = false
       clearTimeout(timer)
     }
-  }, [stateCheck, selector, match, attribute, expected, pickedTab])
+  }, [stateCheck, selector, match, attribute, expected, pickedTab, pickedFrame])
 
   const switchKind = (kind: CheckKind): void => {
     if (!picked) return
@@ -540,13 +541,13 @@ function CheckTools({
 
   const save = async (): Promise<void> => {
     if (!picked) return
-    const { text, rect, fallbacks, tab } = picked.el
+    const { text, rect, fallbacks, tab, frame } = picked.el
     const step: NewCheckStep =
       picked.mode === 'capture'
-        ? { type: 'capture', selector: picked.el.selector, name, value: text, rect, fallbacks, tab }
+        ? { type: 'capture', selector: picked.el.selector, frame, name, value: text, rect, fallbacks, tab }
         : isStateMatch(match)
-          ? { type: 'check', selector, expected, match, attribute: match === 'attribute' ? attribute.trim() : undefined, actual: probe?.actual ?? '', rect, fallbacks, tab }
-          : { type: 'check', selector: picked.el.selector, expected, match, actual: text, rect, fallbacks, tab }
+          ? { type: 'check', selector, frame, expected, match, attribute: match === 'attribute' ? attribute.trim() : undefined, actual: probe?.actual ?? '', rect, fallbacks, tab }
+          : { type: 'check', selector: picked.el.selector, frame, expected, match, actual: text, rect, fallbacks, tab }
     setSaving(true)
     onError('')
     try {
@@ -660,7 +661,8 @@ function CheckTools({
     form = (
       <form className="flex flex-col gap-3 rounded-lg border bg-muted p-3" onSubmit={(e) => (e.preventDefault(), void save())}>
         <p className="text-muted-foreground">
-          Remember “<strong className="text-foreground">{picked.el.text || '(empty)'}</strong>” from <code className="font-mono text-xs">{picked.el.selector}</code>{' '}
+          Remember “<strong className="text-foreground">{picked.el.text || '(empty)'}</strong>” from <code className="font-mono text-xs">{picked.el.selector}</code>
+          <InFrame frame={picked.el.frame} />{' '}
           so later checks can refer to it. On replay it is read again from the page.
         </p>
         <Field label="Name">
@@ -732,7 +734,8 @@ function CheckTools({
             </>
           ) : (
             <>
-              <code className="font-mono text-xs">{picked.el.selector}</code> shows “<strong className="text-foreground">{picked.el.text || '(empty)'}</strong>”.
+              <code className="font-mono text-xs">{picked.el.selector}</code>
+              <InFrame frame={picked.el.frame} /> shows “<strong className="text-foreground">{picked.el.text || '(empty)'}</strong>”.
             </>
           )}
         </p>
@@ -1204,7 +1207,17 @@ function Judge(props: {
                       <Badge variant={!s.result ? 'muted' : s.result.ok ? 'success' : 'danger'}>{!s.result ? 'Not checked' : s.result.ok ? 'Met' : 'Not met'}</Badge>
                       <span className="truncate font-mono text-xs text-muted-foreground">
                         Step {steps.indexOf(s) + 1} ·{' '}
-                        {s.type === 'request' ? 'network' : s.type === 'query' ? 'database' : s.selector === PAGE ? 'whole page' : s.selector === PAGE_URL ? 'URL' : s.selector}
+                        {s.type === 'request'
+                          ? 'network'
+                          : s.type === 'query'
+                            ? 'database'
+                            : s.selector === PAGE
+                              ? 'whole page'
+                              : s.selector === PAGE_URL
+                                ? 'URL'
+                                : s.frame?.length
+                                  ? `${s.selector} in iframe ${frameName(s.frame)}`
+                                  : s.selector}
                       </span>
                     </div>
                     <dl className="grid grid-cols-[80px_1fr] gap-x-3 gap-y-1 font-mono text-[12.5px] [overflow-wrap:anywhere]">
@@ -1316,5 +1329,16 @@ function Judge(props: {
         </div>
       </div>
     </div>
+  )
+}
+
+/** Says which iframe a picked element is in, if it's in one. */
+function InFrame({ frame }: { frame?: string[] }): ReactNode {
+  if (!frame?.length) return null
+  return (
+    <>
+      {' '}
+      in iframe <code className="font-mono text-xs">{frameName(frame)}</code>
+    </>
   )
 }

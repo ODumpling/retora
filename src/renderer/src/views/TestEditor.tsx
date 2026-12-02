@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
 import { isStateMatch, PAGE, PAGE_URL } from '../../../shared/checks'
 import { namesUsed } from '../../../shared/queries'
-import { runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
+import { frameName, runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
 import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit, TextMatch, UploadFile } from '../../../shared/types'
 import { formatBytes } from '../../../shared/uploads'
 import { api, errorText } from '@/lib/app'
@@ -317,10 +317,19 @@ function StepFields({
       {wait}
     </div>
   )
-  const selector =
+  const selectorLabel =
     'selector' in step
-      ? field(step.type === 'check' && step.selector === PAGE ? 'Selector (body is the whole page)' : step.type === 'check' && step.selector === PAGE_URL ? 'Selector (@url is the page’s URL)' : step.type === 'click' && step.text ? `Selector (“${step.text}”)` : 'Selector', step.selector, 'selector')
-      : null
+      ? step.type === 'check' && step.selector === PAGE
+        ? 'Selector (body is the whole page)'
+        : step.type === 'check' && step.selector === PAGE_URL
+          ? 'Selector (@url is the page’s URL)'
+          : step.type === 'click' && step.text
+            ? `Selector (“${step.text}”)`
+            : 'Selector'
+      : ''
+  // The iframe stays as recorded; the selector is looked for inside it.
+  const selector =
+    'selector' in step ? field(step.frame?.length ? `${selectorLabel} in iframe ${frameName(step.frame)}` : selectorLabel, step.selector, 'selector') : null
   if (first) {
     return row(<span className="flex-1 pb-2 text-muted-foreground">Opens the start URL.</span>)
   }

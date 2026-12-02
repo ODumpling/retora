@@ -381,6 +381,8 @@ const comment = (lines: string[], prefix: string): string =>
 const TEXT_OF = TEXT_OF_SOURCE
 
 export function exportScript(test: TestCase, lang: ScriptLanguage, ctx: ExportContext = {}): string {
+  const framed = test.steps.findIndex((s) => s.frame?.length)
+  if (framed !== -1) throw new Error(`Step ${framed + 1} is inside an iframe, and steps in iframes can’t be exported as a script yet.`)
   const p = plan(test, lang, ctx)
   const recordedIn = RECORDED_IN[test.browser]
   if (lang === 'node') return nodeScript(p, recordedIn)

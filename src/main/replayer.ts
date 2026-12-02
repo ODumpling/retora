@@ -15,12 +15,13 @@ import {
   unknownNamesText,
   type Vars
 } from '../shared/checks'
-import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, nextDialogStep, oneLine, readsOnly, runsInTab } from '../shared/steps'
+import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, frameName, nextDialogStep, oneLine, readsOnly, runsInTab } from '../shared/steps'
 import { queryResultText, type QueryStep } from '../shared/queries'
 import { isCriterion, judgeRequest, requestResultText, type RequestStep } from '../shared/requests'
 import type { CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch, UploadFile } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
 import { consoleFailure } from './console'
+import { FrameTracker, type FoundFrame } from './frames'
 import { findExpression, type Control } from './locatorKit'
 import { RequestLog } from './network'
 import { SCROLL_GROWTH_WAIT_MS, SCROLL_ONCE_SOURCE } from '../shared/scroll'
@@ -141,7 +142,25 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
   const requests = steps.some((s) => s.type === 'request') ? new RequestLog(first) : undefined
   await requests?.start()
   tabs.onOpen?.((s) => void requests?.add(s).catch(() => undefined))
-  const ready = new Set<CdpSession>()
+  // Cross-site iframes need sessions of their own, so they're followed only for a test with steps in iframes.
+  const iframes = steps.some((s) => s.frame?.length)
+  /** Each tab's frames, by its session, and the start of following them. */
+  const trackers = new Map<CdpSession, { frames: FrameTracker; started: Promise<void> }>()
+  // A click that opens a file chooser mustn't show a dialog, in an iframe either; upload steps set the files instead.
+  const intercept = (s: CdpSession): Promise<void> => s.send('Page.setInterceptFileChooserDialog', { enabled: true }).then(() => undefined, () => undefined)
+  const follow = (frames: FrameTracker, session: CdpSession): Promise<void> => frames.start({ iframes }).then(() => intercept(session))
+  const track = (session: CdpSession): { frames: FrameTracker; started: Promise<void> } => {
+    let t = trackers.get(session)
+    if (!t) {
+      const frames = new FrameTracker(session, (s, isTop) => (isTop ? Promise.resolve() : intercept(s)))
+      t = { frames, started: follow(frames, session) }
+      trackers.set(session, t)
+    }
+    return t
+  }
+  // A tab the page opens is followed as it opens, before anything else (console capture, say) enables Runtime on it:
+  // the tracker learns the tab's frames from the events Runtime sends once it's enabled.
+  tabs.onOpen?.((s) => void track(s).started.catch(() => undefined))
   /** The tab the replay is in, and the tabs it has been in. */
   let current: number | undefined
   const entered = new Set<number>()
@@ -151,12 +170,13 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
       // A closed tab or browser stays closed: a retry can't help.
       throw tabs.isClosed(tab) || tabs.isClosed(0) ? new Definite(err.message) : err
     })
-    if (!ready.has(session)) {
-      await session.send('Page.enable')
-      await session.send('Runtime.enable')
-      // A click that opens a file chooser mustn't show a dialog; upload steps set the files instead.
-      await session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)
-      ready.add(session)
+    const t = track(session)
+    try {
+      await t.started
+    } catch {
+      // Say, the page was between documents: the same tracker tries again, as it has seen the frames so far.
+      t.started = follow(t.frames, session)
+      await t.started
     }
     if (tab !== current) {
       if (current !== undefined) await session.send('Page.bringToFront').catch(() => undefined)
@@ -183,6 +203,7 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
     // A step on a page starts once it's in its tab; a network or database check where the replay is. A dialog is
     // answered in whichever tab shows it, which may have closed since (say, a popup that asked before closing).
     const session = runsInTab(step) && step.type !== 'dialog' ? await enter(tab, timeoutMs) : first
+    const frames = trackers.get(session)?.frames ?? new FrameTracker(session)
     start()
     if (step.type === 'dialog') {
       const shownIn = await dialogs.waitFor(i, timeoutMs)
@@ -206,22 +227,22 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
     }
     const closed = (): boolean => tabs.isClosed(tab)
     if (step.type === 'capture') {
-      const value = await readText(session, target(step, timeoutMs), timeoutMs, (t) => t !== '', found, closed).catch((err) => {
+      const value = await readText(frames, target(step, timeoutMs), timeoutMs, (t) => t !== '', found, closed).catch((err) => {
         if (!(err instanceof ReadTimeout)) throw err
-        throw new Error(`Nothing to capture as {{${step.name}}}: ${step.selector} was ${err.last === undefined ? 'not found' : 'empty'}.`)
+        throw new Error(`Nothing to capture as {{${step.name}}}: ${where(step)} was ${err.last === undefined ? 'not found' : 'empty'}.`)
       })
       vars[step.name] = value
       opts.onOutcome?.(i, { value })
       return
     }
     if (step.type === 'check' && isStateMatch(step.match)) {
-      const { result, failure, definite } = await runStateCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs, found, closed)
+      const { result, failure, definite } = await runStateCheck(frames, step, vars, step.waitMs ?? defaultCheckTimeoutMs, found, closed)
       opts.onOutcome?.(i, { result })
       if (!result.ok) throw definite ? new Definite(failure) : new Error(failure)
       return
     }
     if (step.type === 'check') {
-      const result = await runCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs, found, closed)
+      const result = await runCheck(frames, step, vars, step.waitMs ?? defaultCheckTimeoutMs, found, closed)
       opts.onOutcome?.(i, { result })
       // Unwanted text that showed was really there, even if a retry would no longer see it.
       // (An excludes check also fails when the page stayed unreadable; a retry can help then.)
@@ -231,8 +252,8 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
     }
     const acted = { done: false }
     try {
-      if (step.type === 'upload') await setFiles(session, step, timeoutMs, opts.uploadPath, found, acted, closed)
-      else await runStep(session, step.type === 'fill' && !step.secret ? { ...step, value: fillValues(step.value, vars) } : step, timeoutMs, found, acted, closed)
+      if (step.type === 'upload') await setFiles(frames, step, timeoutMs, opts.uploadPath, found, acted, closed)
+      else await runStep(frames, step.type === 'fill' && !step.secret ? { ...step, value: fillValues(step.value, vars) } : step, timeoutMs, found, acted, closed)
     } catch (err) {
       // A step that closes its tab once it acts, like a popup's last button, is done. The first tab closing
       // is the browser closing, which fails the replay.
@@ -416,9 +437,17 @@ type Found = (hit: Hit | undefined) => void
 /** How long a step looks for its selector alone before trying backups too: the element may just not be there yet. */
 export const BACKUP_GRACE_MS = 2000
 
-/** How to find a step's element: its selector, then its backups. */
+/** The step's selector, and the iframe it's in if it's in one: for messages. */
+const where = (step: { selector: string; frame?: string[] }): string =>
+  step.frame?.length ? `${step.selector} in iframe ${frameName(step.frame)}` : step.selector
+
+/** What a check is about, for people: "the page", "the URL", or the element's selector and its iframe. */
+const named = (step: { selector: string; frame?: string[] }): string => (step.frame?.length ? where(step) : targetName(step.selector))
+
+/** How to find a step's element: in its iframe, if it's in one, by its selector, then its backups. */
 interface Target {
   selector: string
+  frame?: string[]
   fallbacks: Locator[]
   /** When backups may be tried (epoch ms). */
   backupsFrom: number
@@ -432,12 +461,13 @@ interface Target {
 
 /** The step's element, to look for from now for up to `timeoutMs`; backups wait `graceMs` (default: up to BACKUP_GRACE_MS). */
 const target = (
-  step: { selector: string; fallbacks?: Locator[] },
+  step: { selector: string; fallbacks?: Locator[]; frame?: string[] },
   timeoutMs: number,
   control?: Control,
   graceMs = Math.min(BACKUP_GRACE_MS, timeoutMs / 2)
 ): Target => ({
   selector: step.selector,
+  ...(step.frame?.length ? { frame: step.frame } : {}),
   fallbacks: step.fallbacks ?? [],
   backupsFrom: Date.now() + graceMs,
   control,
@@ -448,13 +478,26 @@ const target = (
 /** An expression for `{ el, via, selector }`, trying backups only once the grace period is over. */
 const lookup = (t: Target): string => findExpression(t.selector, Date.now() >= t.backupsFrom ? t.fallbacks : [], t.control)
 
-/** Evaluates an expression `build` makes with lookup(), noting when one that tried the backups has run. */
-async function evaluateLookup<T>(s: CdpSession, t: Target, build: (t: Target) => string): Promise<T> {
+/**
+ * Evaluates an expression `build` makes with lookup() in the frame of the step's element, noting when one that
+ * tried the backups has run. When an iframe on the way isn't there, neither is the element: the expression runs
+ * on a document with no elements instead, so it finds nothing, just as it would on a page without the element.
+ */
+async function evaluateLookup<T>(frames: FrameTracker, t: Target, build: (t: Target) => string): Promise<T> {
+  return (await evaluateWithFrame<T>(frames, t, build)).value
+}
+
+/** As evaluateLookup, also saying whether every iframe on the way is shown (true for the page itself, or a missing iframe). */
+async function evaluateWithFrame<T>(frames: FrameTracker, t: Target, build: (t: Target) => string): Promise<{ value: T; shown: boolean }> {
   const due = Date.now() >= t.backupsFrom
   try {
-    const v = await evaluate<T>(s, build({ ...t, backupsFrom: due ? 0 : Infinity }))
+    const f = await frames.find(t.frame)
+    const expr = build({ ...t, backupsFrom: due ? 0 : Infinity })
+    const value = f
+      ? await evaluate<T>(f.session, expr, f.contextId)
+      : await evaluate<T>(frames.session, `((document) => ${expr})(document.implementation.createDocument(null, null))`)
     if (due) t.tried = true
-    return v
+    return { value, shown: f?.shown ?? true }
   } catch (err) {
     // A page mid-navigation gets a few more tries; a lookup that keeps failing (say, an invalid selector) doesn't hold up the step.
     if (due && ++t.failures >= 3) t.tried = true
@@ -470,7 +513,7 @@ export const EXCLUDES_QUIET_MS = 1500
  * An `excludes` check passes once the text has stayed away for EXCLUDES_QUIET_MS; a missing element counts as not showing it.
  */
 export async function runCheck(
-  s: CdpSession,
+  frames: FrameTracker,
   step: CheckStep,
   vars: Vars,
   timeoutMs: number,
@@ -491,8 +534,8 @@ export async function runCheck(
   let quietSince: number | undefined
   let source: number | undefined // what found the element once a backup has: the backup's index, or -1 for the selector
   for (;;) {
-    if (closed?.()) throw tabClosedBefore(`${targetName(step.selector)} could be checked`)
-    const read = await readOnce(s, t)
+    if (closed?.()) throw tabClosedBefore(`${named(step)} could be checked`)
+    const read = await readOnce(frames, t)
     const text = step.selector === PAGE_URL && typeof read?.text === 'string' ? comparedUrl(read.text, expected) : read?.text
     if (typeof text === 'string') found?.(read)
     if (text !== undefined) {
@@ -538,7 +581,7 @@ interface StateNow {
  * Returns how it went and, for an unmet check, why in a sentence; `definite` when a retry can't change that.
  */
 export async function runStateCheck(
-  s: CdpSession,
+  frames: FrameTracker,
   step: CheckStep,
   vars: Vars,
   timeoutMs: number,
@@ -551,13 +594,13 @@ export async function runStateCheck(
   const hidden = step.match === 'hidden'
   // A `hidden` check leaves room after the grace period to watch an element a backup finds for EXCLUDES_QUIET_MS.
   const grace = hidden ? Math.max(0, Math.min(BACKUP_GRACE_MS, (timeoutMs - EXCLUDES_QUIET_MS) / 2)) : undefined
-  const t = target(count ? { selector: step.selector } : step, timeoutMs, undefined, grace)
+  const t = target(count ? { selector: step.selector, frame: step.frame } : step, timeoutMs, undefined, grace)
   const expr = (t: Target): string =>
     count
       ? `(${STATE_PROBE})(${JSON.stringify({ ...args, selector: t.selector })})`
       : `(() => {
     const found = ${lookup(t)};
-    return { ...(${STATE_OF_SOURCE})(found ? found.el : null, ${JSON.stringify({ ...args, target: targetName(step.selector) })}), via: found ? found.via : undefined, selector: found ? found.selector : undefined };
+    return { ...(${STATE_OF_SOURCE})(found ? found.el : null, ${JSON.stringify({ ...args, target: named(step) })}), via: found ? found.via : undefined, selector: found ? found.selector : undefined };
   })()`
   const done = (now: StateNow): { result: CheckResult; failure: string; definite: boolean } => ({
     result: { ok: now.ok, expected, actual: now.actual },
@@ -570,8 +613,10 @@ export async function runStateCheck(
   let quietSince: number | undefined
   let source: number | undefined // what found the element once a backup has: the backup's index, or -1 for the selector
   for (;;) {
-    if (closed?.()) throw tabClosedBefore(`${targetName(step.selector)} could be checked`)
-    const now = await evaluateLookup<StateNow>(s, t, expr).catch(() => undefined) // undefined mid-navigation
+    if (closed?.()) throw tabClosedBefore(`${named(step)} could be checked`)
+    const now = await evaluateWithFrame<StateNow>(frames, t, expr) // undefined mid-navigation
+      .then(({ value, shown }) => (shown ? value : inHiddenFrame(value, step.match, named(step))))
+      .catch(() => undefined)
     if (now) {
       const seen = now.actual !== NOT_FOUND
       if (seen && !count) found?.(now)
@@ -597,7 +642,7 @@ export async function runStateCheck(
       }
     }
     if (Date.now() >= deadline && t.tried) {
-      const target = targetName(step.selector)
+      const target = named(step)
       // Hidden, but not yet for the whole quiet time: the step's wait is shorter than it.
       if (hidden && quietSince !== undefined && now?.ok) {
         return done({ ok: false, actual: now.actual, failure: `Expected ${target} to stay hidden for ${EXCLUDES_QUIET_MS / 1000} seconds, but the check’s wait ran out first.` })
@@ -608,14 +653,24 @@ export async function runStateCheck(
   }
 }
 
-/** How a state check stands now, by its selector alone, as recording shows it; undefined while the page is between documents or the selector is invalid. */
+/** An element that shows in an iframe that's hidden doesn't show on the page: a check on whether it's visible says so. */
+function inHiddenFrame(now: StateNow, match: string, target: string): StateNow {
+  if ((match !== 'visible' && match !== 'hidden') || now.actual !== 'visible') return now
+  return { ...now, actual: 'hidden', ok: match === 'hidden', failure: match === 'visible' ? `Expected ${target} to be visible, but its iframe is hidden.` : '' }
+}
+
+/**
+ * How a state check stands now, by its selector alone (in its iframe, if it's in one), as recording shows it;
+ * undefined while the page is between documents or the selector is invalid.
+ */
 export async function probeState(
-  s: CdpSession,
-  check: { selector: string; match: string; attribute?: string; expected: string }
+  frames: FrameTracker,
+  check: { selector: string; frame?: string[]; match: string; attribute?: string; expected: string }
 ): Promise<{ ok: boolean; actual: string } | undefined> {
   const args = { selector: check.selector, match: check.match, attribute: check.attribute ?? '', expected: check.expected }
   try {
-    const { ok, actual } = await evaluate<StateNow>(s, `(${STATE_PROBE})(${JSON.stringify(args)})`)
+    const { value, shown } = await evaluateWithFrame<StateNow>(frames, target(check, 0), () => `(${STATE_PROBE})(${JSON.stringify(args)})`)
+    const { ok, actual } = shown ? value : inHiddenFrame(value, check.match, check.selector)
     return { ok, actual }
   } catch {
     return undefined
@@ -678,7 +733,7 @@ export async function runQueryCheck(step: QueryStep, vars: Vars, run: QueryRunne
 }
 
 export function checkFailure(step: CheckStep, r: CheckResult): string {
-  const target = targetName(step.selector)
+  const target = named(step)
   if (step.selector === PAGE_URL) {
     const how = { contains: 'to contain', equals: 'to be', excludes: 'not to contain' }[step.match as TextMatch]
     return `Expected the URL ${how} “${r.expected}”, but it was “${r.actual}”.`
@@ -704,16 +759,16 @@ const TEXT_OF = (t: Target): string =>
  * The element's text (or a field's value) and the backup that found it; text null if it's missing.
  * Undefined if the page is mid-navigation.
  */
-async function readOnce(s: CdpSession, t: Target): Promise<({ text: string | null } & Hit) | undefined> {
+async function readOnce(frames: FrameTracker, t: Target): Promise<({ text: string | null } & Hit) | undefined> {
   try {
-    const v = await evaluateLookup<({ text: string } & Hit) | null>(s, t, TEXT_OF)
+    const v = await evaluateLookup<({ text: string } & Hit) | null>(frames, t, TEXT_OF)
     return v === null ? { text: null } : { text: normalizeText(v.text), via: v.via, selector: v.selector }
   } catch {
     return undefined
   }
 }
 
-/** Reads what the element shows now. */
+/** Reads what the element shows now, in the page (not an iframe). */
 export async function readTextNow(s: CdpSession, selector: string): Promise<string> {
   return normalizeText((await evaluate<{ text: string } | null>(s, TEXT_OF({ selector, fallbacks: [], backupsFrom: 0, tried: true, failures: 0 })))?.text ?? '')
 }
@@ -729,7 +784,7 @@ class ReadTimeout extends Error {
 
 /** Polls the element's text until `accept` returns true. Throws ReadTimeout with the last text seen. */
 async function readText(
-  s: CdpSession,
+  frames: FrameTracker,
   t: Target,
   timeoutMs: number,
   accept: (text: string) => boolean,
@@ -739,8 +794,8 @@ async function readText(
   const deadline = Date.now() + timeoutMs
   let last: string | undefined
   do {
-    if (closed()) throw tabClosedBefore(`${t.selector} was read`)
-    const v = await readOnce(s, t)
+    if (closed()) throw tabClosedBefore(`${where(t)} was read`)
+    const v = await readOnce(frames, t)
     if (typeof v?.text === 'string') {
       last = v.text
       found(v)
@@ -748,7 +803,14 @@ async function readText(
     }
     await sleep(100)
   } while (Date.now() < deadline || !t.tried)
-  throw new ReadTimeout(last === undefined ? `Element not found: ${t.selector}` : `Unexpected text in ${t.selector}`, last)
+  throw new ReadTimeout(last === undefined ? `Element not found: ${where(t)}` : `Unexpected text in ${where(t)}`, last)
+}
+
+/** The frame of the step's element, to act on it there; throws if an iframe on the way isn't there. */
+async function frameOf(frames: FrameTracker, t: Target): Promise<FoundFrame> {
+  const f = await frames.find(t.frame)
+  if (!f) throw new Error(`Element not found: ${where(t)}`)
+  return f
 }
 
 /**
@@ -756,13 +818,14 @@ async function readText(
  * `closed` says whether its tab has closed, so it stops looking for the element.
  */
 async function runStep(
-  s: CdpSession,
+  frames: FrameTracker,
   step: Step,
   timeoutMs: number,
   found: Found,
   acted: { done: boolean },
   closed: () => boolean
 ): Promise<void> {
+  const s = frames.session
   switch (step.type) {
     case 'navigate': {
       acted.done = true
@@ -772,11 +835,11 @@ async function runStep(
     }
     case 'click': {
       const t = target(step, timeoutMs)
-      const hover = await waitFor<{ x: number; y: number } & Hit>(s, t, timeoutMs, 'center', closed)
+      const hover = await waitFor<{ x: number; y: number } & Hit>(frames, t, timeoutMs, 'center', closed)
       found(hover)
       await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hover.x, y: hover.y })
       // hovering can open overlays; check the target is still the one on top
-      const box = await waitFor<{ x: number; y: number } & Hit>(s, t, timeoutMs, 'center', closed)
+      const box = await waitFor<{ x: number; y: number } & Hit>(frames, t, timeoutMs, 'center', closed)
       found(box)
       acted.done = true
       await s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 })
@@ -786,12 +849,13 @@ async function runStep(
     case 'fill':
     case 'select': {
       const t = target(step, timeoutMs, step.type === 'select' ? 'select' : 'field')
-      await waitFor(s, t, timeoutMs, 'exists', closed)
+      await waitFor(frames, t, timeoutMs, 'exists', closed)
+      const f = await frameOf(frames, t)
       acted.done = true
       // The element is looked up again to act on; report what found it then.
       found(
         await evaluate<Hit>(
-          s,
+          f.session,
           `(() => {
           const found = ${lookup(t)}, el = found.el;
           el.focus();
@@ -801,16 +865,24 @@ async function runStep(
           el.dispatchEvent(new Event('input', { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
           return { via: found.via, selector: found.selector };
-        })()`
+        })()`,
+          f.contextId
         )
       )
       return
     }
     case 'press': {
       const t = target(step, timeoutMs, 'line')
-      await waitFor(s, t, timeoutMs, 'exists', closed)
+      await waitFor(frames, t, timeoutMs, 'exists', closed)
+      const f = await frameOf(frames, t)
       acted.done = true
-      found(await evaluate<Hit>(s, `(() => { const found = ${lookup(t)}; found.el.focus(); return { via: found.via, selector: found.selector }; })()`))
+      found(
+        await evaluate<Hit>(
+          f.session,
+          `(() => { const found = ${lookup(t)}; found.el.focus(); return { via: found.via, selector: found.selector }; })()`,
+          f.contextId
+        )
+      )
       await s.send('Input.dispatchKeyEvent', {
         type: 'keyDown',
         key: 'Enter',
@@ -822,9 +894,9 @@ async function runStep(
       return
     }
     case 'drag':
-      return drag(s, step, timeoutMs, found, acted, closed)
+      return drag(frames, step, timeoutMs, found, acted, closed)
     case 'scroll':
-      await scrollTo(s, step, timeoutMs, found, acted, closed)
+      await scrollTo(frames, step, timeoutMs, found, acted, closed)
       return
     case 'upload':
     case 'capture':
@@ -838,7 +910,7 @@ async function runStep(
 
 /** Chooses the step's files in its file input, as if the user had picked them. */
 async function setFiles(
-  s: CdpSession,
+  frames: FrameTracker,
   step: Extract<Step, { type: 'upload' }>,
   timeoutMs: number,
   uploadPath: ReplayOptions['uploadPath'],
@@ -855,23 +927,24 @@ async function setFiles(
   }
   // A file input is often hidden behind a styled button, so it need only exist; a backup must find a file input.
   const t = target(step, timeoutMs, 'file')
-  await waitFor(s, t, timeoutMs, 'exists', closed)
+  await waitFor(frames, t, timeoutMs, 'exists', closed)
+  const { session: s, contextId } = await frameOf(frames, t)
   // The element is looked up again to act on, by reference, as DOM.setFileInputFiles needs a node; report what found it then.
   const objectGroup = 'retora-upload'
   try {
-    const res = await s.send('Runtime.evaluate', { expression: lookup(t), objectGroup })
-    if (res.exceptionDetails || !res.result?.objectId) throw new Error(`Element not found: ${step.selector}`)
+    const res = await s.send('Runtime.evaluate', { expression: lookup(t), objectGroup, ...(contextId === undefined ? {} : { contextId }) })
+    if (res.exceptionDetails || !res.result?.objectId) throw new Error(`Element not found: ${where(step)}`)
     const call = (fn: string, returnByValue: boolean): Promise<{ result?: { value?: unknown; objectId?: string } }> =>
       s.send('Runtime.callFunctionOn', { functionDeclaration: fn, objectId: res.result.objectId, objectGroup, returnByValue })
     const hit = (await call('function () { return { via: this.via, selector: this.selector } }', true)).result?.value as Hit | undefined
     const el = (await call('function () { return this.el }', false)).result?.objectId
-    if (!el) throw new Error(`Element not found: ${step.selector}`)
+    if (!el) throw new Error(`Element not found: ${where(step)}`)
     found(hit)
     try {
       acted.done = true
       await s.send('DOM.setFileInputFiles', { files, objectId: el })
     } catch (err) {
-      throw new Error(`Couldn’t choose files in ${step.selector}: ${(err as Error).message}`)
+      throw new Error(`Couldn’t choose files in ${where(step)}: ${(err as Error).message}`)
     }
   } finally {
     await s.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined)
@@ -882,10 +955,11 @@ async function setFiles(
  * Presses the mouse where the source was pressed, moves it in steps to where it was let go on the target and releases
  * it there, as a person would. Pointer-event drag libraries see the moves. If the page starts an HTML5 drag, Chrome
  * hands it to us (Input.setInterceptDrags) and we finish it with drag events, since a headless browser has no OS drag
- * to run it. Both elements are found as other steps' elements are, backups included.
+ * to run it. Both elements are found as other steps' elements are, backups included. Drags are in the page itself
+ * (not an iframe), so its own context is used.
  */
 async function drag(
-  s: CdpSession,
+  frames: FrameTracker,
   step: Extract<Step, { type: 'drag' }>,
   timeoutMs: number,
   found: Found,
@@ -895,7 +969,8 @@ async function drag(
   // Made once, so looking again after hovering doesn't wait for backups again.
   const source = target(step, timeoutMs)
   const onto = target({ selector: step.target, fallbacks: step.targetFallbacks }, timeoutMs)
-  const ends = (): Promise<DragEnds> => waitForDragEnds(s, step, source, onto, timeoutMs, closed)
+  const s = frames.session
+  const ends = (): Promise<DragEnds> => waitForDragEnds(frames, step, source, onto, timeoutMs, closed)
   const first = await ends()
   found(first)
   await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: first.from.x, y: first.from.y })
@@ -1012,7 +1087,7 @@ const dropPoint = (step: Extract<Step, { type: 'drag' }>, onto: Target): string 
  * covers it may be what accepts the drop. `via` and `selector` say what found the source.
  */
 async function waitForDragEnds(
-  s: CdpSession,
+  frames: FrameTracker,
   step: Extract<Step, { type: 'drag' }>,
   source: Target,
   onto: Target,
@@ -1049,7 +1124,7 @@ async function waitForDragEnds(
     if (closed()) throw tabClosedBefore(`${source.selector} was dragged`)
     const due = Date.now() >= source.backupsFrom
     try {
-      const v = await evaluateLookup<DragEnds | null>(s, source, expr)
+      const v = await evaluateLookup<DragEnds | null>(frames, source, expr)
       if (due) onto.tried = true
       if (v) return v
     } catch (err) {
@@ -1064,10 +1139,10 @@ async function waitForDragEnds(
 /**
  * Scrolls the step's element to its position. Setting the position again until it sticks lets an infinite list load
  * more on the way; if the element stops growing short of it, it stays scrolled as far as it goes (a replay's window
- * may be a different size than the recording's).
+ * may be a different size than the recording's). In its iframe, if it's in one.
  */
 async function scrollTo(
-  s: CdpSession,
+  frames: FrameTracker,
   step: Extract<Step, { type: 'scroll' }>,
   timeoutMs: number,
   found: Found,
@@ -1075,8 +1150,10 @@ async function scrollTo(
   closed: () => boolean
 ): Promise<void> {
   const t = target(step, timeoutMs)
-  found(await waitFor(s, t, timeoutMs, 'exists', closed))
+  found(await waitFor(frames, t, timeoutMs, 'exists', closed))
   acted.done = true
+  /** The frame scrolled in last, to let go of the element there. */
+  let last: FoundFrame | undefined
   const deadline = Date.now() + timeoutMs
   let size = ''
   let grewAt = Date.now()
@@ -1086,9 +1163,15 @@ async function scrollTo(
   const key = JSON.stringify(`${Date.now()}:${Math.random()}`)
   try {
     for (;;) {
-      if (closed()) throw tabClosedBefore(`${step.selector} was scrolled`)
-      const v = await evaluate<({ reached: boolean; shown: boolean; scrolls: boolean; size: string } & Hit) | null>(
-        s,
+      if (closed()) throw tabClosedBefore(`${where(step)} was scrolled`)
+      const f = await frames.find(t.frame).catch((err: Error) => {
+        lastError = err.message // usually the page is mid-navigation
+        return undefined
+      })
+      if (f) last = f
+      // An iframe on the way that isn't there: neither is the element, for now.
+      const v = !f ? (f === null ? null : undefined) : await evaluate<({ reached: boolean; shown: boolean; scrolls: boolean; size: string } & Hit) | null>(
+        f.session,
         `(() => {
           let found = ${held};
           if (!found || found.key !== ${key} || !found.el.isConnected) {
@@ -1097,7 +1180,8 @@ async function scrollTo(
             found = ${held} = { key: ${key}, el: f.el, via: f.via, selector: f.selector };
           }
           return { ...(${SCROLL_ONCE_SOURCE})(found.el, ${JSON.stringify(step.x)}, ${JSON.stringify(step.y)}), via: found.via, selector: found.selector };
-        })()`
+        })()`,
+        f.contextId
       ).catch((err: Error) => {
         lastError = err.message // usually the page is mid-navigation
         return undefined
@@ -1112,24 +1196,25 @@ async function scrollTo(
       }
       if (Date.now() >= deadline) {
         if (v?.shown && v.scrolls) return
-        if (v?.shown) throw new Error(`Element doesn’t scroll that way (its overflow is visible or clipped): ${step.selector}`)
-        if (v) throw new Error(`Element not shown, so it can’t scroll: ${step.selector}`)
-        throw new Error(`Element not found: ${step.selector}${lastError && v === undefined ? ` (${lastError})` : ''}`)
+        if (v?.shown) throw new Error(`Element doesn’t scroll that way (its overflow is visible or clipped): ${where(step)}`)
+        if (v) throw new Error(`Element not shown, so it can’t scroll: ${where(step)}`)
+        throw new Error(`Element not found: ${where(step)}${lastError && v === undefined ? ` (${lastError})` : ''}`)
       }
       await sleep(100)
     }
   } finally {
-    await evaluate(s, `delete ${held}`).catch(() => undefined)
+    if (last) await evaluate(last.session, `delete ${held}`, last.contextId).catch(() => undefined)
   }
 }
 
 /**
- * Polls until the selector, or failing that a backup locator, matches an element; resolves with the
- * backup's index as `via`. In 'center' mode the element must also be visible, enabled and the
- * topmost element at its centre, so the click reaches it. Survives navigations mid-poll.
+ * Polls until the selector, or failing that a backup locator, matches an element, in its iframe if it's in one;
+ * resolves with the backup's index as `via`. In 'center' mode the element must also be visible, enabled and the
+ * topmost element at its centre, so the click reaches it; the point is in the page's viewport.
+ * Survives navigations mid-poll.
  */
 async function waitFor<T extends Hit>(
-  s: CdpSession,
+  frames: FrameTracker,
   t: Target,
   timeoutMs: number,
   mode: 'center' | 'exists',
@@ -1174,18 +1259,47 @@ async function waitFor<T extends Hit>(
   const deadline = Date.now() + timeoutMs
   let lastError = ''
   while (Date.now() < deadline || !t.tried) {
-    if (closed()) throw tabClosedBefore(`${t.selector} was found`)
+    if (closed()) throw tabClosedBefore(`${where(t)} was found`)
     try {
-      const v = await evaluateLookup<T | null>(s, t, expr)
-      if (v) return v
+      const v = await evaluateLookup<(T & { x?: number; y?: number }) | null>(frames, t, expr)
+      if (v && (!t.frame || v.x === undefined || v.y === undefined)) return v
+      if (v) {
+        // Scrolling the element into view scrolls the pages around its iframe too, a cross-site iframe's a moment
+        // later, and the browser sends a click into a cross-site iframe only once it has drawn it there. So where the
+        // iframe is is read once it has drawn, and the click waits until that holds still, the point is on the page
+        // and nothing in a parent page covers the iframe there.
+        const f = await frames.find(t.frame)
+        if (f) {
+          await evaluate(f.session, DRAWN, f.contextId).catch(() => undefined)
+          const at = { x: f.offset.x + f.scale.x * v.x!, y: f.offset.y + f.scale.y * v.y! }
+          const g = await frames.find(t.frame, at)
+          const still = g && [g.offset.x, g.offset.y, g.scale.x, g.scale.y].join() === [f.offset.x, f.offset.y, f.scale.x, f.scale.y].join()
+          if (!f.plain) lastError = 'its iframe is mirrored, rotated or skewed, which Retora can’t click into yet'
+          else if (g && still && !g.covered) return { ...v, ...at }
+          // Clickable in its iframe, but the iframe is off the page's view: scroll it there from inside, which the
+          // parent pages follow. (One on the page that something covers is left where it is.)
+          const size = await evaluate<[number, number]>(frames.session, '[innerWidth, innerHeight]').catch(() => undefined)
+          if (size && (at.x < 0 || at.y < 0 || at.x >= size[0] || at.y >= size[1])) {
+            await evaluate(f.session, `(() => { const found = ${lookup({ ...t, backupsFrom: 0 })}; found && found.el.scrollIntoView({ block: 'center', inline: 'center' }); })()`, f.contextId).catch(
+              () => undefined
+            )
+          }
+        }
+      }
     } catch (err) {
       lastError = (err as Error).message // usually the page is mid-navigation
     }
     await sleep(100)
   }
   const what = mode === 'center' ? 'Element not found or not clickable' : 'Element not found'
-  throw new Error(`${what}: ${t.selector}${lastError ? ` (${lastError})` : ''}`)
+  throw new Error(`${what}: ${where(t)}${lastError ? ` (${lastError})` : ''}`)
 }
+
+/** Resolves once the frame has drawn twice, or after 100 ms, as a page that isn't shown doesn't draw. */
+const DRAWN = `new Promise((done) => {
+  setTimeout(done, 100);
+  requestAnimationFrame(() => requestAnimationFrame(() => done()));
+})`
 
 /** Gives any navigation started by the last step time to begin, then waits for it to load. */
 async function settle(s: CdpSession, timeoutMs: number, closed: () => boolean): Promise<void> {
