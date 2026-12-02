@@ -47,6 +47,18 @@ describe('exported scripts', () => {
     { type: 'check', selector: '#total', expected: 'Total: {{price}} "now"', match: 'contains' }
   ])
 
+  it.each(LANGS)('checks a URL on the recorded site through --base-url in the %s script', (lang) => {
+    const test = testCase([
+      { type: 'navigate', url: 'https://shop.example/login' },
+      { type: 'check', selector: '@url', expected: 'https://shop.example/orders/{{id}}', match: 'equals' },
+      { type: 'check', selector: '@url', expected: 'https://pay.example/card', match: 'contains' }
+    ])
+    const script = exportScript(test, lang)
+    expect(script).toContain(`${lang === 'dotnet' ? 'Site' : 'site'}("") + "/orders/" + `)
+    expect(script).toContain('"https://pay.example/card"')
+    expect(script).toContain('Expected the URL')
+  })
+
   it.each(LANGS)('keeps typed passwords out of the %s script', (lang) => {
     const script = exportScript(login, lang)
     expect(script).not.toContain('hunter2')
@@ -177,7 +189,9 @@ describe('exported Node.js script', () => {
           { type: 'fill', selector: 'input[name=email]', value: 'ada@example.com' },
           { type: 'fill', selector: 'input[name=password]', value: 'hunter2', secret: true },
           { type: 'click', selector: 'button[type=submit]', text: 'Sign in' },
-          { type: 'check', selector: '#welcome', expected: 'Welcome back', match: 'equals' }
+          { type: 'check', selector: '#welcome', expected: 'Welcome back', match: 'equals' },
+          { type: 'check', selector: '@url', expected: recorded + 'account', match: 'equals' },
+          { type: 'check', selector: '@url', expected: '/account', match: 'equals' }
         ],
         { name: 'Log in' }
       )
@@ -189,7 +203,14 @@ describe('exported Node.js script', () => {
     const r = await run(file, ['--base-url', site.url], { RETORA_PASSWORD: 'hunter2' })
     expect(r.err).toBe('')
     expect(r.code).toBe(0)
-    expect(r.out).toContain('Passed: Log in (1 of 1 checks met)')
+    expect(r.out).toContain('Passed: Log in (3 of 3 checks met)')
+  })
+
+  it('fails a URL check with where the page was', async () => {
+    const file = await save(testCase([{ type: 'navigate', url: site.url + 'shop' }, { type: 'check', selector: '@url', expected: '/checkout', match: 'contains' }]))
+    const r = await run(file, [])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain(`Failed at step 2: Expected the URL to contain “/checkout”, but it was “/shop”.`)
   })
 
   it('waits only as long as a step says', async () => {

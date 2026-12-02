@@ -32,6 +32,35 @@ export function fillTemplate(template: string, vars: Vars): { text: string; miss
 /** Selector of a check on the whole page rather than one element. */
 export const PAGE = 'body'
 
+/** Selector of a check on the page's URL. `@` can't start a CSS selector, so it never names an element. */
+export const PAGE_URL = '@url'
+
+/**
+ * In-page script reading what a check or capture sees: the page's URL for PAGE_URL (decoded, so captured
+ * values match it, even ones with / or & in them), a field's value, a select's chosen option, or an element's text; null if it's missing.
+ */
+export const TEXT_OF_SOURCE = `(selector) => {
+  if (selector === ${JSON.stringify(PAGE_URL)}) {
+    try { return decodeURIComponent(location.href); } catch { return location.href; }
+  }
+  const el = document.querySelector(selector);
+  if (!el) return null;
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
+  if (el instanceof HTMLSelectElement) return el.selectedOptions[0]?.textContent ?? el.value;
+  return (el instanceof HTMLElement ? el.innerText : el.textContent) ?? '';
+}`
+
+/** A URL's scheme and host, as a regex source the exported scripts share. */
+export const URL_ORIGIN = '^[a-z][a-z0-9+.-]*://[^/?#]*'
+
+/**
+ * What a URL check compares its expected text with: an expected path (starting with /) ignores the origin,
+ * so it holds on any environment and a host name can't match it; anything else sees the whole URL.
+ */
+export function comparedUrl(url: string, expected: string): string {
+  return normalizeText(expected).startsWith('/') ? url.replace(new RegExp(URL_ORIGIN, 'i'), '') : url
+}
+
 export type Match = 'contains' | 'equals' | 'excludes'
 
 export function textMatches(actual: string, expected: string, match: Match): boolean {
@@ -41,15 +70,23 @@ export function textMatches(actual: string, expected: string, match: Match): boo
   return match === 'excludes' ? !a.includes(e) : a.includes(e)
 }
 
-/** What a check is about, for people: "the page" or the element's selector. */
-export const targetName = (selector: string): string => (selector === PAGE ? 'the page' : selector)
+/** What a check is about, for people: "the page", "the URL" or the element's selector. */
+export const targetName = (selector: string): string => (selector === PAGE ? 'the page' : selector === PAGE_URL ? 'the URL' : selector)
 
-/** "shows", "is exactly" or "doesn't show". */
-export const matchVerb = (match: Match): string =>
-  ({ contains: 'shows', equals: 'is exactly', excludes: 'doesn’t show' })[match]
+/** "shows", "is exactly" or "doesn't show"; for the URL, "contains", "is" or "doesn't contain". */
+export const matchVerb = (match: Match, selector?: string): string =>
+  selector === PAGE_URL
+    ? { contains: 'contains', equals: 'is', excludes: 'doesn’t contain' }[match]
+    : { contains: 'shows', equals: 'is exactly', excludes: 'doesn’t show' }[match]
 
 /** One line on how a check went. */
-export function resultText(match: Match, r: { ok: boolean; expected: string; actual: string }): string {
+export function resultText(match: Match, r: { ok: boolean; expected: string; actual: string }, selector?: string): string {
+  if (selector === PAGE_URL) {
+    const verb = matchVerb(match, selector)
+    return r.ok
+      ? `The URL ${verb} “${r.expected}”`
+      : `Expected the URL ${match === 'excludes' ? 'not to contain' : match === 'equals' ? 'to be' : 'to contain'} “${r.expected}”, it was “${r.actual}”`
+  }
   if (match === 'excludes') {
     return r.ok ? `Doesn’t show “${r.expected}”` : `Must not show “${r.expected}”, but the page showed “${r.actual}”`
   }

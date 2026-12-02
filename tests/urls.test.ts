@@ -24,6 +24,26 @@ describe('retarget', () => {
     })
   })
 
+  it('expects a URL check’s page of the recorded site at the environment', () => {
+    const check = (expected: string, selector = '@url'): Step => ({ type: 'check', selector, expected, match: 'equals', at: 0 })
+    const steps = [
+      check('https://farm.example/orders/{{id}}'),
+      check('https://farm.example'),
+      check('/orders/{{id}}'),
+      check('https://farm.example.org/x'),
+      check('https://pay.example/card'),
+      check('https://farm.example/orders', '#link')
+    ]
+    expect(retarget('https://farm.example/', steps, 'http://localhost:3000').steps).toEqual([
+      check('http://localhost:3000/orders/{{id}}'),
+      check('http://localhost:3000'),
+      check('/orders/{{id}}'),
+      check('https://farm.example.org/x'),
+      check('https://pay.example/card'),
+      check('https://farm.example/orders', '#link')
+    ])
+  })
+
   it('refuses tests that open a file', () => {
     expect(() => retarget('file:///tmp/a.html', [], 'https://farm.example')).toThrow('can’t run against an environment')
   })

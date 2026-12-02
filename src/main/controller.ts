@@ -1,4 +1,4 @@
-import { excerpt, fillTemplate, isValidName, normalizeText, PAGE, referencedNames, textMatches } from '../shared/checks'
+import { comparedUrl, excerpt, fillTemplate, isValidName, normalizeText, PAGE, PAGE_URL, referencedNames, textMatches } from '../shared/checks'
 import { MAX_WAIT_MS, stepList } from '../shared/steps'
 import type {
   BrowserKind,
@@ -162,6 +162,13 @@ export class Controller {
     return { selector: PAGE, text: await readTextNow(a.handle.session, PAGE) }
   }
 
+  /** The page's URL as a checkable value, for checks on where the page is, such as /orders/{{orderId}}. */
+  async pageUrl(): Promise<PickedElement> {
+    const a = this.requireLiveRecording()
+    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
+    return { selector: PAGE_URL, text: await readTextNow(a.handle.session, PAGE_URL) }
+  }
+
   /** Adds a capture or check to the recording. A check is judged against what the page showed when picked. */
   addStep(input: NewCheckStep): Step {
     const a = this.requireLiveRecording()
@@ -178,7 +185,8 @@ export class Controller {
       if (!expected) throw new Error('Enter what the page must show.')
       const { text, missing } = fillTemplate(expected, vars)
       if (missing.length) throw new Error(`No value is captured as ${missing.map((n) => `{{${n}}}`).join(', ')}.`)
-      const actual = normalizeText(input.actual)
+      const read = normalizeText(input.actual)
+      const actual = input.selector === PAGE_URL ? comparedUrl(read, text) : read
       step = {
         type: 'check',
         selector: input.selector,

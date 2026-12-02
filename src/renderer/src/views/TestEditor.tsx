@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
-import { PAGE, referencedNames } from '../../../shared/checks'
+import { PAGE, PAGE_URL, referencedNames } from '../../../shared/checks'
 import { stepWaitMs } from '../../../shared/steps'
 import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit } from '../../../shared/types'
 import { api, errorText } from '@/lib/app'
@@ -278,7 +278,7 @@ function StepFields({ first, step, onChange }: { first: boolean; step: Step; onC
   )
   const selector =
     'selector' in step
-      ? field(step.type === 'check' && step.selector === PAGE ? 'Selector (body is the whole page)' : step.type === 'click' && step.text ? `Selector (“${step.text}”)` : 'Selector', step.selector, 'selector')
+      ? field(step.type === 'check' && step.selector === PAGE ? 'Selector (body is the whole page)' : step.type === 'check' && step.selector === PAGE_URL ? 'Selector (@url is the page’s URL)' : step.type === 'click' && step.text ? `Selector (“${step.text}”)` : 'Selector', step.selector, 'selector')
       : null
   if (first) {
     return row(<span className="flex-1 pb-2 text-muted-foreground">Opens the start URL.</span>)
@@ -344,7 +344,7 @@ function StepFields({ first, step, onChange }: { first: boolean; step: Step; onC
               </SelectContent>
             </Select>
           </Field>
-          {field('Expected text', step.expected, 'expected')}
+          {field(step.selector === PAGE_URL ? 'Expected URL' : 'Expected text', step.expected, 'expected')}
         </>
       )
   }

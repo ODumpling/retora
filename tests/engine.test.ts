@@ -674,6 +674,81 @@ describe('record → judge → replay in Chrome', () => {
     expect(report.network.length).toBeGreaterThan(0)
   })
 
+  it('checks the page’s URL, with captured values, on the recorded site and against an environment', async () => {
+    site.price = '£100.00'
+    site.checkoutTotal = undefined
+    const c = controller()
+    await c.startRecording({ name: 'URL check', startUrl: site.url + 'shop', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#price')
+    await page.click('#buy')
+    await page.waitForSelector('#total:has-text("Total")')
+    const url = await c.pageUrl()
+    expect(url).toEqual({ selector: '@url', text: site.url + 'checkout' })
+    // a path is compared with the URL without its origin, so it can be exact on any environment
+    expect(c.addStep({ type: 'check', selector: url.selector, expected: '/checkout', match: 'equals', actual: url.text })).toMatchObject({
+      result: { ok: true, expected: '/checkout', actual: '/checkout' }
+    })
+    expect(c.addStep({ type: 'check', selector: url.selector, expected: site.url + 'shop', match: 'equals', actual: url.text })).toMatchObject({
+      result: { ok: false }
+    })
+    c.removeStep(3)
+    c.addStep({ type: 'check', selector: url.selector, expected: site.url + 'checkout', match: 'equals', actual: url.text })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.slice(2).map(({ at, ...s }: Step) => s)).toEqual([
+      { type: 'check', selector: '@url', expected: '/checkout', match: 'equals' },
+      { type: 'check', selector: '@url', expected: site.url + 'checkout', match: 'equals' }
+    ])
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 2, total: 2 } })
+
+    // Against an environment the full URL is expected at the environment's address.
+    const staging = await startFixture()
+    try {
+      const suite = await store.createSuite('URL checks')
+      const env = await store.createEnvironment(suite.id, { name: 'Staging', baseUrl: staging.url })
+      const test = { ...result.test, id: Store.newId(), suiteId: suite.id, groupId: undefined }
+      await store.saveTest(test)
+      expect(await c.replayTest(test.id, { environmentId: env.id })).toEqual({ ok: true, checks: { passed: 2, total: 2 } })
+    } finally {
+      await staging.close()
+    }
+
+    // A captured value in the URL, compared decoded; a wrong URL fails with both.
+    const hash = {
+      ...result.test,
+      id: Store.newId(),
+      steps: [
+        { type: 'navigate', url: site.url + 'shop', at: 0 },
+        { type: 'capture', selector: '#price', name: 'price', value: '', at: 0 },
+        { type: 'navigate', url: site.url + 'shop#' + encodeURIComponent('£100.00'), at: 0 },
+        { type: 'check', selector: '@url', expected: '/shop#{{price}}', match: 'contains', at: 0 },
+        { type: 'check', selector: '@url', expected: '/orders', match: 'contains', at: 0 }
+      ] satisfies Step[]
+    }
+    await store.saveTest(hash)
+    const r = await c.replayTest(hash.id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 4, checks: { passed: 1, total: 2 } })
+    expect(r.error).toBe(`Expected the URL to contain “/orders”, but it was “/shop#£100.00”.`)
+    const html = await readFile(join(dir, 'reports', r.reportId!, 'report.html'), 'utf8')
+    expect(html).toContain('Acceptance criteria (1 of 2 met)')
+    expect(html).toContain('the URL contains “/shop#{{price}}”')
+    expect(html).toContain('The URL contains “/shop#£100.00”')
+  })
+
+  it('records typing before a URL check', async () => {
+    const c = controller()
+    await c.startRecording({ name: 'URL after typing', startUrl: site.url, browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#order')
+    await page.type('input[name=customer]', 'Ada')
+    const url = await c.pageUrl()
+    c.addStep({ type: 'check', selector: url.selector, expected: '/', match: 'equals', actual: url.text })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.map((s: Step) => s.type)).toEqual(['navigate', 'fill', 'check'])
+  })
+
   it('replays a suite’s test against one of its environments', async () => {
     const staging = await startFixture()
     try {

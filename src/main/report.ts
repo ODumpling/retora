@@ -151,12 +151,12 @@ function criteriaHtml(r: Report): string {
     const mark = { met: '✓', unmet: '✗', unchecked: '–' }[status]
     const label = { met: 'Met', unmet: 'Not met', unchecked: 'Not checked' }[status]
     const res = step.result
-    const detail = res ? esc(resultText(step.match, res)) : 'The run stopped before this check.'
+    const detail = res ? esc(resultText(step.match, res, step.selector)) : 'The run stopped before this check.'
     const linked = uses.length
       ? `<div class="muted">${uses.map((u) => `<code>{{${esc(u.name)}}}</code> = “${esc(u.value)}”, captured at step ${u.index + 1}`).join('<br>')}</div>`
       : ''
     return `<li class="ac ${status}"><span class="mk" aria-hidden="true">${mark}</span><div>
-  <div><span class="sr">${label}: </span>${esc(targetName(step.selector))} ${esc(matchVerb(step.match))} “${esc(step.expected)}” <span class="muted">(step ${index + 1})</span></div>
+  <div><span class="sr">${label}: </span>${esc(targetName(step.selector))} ${esc(matchVerb(step.match, step.selector))} “${esc(step.expected)}” <span class="muted">(step ${index + 1})</span></div>
   <div class="${status === 'unmet' ? 'err' : 'muted'}">${detail}</div>${linked}
 </div></li>`
   })
@@ -173,7 +173,7 @@ function guideHtml(r: Report): string {
     const hl = box ? `<span class="hl" style="left:${box.l}%;top:${box.t}%;width:${box.w}%;height:${box.h}%"></span>` : ''
     return `<li class="g${failed ? ' failed' : ''}${unreached ? ' skipped' : ''}${s.retried !== undefined ? ' retried' : ''}">
   <div class="gh"><span class="n">${i + 1}</span><span class="gt">${esc(describeStep(s))}</span></div>
-  ${failed && r.error && i === r.failedStepIndex ? `<div class="err">${esc(r.error)}</div>` : s.type === 'check' && s.result ? `<div class="${s.result.ok ? 'okc' : 'err'}">${esc(resultText(s.match, s.result))}</div>` : ''}
+  ${failed && r.error && i === r.failedStepIndex ? `<div class="err">${esc(r.error)}</div>` : s.type === 'check' && s.result ? `<div class="${s.result.ok ? 'okc' : 'err'}">${esc(resultText(s.match, s.result, s.selector))}</div>` : ''}
   ${s.retried !== undefined ? `<div class="retry">${i === r.failedStepIndex ? 'Failed again on a retry.' : 'Passed on a retry.'} First try: ${esc(s.retried)}</div>` : ''}
   ${unreached ? '<p class="muted">Not reached.</p>' : ''}
   ${frame ? `<figure class="shot"><img loading="lazy" alt="Page at step ${i + 1}" src="data:image/jpeg;base64,${esc(frame.data)}">${hl}</figure>` : ''}

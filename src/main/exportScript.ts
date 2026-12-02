@@ -1,4 +1,6 @@
+import { PAGE_URL, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep } from '../shared/steps'
+import { startsWithOrigin } from './urls'
 import type { BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment } from '../shared/types'
 
 export type { ScriptLanguage }
@@ -48,7 +50,7 @@ export function scriptFileName(testName: string, lang: ScriptLanguage): string {
 }
 
 /** A part of a check's expected text: literal text, or a value captured earlier. */
-type Part = { text: string } | { value: string }
+type Part = { text: string } | { value: string } | { site: string }
 
 type Op =
   | { kind: 'goto'; url: string; onSite: boolean }
@@ -131,8 +133,14 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
         return { kind: 'select', selector: step.selector, value: step.value }
       case 'capture':
         return { kind: 'capture', selector: step.selector, name: step.name }
-      case 'check':
-        return { kind: 'check', selector: step.selector, match: step.match, expected: parts(step.expected) }
+      case 'check': {
+        // A URL check expecting a page of the recorded site follows --base-url, like navigation does.
+        const expected =
+          step.selector === PAGE_URL && site !== null && startsWithOrigin(step.expected, site)
+            ? [{ site: '' }, ...parts(step.expected.slice(site.length))]
+            : parts(step.expected)
+        return { kind: 'check', selector: step.selector, match: step.match, expected }
+      }
     }
   }
   return {
@@ -237,14 +245,8 @@ const comment = (lines: string[], prefix: string): string =>
     .map((l) => (l ? `${prefix} ${l}` : prefix))
     .join('\n')
 
-/** Reads what an element shows: a field's value, a select's chosen option, or its text. Same as Retora's replay. */
-const TEXT_OF = `(selector) => {
-  const el = document.querySelector(selector);
-  if (!el) return null;
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
-  if (el instanceof HTMLSelectElement) return el.selectedOptions[0]?.textContent ?? el.value;
-  return (el instanceof HTMLElement ? el.innerText : el.textContent) ?? '';
-}`
+/** Reads what a check or capture sees: the URL for @url, a field's value, a select's chosen option, or text. Same as Retora's replay. */
+const TEXT_OF = TEXT_OF_SOURCE
 
 export function exportScript(test: TestCase, lang: ScriptLanguage, ctx: ExportContext = {}): string {
   const p = plan(test, lang, ctx)
@@ -273,7 +275,8 @@ function body(
     wait: (ms: number) => string
   }
 ): string {
-  const expr = (ps: Part[]): string => ps.map((x) => ('text' in x ? lit(x.text) : l.values(x.value))).join(' + ')
+  const expr = (ps: Part[]): string =>
+    ps.map((x) => ('text' in x ? lit(x.text) : 'site' in x ? `${l.fn('site')}(${lit(x.site)})` : l.values(x.value))).join(' + ')
   const call = (op: Op): string => {
     switch (op.kind) {
       case 'goto':
@@ -333,8 +336,9 @@ const USAGE = ${lit(usage(p, 'node'))}
 const ACTION_TIMEOUT = ${ms(DEFAULT_WAIT_MS)} // how long to wait for an element, unless the step sets its own
 const CHECK_TIMEOUT = ${ms(DEFAULT_CHECK_WAIT_MS)} // how long a check waits for the page to show the expected text, unless it sets its own
 const EXCLUDES_QUIET = 1_500 // how long unwanted text must stay away
-/** Reads what an element shows: a field's value, a select's chosen option, or its text. */
+/** Reads what an element shows: a field's value, a select's chosen option, or its text; for '@url', the page's URL. */
 const TEXT_OF = ${TEXT_OF}
+const URL_ORIGIN = new RegExp(${lit(URL_ORIGIN)}, 'i')
 
 const options = parseArgs(process.argv.slice(2))
 const secrets = readSecrets()
@@ -457,7 +461,9 @@ async function check(selector, match, expected) {
   let last
   let quietSince
   for (;;) {
-    const text = await readText(selector)
+    let text = await readText(selector)
+    // A URL check on a path ignores the origin, so it holds on any copy of the site.
+    if (selector === '@url' && text && expected.startsWith('/')) text = text.replace(URL_ORIGIN, '')
     if (text !== undefined) {
       if (match === 'excludes') {
         if (matches(text ?? '', expected, match)) {
@@ -499,6 +505,10 @@ function matches(actual, expected, match) {
 }
 
 function checkFailure(selector, match, expected, actual) {
+  if (selector === '@url') {
+    const how = { contains: 'to contain', equals: 'to be', excludes: 'not to contain' }[match]
+    return \`Expected the URL \${how} “\${expected}”, but it was “\${actual}”.\`
+  }
   const target = selector === 'body' ? 'the page' : selector
   if (match === 'excludes') return \`Expected \${target} not to show “\${expected}”, but it showed “\${actual}”.\`
   const how = match === 'equals' ? 'to be exactly' : 'to show'
@@ -802,6 +812,9 @@ def check(selector, match, expected):
     quiet_since = None
     while True:
         text = read_text(selector)
+        # A URL check on a path ignores the origin, so it holds on any copy of the site.
+        if selector == "@url" and isinstance(text, str) and expected.startswith("/"):
+            text = re.sub(URL_ORIGIN, "", text, flags=re.I)
         if text is not BETWEEN_PAGES:
             if match == "excludes":
                 if matches(text or "", expected, match):
@@ -824,6 +837,7 @@ def check(selector, match, expected):
 
 
 TEXT_OF = """${TEXT_OF}"""
+URL_ORIGIN = ${lit(URL_ORIGIN)}
 
 BETWEEN_PAGES = object()
 
@@ -850,6 +864,9 @@ def matches(actual, expected, match):
 
 
 def check_failure(selector, match, expected, actual):
+    if selector == "@url":
+        how = {"contains": "to contain", "equals": "to be", "excludes": "not to contain"}[match]
+        return f"Expected the URL {how} “{expected}”, but it was “{actual}”."
     target = "the page" if selector == "body" else selector
     if match == "excludes":
         return f"Expected {target} not to show “{expected}”, but it showed “{actual}”."
@@ -934,10 +951,11 @@ const string DefaultBrowser = ${lit(p.browser)};
 const string FailureScreenshot = ${lit(p.file.replace(/\.\w+$/, '') + '-failure.png')};
 const int Checks = ${p.checks};
 const string Usage = ${lit(usage(p, 'dotnet'))};
-// Reads what an element shows: a field's value, a select's chosen option, or its text.
+// Reads what an element shows: a field's value, a select's chosen option, or its text; for "@url", the page's URL.
 const string TextOf = """
     ${TEXT_OF.split('\n').join('\n    ')}
     """;
+const string UrlOrigin = ${lit(URL_ORIGIN)};
 // Environment variables holding typed passwords.
 var secretFields = new Dictionary<string, string>
 {${p.secrets.map((s) => `\n    [${lit(s.env)}] = ${lit(s.field)},`).join('')}${p.secrets.length ? '\n' : ''}};
@@ -1150,6 +1168,8 @@ async Task Check(string selector, string match, string expected)
     while (true)
     {
         var (betweenPages, text) = await ReadText(selector);
+        // A URL check on a path ignores the origin, so it holds on any copy of the site.
+        if (selector == "@url" && text is not null && expected.StartsWith('/')) text = Regex.Replace(text, UrlOrigin, "", RegexOptions.IgnoreCase);
         if (!betweenPages)
         {
             if (match == "excludes")
@@ -1213,6 +1233,11 @@ static bool Matches(string actual, string expected, string match)
 
 static string CheckFailure(string selector, string match, string expected, string actual)
 {
+    if (selector == "@url")
+    {
+        var urlHow = match == "equals" ? "to be" : match == "excludes" ? "not to contain" : "to contain";
+        return $"Expected the URL {urlHow} “{expected}”, but it was “{actual}”.";
+    }
     var target = selector == "body" ? "the page" : selector;
     if (match == "excludes") return $"Expected {target} not to show “{expected}”, but it showed “{actual}”.";
     var how = match == "equals" ? "to be exactly" : "to show";
