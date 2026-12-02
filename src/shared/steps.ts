@@ -2,6 +2,7 @@ import { checkSummary } from './checks'
 import { describeQuery } from './queries'
 import { describeRequest, isCriterion } from './requests'
 import type { Step } from './types'
+import { fileNames } from './uploads'
 
 /** How long a step waits for its element, or for the page to load, unless it has its own `waitMs`. */
 export const DEFAULT_WAIT_MS = 10_000
@@ -30,6 +31,8 @@ export function describeStep(step: Step): string {
       return `Select “${step.value}” in ${step.selector}`
     case 'press':
       return `Press ${step.key} in ${step.selector}`
+    case 'upload':
+      return `Upload ${fileNames(step.files)} to ${step.selector}`
     case 'capture':
       return `Remember “${step.value}” from ${step.selector} as {{${step.name}}}`
     case 'check':

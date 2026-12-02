@@ -3,7 +3,8 @@ import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
 import { isStateMatch, PAGE, PAGE_URL } from '../../../shared/checks'
 import { namesUsed } from '../../../shared/queries'
 import { stepWaitMs } from '../../../shared/steps'
-import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit, TextMatch } from '../../../shared/types'
+import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit, TextMatch, UploadFile } from '../../../shared/types'
+import { formatBytes } from '../../../shared/uploads'
 import { api, errorText } from '@/lib/app'
 import { endGroup, historyKey, record, redo, startHistory, undo } from '@/lib/history'
 import { ErrorText, Field, StepTag } from '@/components/common'
@@ -63,11 +64,15 @@ export function TestEditor(props: {
   })
 
   // Backup locators describe the element the recorded selector found; a new selector may mean another element.
-  const update = (i: number, patch: Partial<Step>): void =>
+  // By key, so a change that arrives late (files being copied) still goes to its step if the steps moved, and none if it went.
+  const update = (key: number, patch: Partial<Step>): void =>
     change(
-      (d) => ({ ...d, rows: d.rows.map((r, j) => (j === i ? { ...r, step: { ...r.step, ...patch, ...('selector' in patch ? { fallbacks: undefined } : {}) } as Step } : r)) }),
-      // Picking a match is one edit; typing into a field is one edit until something else changes.
-      'match' in patch ? undefined : `${rows[i].key}:${Object.keys(patch).join()}`
+      (d) =>
+        d.rows.some((r) => r.key === key)
+          ? { ...d, rows: d.rows.map((r) => (r.key === key ? { ...r, step: { ...r.step, ...patch, ...('selector' in patch ? { fallbacks: undefined } : {}) } as Step } : r)) }
+          : d,
+      // Picking a match or files is one edit; typing into a field is one edit until something else changes.
+      'match' in patch || 'files' in patch ? undefined : `${key}:${Object.keys(patch).join()}`
     )
   const move = (i: number, by: -1 | 1): void =>
     change((d) => {
@@ -183,7 +188,7 @@ export function TestEditor(props: {
                   <StepTag step={s} />
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
-                  <StepFields first={i === 0} step={s} onChange={(p) => update(i, p)} />
+                  <StepFields first={i === 0} testId={test.id} step={s} onChange={(p) => update(key, p)} />
                   {uncaptured[i].length > 0 && (
                     <p className="text-[12.5px] text-destructive" role="status">
                       No earlier step captures {uncaptured[i].map((n) => `{{${n}}}`).join(', ')}. Move this check after the capture.
@@ -268,7 +273,7 @@ function WaitField({ step, onChange }: { step: Step; onChange: (waitMs: number |
 }
 
 /** The editable fields of one step. The first step opens the start URL, so only its wait can change. */
-function StepFields({ first, step, onChange }: { first: boolean; step: Step; onChange: (patch: Partial<Step>) => void }) {
+function StepFields({ first, testId, step, onChange }: { first: boolean; testId: string; step: Step; onChange: (patch: Partial<Step>) => void }) {
   const matchId = useId()
   const field = (label: string, value: string, key: string, opts: { type?: string; mono?: boolean } = {}) => (
     <Field label={label} className="flex-1">
@@ -330,6 +335,13 @@ function StepFields({ first, step, onChange }: { first: boolean; step: Step; onC
         <>
           {selector}
           <span className="pb-2 text-muted-foreground">Press {step.key}</span>
+        </>
+      )
+    case 'upload':
+      return row(
+        <>
+          {selector}
+          <UploadFiles testId={testId} files={step.files} onChange={(files) => onChange({ files })} />
         </>
       )
     case 'capture':
@@ -432,4 +444,44 @@ function StepFields({ first, step, onChange }: { first: boolean; step: Step; onC
         </div>
       )
   }
+}
+
+/** The files an upload step chooses, and a button to choose others. */
+function UploadFiles({ testId, files, onChange }: { testId: string; files: UploadFile[]; onChange: (files: UploadFile[]) => void }) {
+  const [choosing, setChoosing] = useState(false)
+  const [error, setError] = useState('')
+  const listId = useId()
+  const choose = async (): Promise<void> => {
+    setChoosing(true)
+    setError('')
+    try {
+      const chosen = await api.invoke<UploadFile[] | null>('tests:choose-upload', { testId, multiple: files.length > 1 })
+      if (chosen) onChange(chosen)
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setChoosing(false)
+    }
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span id={listId} className="text-[13px] font-semibold">
+        {files.length === 1 ? 'File' : 'Files'}
+      </span>
+      <div className="flex flex-wrap items-center gap-3">
+        <ul aria-labelledby={listId} className="flex min-w-0 flex-col gap-0.5">
+          {files.map((f, i) => (
+            <li key={i} className="font-mono text-[12.5px] [overflow-wrap:anywhere]">
+              {f.name} <span className="font-sans text-muted-foreground">({formatBytes(f.size)})</span>
+              {!f.sha256 && <span className="font-sans text-destructive"> · not kept with the test, choose it again</span>}
+            </li>
+          ))}
+        </ul>
+        <Button type="button" variant="outline" size="sm" disabled={choosing} onClick={() => void choose()}>
+          {choosing ? 'Choosing…' : files.length === 1 ? 'Replace file…' : 'Replace files…'}
+        </Button>
+      </div>
+      <ErrorText>{error}</ErrorText>
+    </div>
+  )
 }

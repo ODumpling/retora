@@ -145,6 +145,25 @@ setTimeout(() => {
 }, 800);
 </script>`
 
+// The file input is hidden behind a label, as styled upload buttons usually are.
+const UPLOAD = `<!doctype html><h1>Send documents</h1>
+<form method="post" enctype="multipart/form-data" action="/upload">
+  <label for="docs" class="button">Choose files</label>
+  <input type="file" id="docs" name="docs" multiple style="display:none">
+  <button type="submit">Send</button>
+</form>`
+
+/**
+ * The upload form after a redesign: the file input is shown and renamed, and only its test id stays; or
+ * the test id moved to a text field, which an upload mustn't take for its file input.
+ */
+const UPLOAD_REDESIGNS: Record<string, string> = {
+  '/upload-redesign': `<!doctype html><form method="post" enctype="multipart/form-data" action="/upload">
+  <input type="file" id="documents" name="docs" data-qa="docs"><button type="submit">Send</button></form>`,
+  '/upload-wrong': `<!doctype html><form method="post" enctype="multipart/form-data" action="/upload">
+  <input id="note" name="note" data-qa="docs"><button type="submit">Send</button></form>`
+}
+
 /**
  * Small site for recording tests. Records each submitted order and each /slow button click.
  * /shop sells an item at `price`; /checkout shows `checkoutTotal`, or the price when it's unset.
@@ -161,9 +180,12 @@ export async function startFixture(): Promise<{
   dropFlaky: number
   /** Which version of /search is served. */
   search: 'recorded' | 'renamed' | 'broken'
+  /** Raw multipart bodies posted to /upload. */
+  uploads: string[]
   close(): Promise<void>
 }> {
   const orders: string[] = []
+  const uploads: string[] = []
   const state: {
     clicks: number
     price: string
@@ -236,6 +258,24 @@ export async function startFixture(): Promise<{
       res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'sid=abc' })
       return res.end(JSON.stringify({ inStock: true }))
     }
+    if (req.url && UPLOAD_REDESIGNS[req.url]) {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(UPLOAD_REDESIGNS[req.url])
+    }
+    if (req.url === '/upload') {
+      if (req.method !== 'POST') {
+        res.writeHead(200, { 'content-type': 'text/html' })
+        return res.end(UPLOAD)
+      }
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        uploads.push(Buffer.concat(chunks).toString('latin1'))
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.end('<!doctype html><h1 id="sent">Sent</h1>')
+      })
+      return
+    }
     if (req.url === '/submit' && req.method === 'POST') {
       let body = ''
       req.on('data', (c) => (body += c))
@@ -254,6 +294,7 @@ export async function startFixture(): Promise<{
   return {
     url: `http://127.0.0.1:${port}/`,
     orders,
+    uploads,
     get clicks() {
       return state.clicks
     },

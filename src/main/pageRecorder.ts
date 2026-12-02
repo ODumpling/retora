@@ -1,11 +1,12 @@
 import { locatorKit } from './locatorKit'
+import { MAX_UPLOAD_BYTES } from '../shared/uploads'
 
 /**
  * Runs inside the page under test. It is serialised with toString(), so it
  * must not reference anything outside its own body; the locator kit is passed in.
  * Steps are sent as JSON through the `__retoraRecord` CDP binding.
  */
-export function pageRecorder(makeKit: typeof locatorKit): void {
+export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number): void {
   const w = window as unknown as Record<string, unknown>
   // Only the top frame is recorded; replay resolves selectors in the top document.
   if (w.__retoraInstalled || window !== window.top) return
@@ -73,12 +74,42 @@ export function pageRecorder(makeKit: typeof locatorKit): void {
       if (el instanceof HTMLSelectElement) {
         flush()
         send({ type: 'select', ...locate(el), value: el.value, rect: rectOf(el) })
+      } else if (el instanceof HTMLInputElement && el.type === 'file') {
+        flush()
+        recordUpload(el)
       } else if (el && isTextField(el)) {
         flush()
       }
     },
     true
   )
+  // The step is sent at once, so it comes before the next action; each file's content follows as it's read.
+  const recordUpload = (el: HTMLInputElement): void => {
+    const files = Array.from(el.files ?? [])
+    if (!files.length) return
+    const upload = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+    send({
+      type: 'upload',
+      ...locate(el),
+      files: files.map((f) => ({ name: f.name, type: f.type, size: f.size })),
+      upload,
+      rect: rectOf(el)
+    })
+    files.forEach((file, index) => {
+      if (file.size > maxUploadBytes) return send({ uploadData: { upload, index, error: 'too large' } })
+      const reader = new FileReader()
+      reader.onload = () => {
+        // An empty file reads as "data:" with no comma.
+        const url = String(reader.result)
+        const comma = url.indexOf(',')
+        send({ uploadData: { upload, index, data: comma === -1 ? '' : url.slice(comma + 1) } })
+      }
+      reader.onerror = () => send({ uploadData: { upload, index, error: 'unreadable' } })
+      reader.readAsDataURL(file)
+    })
+  }
+  const isFileInput = (el: Element | null): boolean => el instanceof HTMLInputElement && el.type === 'file'
+
   document.addEventListener(
     'keydown',
     (e) => {
@@ -107,6 +138,8 @@ export function pageRecorder(makeKit: typeof locatorKit): void {
         raw.closest('a,button,input,textarea,label,summary,[role=button],[role=link],[role=tab],[role=menuitem],[onclick]') ??
         raw
       if (lastLabel && lastLabel.control === el) return
+      // Choosing files is recorded as an upload step when they're chosen; clicking to open the chooser isn't a step.
+      if (isFileInput(el) || (el instanceof HTMLLabelElement && isFileInput(el.control))) return
       if (enterForm && (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.form === enterForm) return
       if (el instanceof HTMLLabelElement) {
         lastLabel = el
@@ -193,4 +226,4 @@ export function pageRecorder(makeKit: typeof locatorKit): void {
   }
 }
 
-export const pageRecorderSource = `(${pageRecorder.toString()})(${locatorKit.toString()})`
+export const pageRecorderSource = `(${pageRecorder.toString()})(${locatorKit.toString()}, ${MAX_UPLOAD_BYTES})`

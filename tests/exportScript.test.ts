@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -8,6 +9,8 @@ import type { Step, TestCase } from '../src/shared/types'
 import { startFixture } from './fixture'
 
 const LANGS: ScriptLanguage[] = ['node', 'python', 'dotnet']
+
+const lit = (s: string): string => JSON.stringify(s)
 
 type Unstamped<S = Step> = S extends unknown ? Omit<S, 'at'> : never
 
@@ -177,6 +180,40 @@ describe('exported scripts', () => {
     expect(dotnet).toContain('// Step 2 is a database check, which isn’t exported: Check the query “select 1 Environment.Exit(3);”')
   })
 
+  const sha = (c: string): string => createHash('sha256').update(c).digest('hex')
+  const sendDocs = testCase([
+    { type: 'navigate', url: 'https://shop.example/upload' },
+    {
+      type: 'upload',
+      selector: '#docs',
+      files: [
+        { name: 'invoice.txt', type: 'text/plain', size: 10, sha256: sha('Invoice 42') },
+        { name: 'photo "1".png', type: 'image/png', size: 4, sha256: sha('\x89PNG') }
+      ]
+    }
+  ])
+  const files = new Map([
+    [sha('Invoice 42'), Buffer.from('Invoice 42')],
+    [sha('\x89PNG'), Buffer.from('\x89PNG', 'latin1')]
+  ])
+
+  it.each(LANGS)('carries uploaded files in the %s script', (lang) => {
+    const script = exportScript(sendDocs, lang, { files })
+    expect(script).toContain(lit(Buffer.from('Invoice 42').toString('base64')))
+    expect(script).toContain('"photo \\"1\\".png"')
+    expect(script).toMatch(/[uU]pload\("#docs", \[0, 1\]\)/)
+    expect(script).toContain('2 files it uploads are kept at the end of this script')
+    expect(script).toMatch(/filechooser|FileChooser/)
+  })
+
+  it('leaves upload helpers out of scripts that upload nothing', () => {
+    for (const lang of LANGS) expect(exportScript(login, lang)).not.toMatch(/upload|filechooser|FileChooser/i)
+  })
+
+  it('refuses to export a file the test keeps no copy of', () => {
+    expect(() => exportScript(sendDocs, 'node', { files: new Map() })).toThrow('Step 2: no copy of “invoice.txt” is kept with the test.')
+  })
+
   it('declares Playwright for uv and dotnet run', () => {
     expect(exportScript(login, 'python')).toMatch(/^#!.*\n# \/\/\/ script\n# requires-python = ">=3.9"\n# dependencies = \["playwright>=/)
     expect(exportScript(login, 'dotnet')).toMatch(/^#:package Microsoft\.Playwright@\d/)
@@ -341,6 +378,28 @@ describe('exported Node.js script', () => {
     const f = await run(failing, [])
     expect(f.code).toBe(1)
     expect(f.err).toContain('Failed at step 2: Expected .item to match 4 elements, but it matched 3.')
+  })
+
+  it('uploads the files it carries', async () => {
+    const content = 'Invoice 42 \u00ff'
+    const test = testCase(
+      [
+        { type: 'navigate', url: site.url + 'upload' },
+        { type: 'upload', selector: '#docs', files: [{ name: 'invoice.txt', type: 'text/plain', size: 12, sha256: 'a'.repeat(64) }] },
+        { type: 'click', selector: 'button[type=submit]', text: 'Send' },
+        { type: 'check', selector: '#sent', expected: 'Sent', match: 'equals' }
+      ],
+      { name: 'Send documents' }
+    )
+    const file = join(dir, scriptFileName(test.name, 'node'))
+    await writeFile(file, exportScript(test, 'node', { files: new Map([['a'.repeat(64), Buffer.from(content)]]) }))
+    const before = site.uploads.length
+    const r = await run(file, [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('  2. Upload “invoice.txt” to #docs')
+    expect(site.uploads).toHaveLength(before + 1)
+    expect(Buffer.from(site.uploads.at(-1)!, 'latin1').toString('utf8')).toContain(`filename="invoice.txt"\r\nContent-Type: text/plain\r\n\r\n${content}`)
   })
 
   it('rejects unknown options', async () => {

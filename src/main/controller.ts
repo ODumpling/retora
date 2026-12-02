@@ -1,3 +1,4 @@
+import { access } from 'node:fs/promises'
 import {
   comparedUrl,
   excerpt,
@@ -41,9 +42,11 @@ import type {
   TestEdit,
   TestEnvironment,
   TestPlace,
-  TestSuite
+  TestSuite,
+  UploadFile
 } from '../shared/types'
 import { cleanLocators } from '../shared/locators'
+import { safeFileName } from '../shared/uploads'
 import type { BrowserHandle, LaunchOptions } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
 import { ConsoleCapture } from './console'
@@ -460,8 +463,10 @@ export class Controller {
   ): Promise<RecordFinishResult> {
     let test: TestCase | undefined
     if (verdict === 'pass' || saveTest) {
+      const id = (a.testId ??= Store.newId())
+      const kept = await this.keepUploads(id, a.recorder)
       test = {
-        id: (a.testId ??= Store.newId()),
+        id,
         name: a.req.name,
         ...placeFields(a.req.place),
         startUrl: a.req.startUrl,
@@ -470,6 +475,7 @@ export class Controller {
         steps: a.recorder.steps.map((step) => {
           const { rect: _rect, span: _span, ...s } = step
           if (isCriterion(s)) delete s.result
+          if (s.type === 'upload') return { ...s, files: kept.get(step) ?? s.files } as Step
           return s as Step
         }),
         capture: a.req.capture,
@@ -493,6 +499,22 @@ export class Controller {
     })
     await this.store.saveReport(report)
     return { kind: 'report', report: reportSummary(report, hasVideo(report)), ...(test ? { test } : {}) }
+  }
+
+  /** Keeps a copy of each file the recording uploaded with the test. Returns each upload step's files, with the copies' hashes. */
+  private async keepUploads(testId: string, recorder: Recorder): Promise<Map<Step, UploadFile[]>> {
+    const kept = new Map<Step, UploadFile[]>()
+    for (const [step, contents] of await recorder.uploadContents()) {
+      if (step.type !== 'upload') continue
+      const files: UploadFile[] = []
+      for (const [i, f] of step.files.entries()) {
+        const name = safeFileName(f.name)
+        const content = contents[i]
+        files.push({ ...f, name, ...(content ? { size: content.length, sha256: await this.store.saveUpload(testId, name, content) } : {}) })
+      }
+      kept.set(step, files)
+    }
+    return kept
   }
 
   async cancelRecording(): Promise<void> {
@@ -610,7 +632,12 @@ export class Controller {
           screencast?.pin()
         },
         onFoundBy: (stepIndex, locator, selector) => (foundBy[stepIndex] = { stepIndex, locator, ...(selector ? { selector } : {}) }),
-        query: test.capture.database ? this.queries(test.capture.database) : undefined
+        query: test.capture.database ? this.queries(test.capture.database) : undefined,
+        uploadPath: async (file) => {
+          const path = this.store.uploadPath(id, file)
+          await access(path)
+          return path
+        }
       })
       logged = consoleErrors?.errors
       const passed: ReplayResult = { ok: true, ...(totalChecks ? { checks: checks() } : {}), ...retried(), ...fallbacksUsed() }
@@ -652,9 +679,18 @@ export class Controller {
     if (!isScriptLanguage(lang)) throw new Error('Pick Node.js, Python or .NET.')
     const test = await this.store.getTest(id)
     const suite = await this.suiteOf(test)
+    const files = new Map<string, Buffer>()
+    for (const [i, step] of test.steps.entries()) {
+      if (step.type !== 'upload') continue
+      for (const f of step.files) {
+        const content = f.sha256 ? await this.store.readUpload(test.id, f) : undefined
+        if (!content) throw new Error(`Step ${i + 1}: no copy of “${f.name}” is kept with the test. Choose the file again in the test editor, then export.`)
+        files.set(f.sha256!, content)
+      }
+    }
     return {
       fileName: scriptFileName(test.name, lang),
-      content: exportScript(test, lang, suite ? { suite: { name: suite.name, environments: suite.environments ?? [] } } : {})
+      content: exportScript(test, lang, { files, ...(suite ? { suite: { name: suite.name, environments: suite.environments ?? [] } } : {}) })
     }
   }
 
@@ -838,6 +874,14 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
           return { type: 'select', selector: selector(), value: String(raw.value ?? ''), at, ...fallbacks }
         case 'press':
           return { type: 'press', selector: selector(), key: 'Enter', at, ...fallbacks }
+        case 'upload': {
+          if (!Array.isArray(raw.files) || raw.files.length === 0) throw new Error(`Step ${n}: choose a file to upload.`)
+          const files = raw.files.map((f): UploadFile => {
+            const sha256 = typeof f?.sha256 === 'string' && /^[0-9a-f]{64}$/.test(f.sha256) ? { sha256: f.sha256 } : {}
+            return { name: safeFileName(String(f?.name ?? '')), type: String(f?.type ?? ''), size: Number(f?.size) || 0, ...sha256 }
+          })
+          return { type: 'upload', selector: selector(), files, at, ...fallbacks }
+        }
         case 'capture': {
           const name = String(raw.name ?? '').trim()
           if (!isValidName(name)) throw new Error(`Step ${n}: name the value with letters, digits, _ or -, starting with a letter.`)

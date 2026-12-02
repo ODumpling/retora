@@ -17,7 +17,7 @@ import {
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS } from '../shared/steps'
 import { queryResultText, type QueryStep } from '../shared/queries'
 import { isCriterion, judgeRequest, requestResultText, type RequestStep } from '../shared/requests'
-import type { CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch } from '../shared/types'
+import type { CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch, UploadFile } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
 import { consoleFailure } from './console'
 import { findExpression, type Control } from './locatorKit'
@@ -47,6 +47,8 @@ export interface ReplayOptions {
   onFoundBy?: (index: number, locator: Locator, selector: string | undefined) => void
   /** Runs a database check's query on the test's database. Without it, a database check fails. */
   query?: QueryRunner
+  /** Where the test keeps its copy of a file an upload step chooses. Throws if there's none. */
+  uploadPath?: (file: UploadFile) => Promise<string>
 }
 
 /**
@@ -135,9 +137,12 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       if (!result.ok) throw sawUnwanted ? new Definite(checkFailure(step, result)) : new Error(checkFailure(step, result))
       return
     }
-    await runStep(session, step, timeoutMs, found)
+    if (step.type === 'upload') await setFiles(session, step, timeoutMs, opts.uploadPath, found)
+    else await runStep(session, step, timeoutMs, found)
     await settle(session, timeoutMs)
   }
+  // A click that opens a file chooser mustn't show a dialog; upload steps set the files instead.
+  await session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]
     opts.onStep?.(i, step)
@@ -590,11 +595,50 @@ async function runStep(s: CdpSession, step: Step, timeoutMs: number, found: Foun
       await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
       return
     }
+    case 'upload':
     case 'capture':
     case 'check':
     case 'request':
     case 'query':
       return // handled by replay()
+  }
+}
+
+/** Chooses the step's files in its file input, as if the user had picked them. */
+async function setFiles(
+  s: CdpSession,
+  step: Extract<Step, { type: 'upload' }>,
+  timeoutMs: number,
+  uploadPath: ReplayOptions['uploadPath'],
+  found: Found
+): Promise<void> {
+  const files: string[] = []
+  for (const f of step.files) {
+    const path = f.sha256 ? await uploadPath?.(f).catch(() => undefined) : undefined
+    if (!path) throw new Error(`No copy of “${f.name}” is kept with the test. Choose the file again in the test editor.`)
+    files.push(path)
+  }
+  // A file input is often hidden behind a styled button, so it need only exist; a backup must find a file input.
+  const t = target(step, timeoutMs, 'file')
+  await waitFor(s, t, timeoutMs, 'exists')
+  // The element is looked up again to act on, by reference, as DOM.setFileInputFiles needs a node; report what found it then.
+  const objectGroup = 'retora-upload'
+  try {
+    const res = await s.send('Runtime.evaluate', { expression: lookup(t), objectGroup })
+    if (res.exceptionDetails || !res.result?.objectId) throw new Error(`Element not found: ${step.selector}`)
+    const call = (fn: string, returnByValue: boolean): Promise<{ result?: { value?: unknown; objectId?: string } }> =>
+      s.send('Runtime.callFunctionOn', { functionDeclaration: fn, objectId: res.result.objectId, objectGroup, returnByValue })
+    const hit = (await call('function () { return { via: this.via, selector: this.selector } }', true)).result?.value as Hit | undefined
+    const el = (await call('function () { return this.el }', false)).result?.objectId
+    if (!el) throw new Error(`Element not found: ${step.selector}`)
+    found(hit)
+    try {
+      await s.send('DOM.setFileInputFiles', { files, objectId: el })
+    } catch (err) {
+      throw new Error(`Couldn’t choose files in ${step.selector}: ${(err as Error).message}`)
+    }
+  } finally {
+    await s.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined)
   }
 }
 
