@@ -1214,13 +1214,13 @@ describe('record → judge → replay in Chrome', () => {
       ok: true,
       checks: { passed: 1, total: 1 },
       foundBy: [
-        { stepIndex: 1, locator: field },
-        { stepIndex: 2, locator: field },
-        { stepIndex: 3, locator: sort },
-        { stepIndex: 4, locator: field },
-        { stepIndex: 5, locator: byText },
-        { stepIndex: 6, locator: byTestId },
-        { stepIndex: 7, locator: results }
+        { stepIndex: 1, locator: field, selector: '#q-b' },
+        { stepIndex: 2, locator: field, selector: '#q-b' },
+        { stepIndex: 3, locator: sort, selector: '#sort-b' },
+        { stepIndex: 4, locator: field, selector: '#q-b' },
+        { stepIndex: 5, locator: byText, selector: '#go-b' },
+        { stepIndex: 6, locator: byTestId, selector: '[data-testid="count-b"]' },
+        { stepIndex: 7, locator: results, selector: '#out-b' }
       ]
     })
     expect(site.clicks).toBe(clicks + 2) // Enter, then the button
@@ -1296,7 +1296,7 @@ describe('record → judge → replay in Chrome', () => {
     const r = await c.replayTest(test.id)
     site.search = 'recorded'
     expect(r).toMatchObject({ ok: false, failedStepIndex: 3 })
-    expect(r.foundBy?.at(-1)).toEqual({ stepIndex: 3, locator: test.steps[3].fallbacks![0] })
+    expect(r.foundBy?.at(-1)).toEqual({ stepIndex: 3, locator: test.steps[3].fallbacks![0], selector: '#out-b' })
   })
 
   it('sets a value only in a lone form control of the right kind found by a backup', async () => {
@@ -1355,8 +1355,51 @@ describe('record → judge → replay in Chrome', () => {
     }
     await store.saveTest(test)
     const clicks = site.clicks
-    expect(await c.replayTest(test.id)).toEqual({ ok: true, foundBy: [{ stepIndex: 1, locator: saveOrder }] })
+    expect(await c.replayTest(test.id)).toEqual({ ok: true, foundBy: [{ stepIndex: 1, locator: saveOrder, selector: 'body > button:nth-of-type(1)' }] })
     expect(site.clicks).toBe(clicks + 1)
+  })
+
+  it('updates the selectors of steps a backup found, so the next replay finds them by selector', async () => {
+    site.search = 'renamed'
+    const c = controller()
+    const field = [{ kind: 'role' as const, role: 'textbox', name: 'Search' }]
+    const go = [{ kind: 'text' as const, tag: 'button', text: 'Search now' }]
+    const results = [{ kind: 'role' as const, role: 'status', name: 'Results' }]
+    const test = {
+      id: Store.newId(),
+      name: 'Search, redesigned',
+      startUrl: site.url + 'search',
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate' as const, url: site.url + 'search', at: 0 },
+        { type: 'fill' as const, selector: '#q-a', value: 'eggs', fallbacks: field, at: 0 },
+        { type: 'click' as const, selector: '#go-a', text: 'Search now', fallbacks: go, at: 0 },
+        { type: 'check' as const, selector: '#out-a', expected: 'Found 3 for eggs', match: 'contains' as const, fallbacks: results, at: 0 }
+      ]
+    }
+    await store.saveTest(test)
+    expect((await c.replayTest(test.id)).foundBy?.map((f) => [f.stepIndex, f.selector])).toEqual([
+      [1, '#q-b'],
+      [2, '#go-b'],
+      [3, '#out-b']
+    ])
+
+    const updated = await store.updateSelectors(test.id)
+    expect(updated.steps.map((s) => ('selector' in s ? [s.selector, s.fallbacks] : s.type))).toEqual([
+      'navigate',
+      ['#q-b', field],
+      ['#go-b', go],
+      ['#out-b', results]
+    ])
+    expect(updated.lastReplay?.foundBy).toBeUndefined()
+
+    // The next replay finds every element by its selector.
+    expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+    // The backups are kept: on the old page, they find the elements again.
+    site.search = 'recorded'
+    expect((await c.replayTest(test.id)).foundBy?.map((f) => f.stepIndex)).toEqual([1, 2, 3])
   })
 
   it('keeps well-formed backup locators through an edit', () => {

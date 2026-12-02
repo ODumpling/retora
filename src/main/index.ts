@@ -72,6 +72,7 @@ app.whenReady().then(() => {
   ipcMain.handle('tests:list', () => store.listTests())
   ipcMain.handle('tests:rename', (_e, req: { id: string; name: string }) => store.renameTest(req.id, req.name))
   ipcMain.handle('tests:update', (_e, id: string, edit: TestEdit) => controller.updateTest(id, edit))
+  ipcMain.handle('tests:update-selectors', (_e, id: string) => store.updateSelectors(id))
   ipcMain.handle('tests:delete', (_e, id: string) => store.deleteTest(id))
   ipcMain.handle('tests:export', async (_e, req: { id: string; lang: ScriptLanguage }) => {
     const { fileName, content } = await controller.exportTest(req.id, req.lang)

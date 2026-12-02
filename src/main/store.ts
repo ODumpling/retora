@@ -80,6 +80,29 @@ export class Store {
     })
   }
 
+  /**
+   * Gives each step a backup locator found on the last replay the selector that replay found its element by,
+   * keeping the step's backups, so the next replay finds it by selector. The last replay then lists only steps left as they were.
+   */
+  updateSelectors(id: string): Promise<TestCase> {
+    // Queued, and read from the saved last replay, so it only changes the steps that replay ran.
+    return this.serial(async () => {
+      const test = await this.getTest(id)
+      const found = test.lastReplay?.foundBy ?? []
+      const fixes = new Map(found.flatMap((f) => (f.selector && test.steps[f.stepIndex] && 'selector' in test.steps[f.stepIndex] ? [[f.stepIndex, f.selector]] : [])))
+      if (!test.lastReplay || !fixes.size) throw new Error('No step’s selector needs updating. Replay the test, then try again.')
+      const { foundBy: _all, ...last } = test.lastReplay
+      const left = found.filter((f) => !fixes.has(f.stepIndex))
+      const updated: TestCase = {
+        ...test,
+        steps: test.steps.map((s, i) => (fixes.has(i) && 'selector' in s ? { ...s, selector: fixes.get(i)! } : s)),
+        lastReplay: { ...last, ...(left.length ? { foundBy: left } : {}) }
+      }
+      await this.saveTest(updated)
+      return updated
+    })
+  }
+
   deleteTest(id: string): Promise<void> {
     // Queued with moves, so a move can't write a deleted test back.
     return this.serial(() => rm(join(this.testsDir, `${safeId(id)}.json`), { force: true }))

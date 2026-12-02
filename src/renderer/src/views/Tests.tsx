@@ -279,6 +279,23 @@ export function TestsView(props: {
                 ? `${'retried' in r && r.retried?.length ? ` after retrying ${stepList(r.retried)}` : ''}${'checks' in r && r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}`
                 : `${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}${r.retried?.includes(r.failedStepIndex) ? ' after a retry' : ''}` : ''}: ${r.error}${'retried' in r ? passedOnRetry(r.retried, r.failedStepIndex) : ''}`}
               {'foundBy' in r && r.foundBy?.length ? ` · ${foundBySummary(r.foundBy)}.` : ''}
+              {'foundBy' in r && r.foundBy?.some((f) => f.selector) && (
+                <Button
+                  variant="link"
+                  size="xs"
+                  className="h-auto py-0"
+                  disabled={busy}
+                  title="Find these steps’ elements by the selectors that match them now, keeping their backups"
+                  onClick={() =>
+                    act(async () => {
+                      const updated = await api.invoke<TestCase>('tests:update-selectors', t.id)
+                      setResults((prev) => ({ ...prev, [t.id]: updated.lastReplay ?? null }))
+                    })
+                  }
+                >
+                  Update selectors
+                </Button>
+              )}
               {'reportId' in r && r.reportId && props.reports.some((p) => p.id === r.reportId) && (
                 <Button variant="link" size="xs" className="h-auto py-0" onClick={() => api.invoke('reports:open', r.reportId)}>
                   Open report

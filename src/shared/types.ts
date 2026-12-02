@@ -357,6 +357,15 @@ export interface ReplayRequest {
   environmentId?: string
 }
 
+/** A step whose selector matched nothing on replay, and what found its element instead. */
+export interface FoundBy {
+  stepIndex: number
+  /** The backup locator that found the element. */
+  locator: Locator
+  /** A selector for that element as the page showed it, to replace the step's. Missing in results from before this was kept. */
+  selector?: string
+}
+
 export interface ReplayResult {
   ok: boolean
   /** Checks that passed and how many the test has. */
@@ -367,7 +376,7 @@ export interface ReplayResult {
   retried?: number[]
   reportId?: string
   /** Steps whose selector matched nothing, and the backup locator that found their element. */
-  foundBy?: { stepIndex: number; locator: Locator }[]
+  foundBy?: FoundBy[]
 }
 
 /** Where the in-app browser's page is, for its toolbar. */
