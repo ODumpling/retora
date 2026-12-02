@@ -449,6 +449,16 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
     const names = Object.keys(vars)
     const whole = picked.el.selector === PAGE
     const url = picked.el.selector === PAGE_URL
+    // A URL is exactly the whole address, so "Is exactly" starts from it; "Contains" from the path. Edited text stays.
+    const changeMatch = (m: CheckMatch): void => {
+      if (url) {
+        const path = linkValues(urlPath(picked.el.text), vars)
+        const full = linkValues(picked.el.text, vars)
+        if (m === 'equals' && expected === path) setExpected(full)
+        if (m === 'contains' && expected === full) setExpected(path)
+      }
+      setMatch(m)
+    }
     form = (
       <form className="flex flex-col gap-3 rounded-lg border bg-muted p-3" onSubmit={(e) => (e.preventDefault(), void save())}>
         <p className="text-muted-foreground">
@@ -491,7 +501,7 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
           />
         </Field>
         <Field label="Match" htmlFor="check-match">
-          <Select value={match} onValueChange={(v) => setMatch(v as CheckMatch)}>
+          <Select value={match} onValueChange={(v) => changeMatch(v as CheckMatch)}>
             <SelectTrigger id="check-match" className="w-full bg-card">
               <SelectValue />
             </SelectTrigger>

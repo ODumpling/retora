@@ -184,6 +184,19 @@ it('captures a value and checks it at checkout', async () => {
   if (shots) await ui.screenshot({ path: join(shots, '7-page-check.png') })
   await ui.getByRole('button', { name: 'Add check' }).click()
   await ui.waitForSelector('.steps li.met:nth-child(5)')
+  // where the page is: the path, or the whole address when it must be exact
+  await ui.getByRole('button', { name: 'Check the URL' }).click()
+  expect(await ui.getByLabel('URL must contain').inputValue()).toBe('/checkout')
+  await ui.getByLabel('Match').click()
+  await ui.getByRole('option', { name: 'Is exactly' }).click()
+  expect(await ui.getByLabel('URL must be').inputValue()).toBe(site.url + 'checkout')
+  await ui.getByLabel('Match').click()
+  await ui.getByRole('option', { name: 'Contains' }).click()
+  await ui.getByRole('listbox').waitFor({ state: 'detached' })
+  await ui.waitForSelector('text=Matches the page now')
+  if (shots) await ui.screenshot({ path: join(shots, '7b-url-check.png') })
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met:nth-child(6)')
   if (shots) await ui.screenshot({ path: join(shots, '8-checks.png') })
   await judge()
   await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
@@ -192,7 +205,7 @@ it('captures a value and checks it at checkout', async () => {
   site.price = '£120.00'
   const row = ui.locator('.list li', { hasText: 'Buy mug' })
   await row.getByRole('button', { name: 'Replay', exact: true }).click()
-  await row.locator('.ok:has-text("Passed · 2 of 2 checks met")').waitFor()
+  await row.locator('.ok:has-text("Passed · 3 of 3 checks met")').waitFor()
   site.price = '£100.00'
 })
 
@@ -594,7 +607,7 @@ it('shows each test’s last replay after a restart', async () => {
   await launch()
   await tree('All tests').click()
   const row = (name: string) => ui.locator('.list li', { hasText: name })
-  await row('Buy mug').locator('.ok:has-text("Passed · 2 of 2 checks met")').waitFor()
+  await row('Buy mug').locator('.ok:has-text("Passed · 3 of 3 checks met")').waitFor()
   await row('Order as Grace').locator('.ok:has-text("Passed")').waitFor()
   await row('Order as Ada').locator('.error:has-text("Failed at step 4")').getByRole('button', { name: 'Open report' }).waitFor()
   await expect(row('Order as Ada').locator('[title^="Last replayed "]').count()).resolves.toBe(1)
