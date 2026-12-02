@@ -132,7 +132,7 @@ document.getElementById('next-1').addEventListener('click', () => setTimeout(() 
 // Settles 800 ms after loading, so checks on its state have to wait for it.
 const STATE = `<!doctype html><h1>Basket</h1>
 <button id="save" data-qa="save" disabled>Save</button>
-<a id="next" href="/page/2">Next</a>
+<a id="next" href="/page/2" title="Next  sales">Next</a>
 <ul id="items"><li class="item">Eggs</li><li class="item">Milk</li></ul>
 <p id="toast" data-qa="toast" hidden>Saved</p>
 <p id="spinner">Loading…</p>

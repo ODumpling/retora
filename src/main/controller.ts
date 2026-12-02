@@ -263,7 +263,9 @@ export class Controller {
   async probeCheck(check: { selector: string; match: StateMatch; attribute?: string; expected: string }): Promise<{ ok: boolean; actual: string }> {
     const a = this.requireLiveRecording()
     await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
-    const { text } = fillTemplate(normalizeText(String(check.expected ?? '')), capturedValues(a.recorder.steps))
+    let { text } = fillTemplate(normalizeText(String(check.expected ?? '')), capturedValues(a.recorder.steps))
+    // As addStep saves a count, so 03 is judged as 3 here too.
+    if (check.match === 'count' && /^\d+$/.test(text)) text = String(Number(text))
     const now = await probeState(a.handle.session, { ...check, expected: text })
     if (!now) throw new Error('Couldn’t read the page: it’s loading, or the selector isn’t valid CSS.')
     return now

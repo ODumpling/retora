@@ -588,7 +588,11 @@ describe('record → judge → replay in Chrome', () => {
     const page = lastHandle!.page!
     await page.waitForSelector('#toast', { state: 'visible' })
     const picked = await pick(c, 'check', '#next')
-    expect(picked.attributes).toEqual({ id: 'next', href: '/page/2' })
+    expect(picked.attributes).toEqual({ id: 'next', href: '/page/2', title: 'Next  sales' })
+    // Whitespace collapses as in text checks, and nothing else changes: an “s” is kept.
+    expect(await c.probeCheck({ selector: '#next', match: 'attribute', attribute: 'title', expected: 'Next sales' })).toEqual({ ok: true, actual: 'Next sales' })
+    // judged as addStep saves it: 03 is 3
+    expect(await c.probeCheck({ selector: '.item', match: 'count', expected: '03' })).toEqual({ ok: true, actual: '3' })
     const checks = [
       { selector: '#toast', match: 'visible', expected: '' },
       { selector: '#spinner', match: 'hidden', expected: '' },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkSummary, comparedUrl, excerpt, fillTemplate, linkValues, matchVerb, nextName, NO_ATTRIBUTE, NOT_FOUND, PAGE_URL, referencedNames, resultText, stateMatches, targetName, textMatches } from '../src/shared/checks'
+import { checkSummary, comparedUrl, excerpt, fillTemplate, linkValues, matchVerb, nextName, NO_ATTRIBUTE, NOT_FOUND, PAGE_URL, referencedNames, resultText, stateMatches, STATE_OF_SOURCE, targetName, textMatches } from '../src/shared/checks'
 import { describeStep } from '../src/shared/steps'
 
 describe('acceptance checks', () => {
@@ -64,6 +64,18 @@ describe('acceptance checks', () => {
     expect(resultText('visible', { ok: false, expected: '', actual: NOT_FOUND })).toBe('Expected visible, the element was not found')
     expect(resultText('attribute', { ok: false, expected: 'true', actual: NO_ATTRIBUTE }, { attribute: 'aria-expanded' })).toBe('Expected aria-expanded “true”, it had no aria-expanded')
     expect(resultText('count', { ok: false, expected: '2', actual: '0' })).toBe('Expected 2 elements, the page had 0')
+  })
+
+  it('judges an element’s state in the page, collapsing only whitespace', () => {
+    // eslint-disable-next-line no-eval
+    const judge = (0, eval)(`(${STATE_OF_SOURCE})`) as (el: unknown, args: object) => { ok: boolean; actual: string; failure: string }
+    const el = (attrs: Record<string, string>) => ({ getAttribute: (n: string) => attrs[n] ?? null })
+    const attr = (value: string, expected: string) =>
+      judge(el({ 'aria-expanded': value }), { match: 'attribute', attribute: 'aria-expanded', expected, target: '#menu' })
+    expect(attr('false', 'false')).toEqual({ ok: true, actual: 'false', failure: expect.any(String) })
+    expect(attr(' a \n sale ', 'a sale')).toMatchObject({ ok: true, actual: 'a sale' })
+    expect(attr('as', 'a s')).toMatchObject({ ok: false, failure: 'Expected #menu to have aria-expanded “a s”, but it was “as”.' })
+    expect(judge(null, { match: 'hidden', attribute: '', expected: '', target: '#toast' })).toMatchObject({ ok: true, actual: NOT_FOUND })
   })
 
   it('suggests unused names', () => {

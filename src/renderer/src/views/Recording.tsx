@@ -71,7 +71,7 @@ function observedLabel(match: CheckMatch, actual: string): string {
   if (actual === NOT_FOUND) return 'Not found'
   if (match === 'attribute' && actual === NO_ATTRIBUTE) return 'No such attribute'
   if (match === 'count') return `${actual} element${actual === '1' ? '' : 's'}`
-  if (isStateMatch(match) && match !== 'attribute') return actual[0]?.toUpperCase() + actual.slice(1)
+  if (isStateMatch(match) && match !== 'attribute') return actual ? actual[0].toUpperCase() + actual.slice(1) : 'Unreadable'
   return `“${actual}”`
 }
 
@@ -427,12 +427,23 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
     setProbeError('')
     if (!stateCheck || !selector.trim()) return
     let live = true
-    const timer = setTimeout(() => {
+    let timer: ReturnType<typeof setTimeout>
+    // A page mid-load can't be read; it's read again a moment later.
+    const read = (): void => {
       api
         .invoke<{ ok: boolean; actual: string }>('record:probe', { selector, match, attribute, expected })
-        .then((r) => live && setProbe(r))
-        .catch((err) => live && setProbeError(errorText(err)))
-    }, 250)
+        .then((r) => {
+          if (!live) return
+          setProbeError('')
+          setProbe(r)
+        })
+        .catch((err) => {
+          if (!live) return
+          setProbeError(errorText(err))
+          timer = setTimeout(read, 1000)
+        })
+    }
+    timer = setTimeout(read, 250)
     return () => {
       live = false
       clearTimeout(timer)

@@ -132,6 +132,8 @@ describe('exported scripts', () => {
     )
     expect(script).toMatch(/[cC]heck_?[sS]tate\("#next", "attribute", "href", "\/item\/" \+ values\["id"\]\)/)
     expect(script).toContain('document.querySelectorAll(selector)')
+    // the page code keeps its regex escapes, as the script's string literal holds them as written
+    expect(script).toContain(String.raw`const norm = (v) => v.replace(/\s+/g, ' ').trim();`)
   })
 
   it('lists the suite’s environments in the header', () => {

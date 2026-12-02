@@ -124,7 +124,7 @@ export function stateMatches(match: StateMatch, actual: string, expected: string
  * sentence. A missing element counts as hidden. Not for `count`, which STATE_PROBE judges.
  */
 export const STATE_OF_SOURCE = `(el, { match, attribute, expected, target }) => {
-  const norm = (v) => v.replace(/\s+/g, ' ').trim();
+  const norm = (v) => v.replace(/\\s+/g, ' ').trim();
   const want = match === 'attribute' ? \`to have \${attribute} “\${norm(expected)}”\` : 'to be ' + match;
   if (!el) return { ok: match === 'hidden', actual: ${JSON.stringify(NOT_FOUND)}, failure: \`Expected \${target} \${want}, but it was not found.\` };
   if (match === 'attribute') {
@@ -152,7 +152,7 @@ export const STATE_PROBE = `({ selector, match, attribute, expected }) => {
   const els = document.querySelectorAll(selector);
   if (match === 'count') {
     const n = String(els.length);
-    const want = expected.replace(/\s+/g, ' ').trim();
+    const want = expected.replace(/\\s+/g, ' ').trim();
     return { ok: n === want, actual: n, failure: \`Expected \${selector} to match \${want} element\${want === '1' ? '' : 's'}, but it matched \${n}.\` };
   }
   return (${STATE_OF_SOURCE})(els[0] ?? null, { match, attribute, expected, target: selector === ${JSON.stringify(PAGE)} ? 'the page' : selector });
