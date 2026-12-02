@@ -83,6 +83,8 @@ function notify(title: string, body: string, reportId?: string): void {
 function openNoticeOnce(key: string, reportId?: string): void {
   if (handledNotices.has(key)) return
   handledNotices.add(key)
+  // Both reports of a click come at once; after that the key isn't needed.
+  setTimeout(() => handledNotices.delete(key), 60_000).unref?.()
   openNotice(reportId)
 }
 
@@ -254,7 +256,8 @@ app.whenReady().then(() => {
   scheduler.start()
   app.on('before-quit', () => scheduler.stop())
 
-  createWindow()
+  // A notification clicked while the app was closed may have opened the window already.
+  if (!mainWindow) createWindow()
   app.on('activate', () => {
     if (!mainWindow) createWindow()
   })

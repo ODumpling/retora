@@ -773,8 +773,9 @@ export class Controller {
   }
 
   private async environmentExists(suiteId: string, envId: string): Promise<boolean> {
-    const suite = (await this.store.listSuites().catch(() => [])).find((s) => s.id === suiteId)
-    return !!suite?.environments?.some((e) => e.id === envId)
+    // Suites that can't be read don't say it was deleted.
+    const suites = await this.store.listSuites().catch(() => null)
+    return !suites || !!suites.find((s) => s.id === suiteId)?.environments?.some((e) => e.id === envId)
   }
 
   private async replayOne(id: string, { visible = false, environmentId }: { visible?: boolean; environmentId?: string } = {}): Promise<ReplayResult> {
