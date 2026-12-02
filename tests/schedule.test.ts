@@ -224,6 +224,15 @@ describe('failure notices', () => {
       })
     ).toEqual({ title: 'Farm on Staging: 2 of 3 tests failed', body: '“Buy eggs” failed at step 3: Element not found. 1 more failed; see Reports.', reportId: 'r1' })
   })
+  it('names the first failed row of a test with data, and opens its report', () => {
+    const rows = [
+      { row: 1, values: { name: 'Ada' }, ok: true, ms: 1 },
+      { row: 2, values: { name: 'Grace' }, ok: false, ms: 1, error: 'Expected “Hopper”.', failedStepIndex: 3, reportId: 'r2' }
+    ]
+    expect(
+      failureNotice({ suite: 'Farm', stopped: false, results: [{ testId: 'a', testName: 'Order as', result: { ok: false, error: '1 of 2 rows failed: row 2.', rows } }] })
+    ).toEqual({ title: 'Farm: 1 of 1 test failed', body: '“Order as” failed in row 2 at step 4: Expected “Hopper”.', reportId: 'r2' })
+  })
 })
 
 describe('Windows toasts', () => {
