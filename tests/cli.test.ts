@@ -355,6 +355,7 @@ describe('samePath', () => {
     expect(samePath('Results.out', 'results.out', 'darwin')).toBe(true)
     expect(samePath('Results.out', 'results.out', 'win32')).toBe(true)
     expect(samePath('Results.out', 'results.out', 'linux')).toBe(false)
+    expect(samePath('r\u00e9sultat.xml', 're\u0301sultat.xml', 'darwin')).toBe(true)
   })
 })
 

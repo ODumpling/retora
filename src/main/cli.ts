@@ -303,9 +303,12 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
   return code
 }
 
-/** Whether two paths name the same file, on macOS and Windows ignoring case as their file systems do by default. */
+/**
+ * Whether two paths name the same file, on macOS and Windows ignoring case and Unicode composition (é as one
+ * character or two) as their file systems do by default.
+ */
 export function samePath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
-  const fold = (p: string): string => (platform === 'darwin' || platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
+  const fold = (p: string): string => (platform === 'darwin' || platform === 'win32' ? resolve(p).normalize('NFC').toLowerCase() : resolve(p))
   return fold(a) === fold(b)
 }
 
