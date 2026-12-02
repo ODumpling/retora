@@ -134,7 +134,7 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
   const files: Plan['files'] = []
   const fileIndex = new Map<string, number>()
   const fileFor = (f: UploadFile, n: number): number => {
-    const key = `${f.sha256}/${f.name}`
+    const key = JSON.stringify([f.sha256, f.name, f.type])
     const known = fileIndex.get(key)
     if (known !== undefined) return known
     const content = f.sha256 ? ctx.files?.get(f.sha256) : undefined

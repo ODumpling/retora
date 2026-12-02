@@ -139,6 +139,7 @@ export class Controller {
     handle.onClosed(() => {
       active.closed = true
       recorder.cancelPick()
+      recorder.dropUnreadUploads() // saving needn't wait for reads that can't finish
       if (this.active === active) this.emit('record:closed')
     })
     handle.onUserNavigation?.((kind) => recorder.userNavigated(kind))

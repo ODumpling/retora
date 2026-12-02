@@ -195,7 +195,8 @@ export class Recorder {
     entry.contents[i] = content && content.length <= MAX_UPLOAD_BYTES ? content : null
   }
 
-  private dropUnreadUploads(): void {
+  /** Files the page hasn't finished reading won't be kept: its document went, or the browser closed. */
+  dropUnreadUploads(): void {
     for (const u of this.uploads.values()) u.contents = u.contents.map((c) => (c === undefined ? null : c))
   }
 
