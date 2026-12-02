@@ -123,8 +123,8 @@ body{margin:0;font:14px sans-serif}
 #narrow{width:60px;padding:6px;background:#ddd}
 #wide .fly3{display:none;background:#eee}
 #side{position:absolute;left:20px;top:450px;width:200px;height:100px;overflow:auto;background:#f4f4f4}
-#caretbtn{position:absolute;left:300px;top:450px;width:300px;text-align:left}
-#caretmenu{display:none;position:absolute;left:560px;top:472px;background:#eee}
+#caretbtn{position:absolute;left:300px;top:450px;width:300px;text-align:left;border:8px solid #999}
+#caretmenu{display:none;position:absolute;left:580px;top:484px;background:#eee}
 #clipwrap{position:absolute;left:700px;top:450px;padding:8px;background:#ddd}
 #clipwrap .clipmenu{clip-path:inset(0 0 100% 0)}
 #clipwrap:hover .clipmenu{clip-path:none}

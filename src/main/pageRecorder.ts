@@ -442,6 +442,9 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
    */
   let pointerAt: { x: number; y: number } | null = null
   let firstMoveAt: number | undefined
+  /** Whether the pointer left the window: coming back, even onto what it left from at the same point, is a new hover. */
+  let outside = false
+  window.addEventListener('pointerout', (e) => e.isTrusted && !e.relatedTarget && (outside = true), true)
   window.addEventListener(
     'pointermove',
     (e) => {
@@ -458,15 +461,18 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     'pointerover',
     (e) => {
       if (!e.isTrusted || !(e.target instanceof Element) || e.pointerType === 'touch') return
-      if (pointerAt && pointerAt.x === e.clientX && pointerAt.y === e.clientY) return
+      if (!outside && pointerAt && pointerAt.x === e.clientX && pointerAt.y === e.clientY) return
       const raw = e.target
       const last = hovers.at(-1)
-      if (last?.raw === raw) return
+      if (!outside && last?.raw === raw) return
+      outside = false
       // The element entered, or the control it's in; not a wider box it's in (a list item, say), whose middle may be
-      // elsewhere. Where in it the pointer is: a replay hovers there, as on a caret in a wide button that opens a menu.
+      // elsewhere. In a control, a replay hovers the middle of what was entered: a caret in a wide button opens a menu.
       const el = raw.closest(CLICKABLE) ?? raw
+      const r = raw.getBoundingClientRect()
+      const point = raw === el ? undefined : pointIn(el, r.left + r.width / 2, r.top + r.height / 2)
       // Before the pointer first moves on a page, what it's over came under it as the page loaded, unless it moves now.
-      hovers.push({ el, raw, at: now(), point: pointIn(el, e.clientX, e.clientY), ...(pointerAt ? {} : { first: true }) })
+      hovers.push({ el, raw, at: now(), point, ...(pointerAt ? {} : { first: true }) })
       if (hovers.length > 100) hovers.shift()
       followUntil = now() + REVEAL_MS
       // On a page where a full sample is slow, it's left to the timer: only what's near where the pointer was and is
@@ -533,7 +539,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     const out: Hover[] = []
     let target = el
     let before = Infinity
-    for (let depth = 0; depth < 3; depth++) {
+    for (let depth = 0; depth < 8; depth++) {
       const since = shownAt(target)
       if (since === undefined) break
       const hover = hovers.findLast((h) => {
@@ -672,9 +678,16 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
         setTimeout(() => (lastLabel = null), 0)
       }
       // Found before the steps sent below end the hovers.
-      const revealing = revealedBy(el)
+      const revealing = hovers.length ? revealedBy(el) : []
       flushTyping()
-      const hoverSteps = revealing.map((h) => ({ type: 'hover', ...locate(h.el), text: label(h.el), point: h.point, rect: rectOf(h.el) }))
+      const hoverSteps = revealing.map((h) => ({
+        type: 'hover',
+        ...locate(h.el),
+        text: label(h.el),
+        point: h.point,
+        rect: rectOf(h.el),
+        span: { from: h.at, to: h.at } // when it was hovered, not when it was sent with its click
+      }))
       // A panel scrolled after the pointer opened the menu (say, the menu itself) is scrolled once the replay opens it.
       // A scroll in the menu (of what holds the clicked element, or in what was hovered) goes between the hovers by when
       // it began: after the one that opened the menu, before one over something it brought into view. Another goes first.

@@ -910,6 +910,24 @@ describe('exported Node.js script', () => {
     expect(site.picks).toEqual(['Blue mug', 'Sign out'])
   })
 
+  it('hovers where the pointer was, inside a bordered element', async () => {
+    site.picks.length = 0
+    const file = await save(
+      testCase(
+        [
+          { type: 'navigate', url: site.url + 'menus' },
+          { type: 'hover', selector: '#caretbtn', text: 'Options', point: { x: 0.933, y: 0.5 } }, // near the caret's left edge: past it, unless the border is allowed for
+          { type: 'click', selector: '[data-pick="Caret item"]', text: 'Caret item' }
+        ],
+        { name: 'Caret' }
+      )
+    )
+    const r = await run(file, [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(site.picks).toEqual(['Caret item'])
+  })
+
   it.each(LANGS)('hovers before clicking in the %s script', (lang) => {
     const script = exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }, { type: 'hover', selector: '#products' }]), lang)
     expect(script).toMatch(/[hH]over\("#products"\)/)

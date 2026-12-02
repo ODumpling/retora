@@ -724,7 +724,9 @@ function click(selector) {
 function hover(selector, at) {
   return act(selector, async (el) => {
     const box = at && (await el.waitFor(), await el.boundingBox())
-    await el.hover(box ? { position: { x: box.width * at[0], y: box.height * at[1] } } : {})
+    // Playwright measures the position from inside the element's border.
+    const border = box ? await el.evaluate((e) => [e.clientLeft, e.clientTop]) : [0, 0]
+    await el.hover(box ? { position: { x: box.width * at[0] - border[0], y: box.height * at[1] - border[1] } } : {})
   })
 }
 
@@ -1321,7 +1323,9 @@ def hover(selector, at=None):
             el.wait_for()
             box = el.bounding_box()
         if box:
-            el.hover(position={"x": box["width"] * at[0], "y": box["height"] * at[1]})
+            # Playwright measures the position from inside the element's border.
+            border = el.evaluate("e => [e.clientLeft, e.clientTop]")
+            el.hover(position={"x": box["width"] * at[0] - border[0], "y": box["height"] * at[1] - border[1]})
         else:
             el.hover()
 
@@ -2077,7 +2081,12 @@ Task Hover(string selector, float[]? at = null) => Act(selector, async el =>
         await el.WaitForAsync();
         box = await el.BoundingBoxAsync();
     }
-    if (box != null) await el.HoverAsync(new() { Position = new() { X = box.Width * at![0], Y = box.Height * at[1] } });
+    // Playwright measures the position from inside the element's border.
+    if (box != null)
+    {
+        var border = await el.EvaluateAsync<float[]>("e => [e.clientLeft, e.clientTop]");
+        await el.HoverAsync(new() { Position = new() { X = box.Width * at![0] - border[0], Y = box.Height * at[1] - border[1] } });
+    }
     else await el.HoverAsync();
 });
 Task PressEnter(string selector) => Act(selector, el => el.PressAsync("Enter"));
