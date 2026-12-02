@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isUnmet } from '../shared/requests'
 import { MAX_PARALLEL, type LastReplay, type Report, type ReportSummary, type TestCase, type TestEnvironment, type TestGroup, type TestPlace, type TestSuite } from '../shared/types'
+import { selectorUpdates } from '../shared/locators'
 import { renderReportHtml, requestsByStep } from './report'
 import { normalizeBaseUrl } from './urls'
 
@@ -89,7 +90,9 @@ export class Store {
     return this.serial(async () => {
       const test = await this.getTest(id)
       const found = test.lastReplay?.foundBy ?? []
-      const fixes = new Map(found.flatMap((f) => (f.selector && test.steps[f.stepIndex] && 'selector' in test.steps[f.stepIndex] ? [[f.stepIndex, f.selector]] : [])))
+      const fixes = new Map(
+        (test.lastReplay ? selectorUpdates(test.lastReplay) : []).filter((f) => test.steps[f.stepIndex] && 'selector' in test.steps[f.stepIndex]).map((f) => [f.stepIndex, f.selector])
+      )
       if (!test.lastReplay || !fixes.size) throw new Error('No step’s selector needs updating. Replay the test, then try again.')
       const { foundBy: _all, ...last } = test.lastReplay
       const left = found.filter((f) => !fixes.has(f.stepIndex))

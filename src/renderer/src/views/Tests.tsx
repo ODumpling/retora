@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } fr
 import { Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { passedOnRetry, stepList } from '../../../shared/steps'
 import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
-import { foundBySummary } from '../../../shared/locators'
+import { foundBySummary, selectorUpdates } from '../../../shared/locators'
 import {
   allPlaces,
   api,
@@ -217,7 +217,9 @@ export function TestsView(props: {
   }
   /** Whether a suite's retry setting is being saved; a replay waits for it, so it runs with the new setting. */
   const [savingRetry, setSavingRetry] = useState(false)
-  const busy = running.size > 0 || suiteRun !== null || savingRetry
+  /** Whether a test's selectors are being updated; until the list shows them, editing it would start from the old ones. */
+  const [updatingSelectors, setUpdatingSelectors] = useState(false)
+  const busy = running.size > 0 || suiteRun !== null || savingRetry || updatingSelectors
 
   const act = async (fn: () => Promise<unknown>): Promise<void> => {
     setError('')
@@ -279,19 +281,21 @@ export function TestsView(props: {
                 ? `${'retried' in r && r.retried?.length ? ` after retrying ${stepList(r.retried)}` : ''}${'checks' in r && r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}`
                 : `${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}${r.retried?.includes(r.failedStepIndex) ? ' after a retry' : ''}` : ''}: ${r.error}${'retried' in r ? passedOnRetry(r.retried, r.failedStepIndex) : ''}`}
               {'foundBy' in r && r.foundBy?.length ? ` · ${foundBySummary(r.foundBy)}.` : ''}
-              {'foundBy' in r && r.foundBy?.some((f) => f.selector) && (
+              {'foundBy' in r && selectorUpdates(r).length > 0 && (
                 <Button
                   variant="link"
                   size="xs"
                   className="h-auto py-0"
                   disabled={busy}
                   title="Find these steps’ elements by the selectors that match them now, keeping their backups"
-                  onClick={() =>
-                    act(async () => {
+                  onClick={async () => {
+                    setUpdatingSelectors(true)
+                    await act(async () => {
                       const updated = await api.invoke<TestCase>('tests:update-selectors', t.id)
                       setResults((prev) => ({ ...prev, [t.id]: updated.lastReplay ?? null }))
                     })
-                  }
+                    setUpdatingSelectors(false)
+                  }}
                 >
                   Update selectors
                 </Button>

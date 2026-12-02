@@ -146,6 +146,23 @@ describe('updating selectors after a backup found the element', () => {
     expect(await store.getTest(test.id)).toEqual(updated)
   })
 
+  it('leaves the step a failed replay stopped at', async () => {
+    await store.saveTest(ran)
+    await store.saveLastReplay(test.id, ran, {
+      ok: false,
+      error: 'Expected text',
+      failedStepIndex: 2,
+      at: 5,
+      foundBy: [
+        { stepIndex: 1, locator: name, selector: '#name-b' },
+        { stepIndex: 2, locator: buy, selector: '#buy-b' }
+      ]
+    })
+    const updated = await store.updateSelectors(test.id)
+    expect(updated.steps).toEqual([steps[0], { ...steps[1], selector: '#name-b' }, steps[2], steps[3]])
+    expect(updated.lastReplay?.foundBy).toEqual([{ stepIndex: 2, locator: buy, selector: '#buy-b' }])
+  })
+
   it('refuses when the last replay has no selector to take', async () => {
     await store.saveTest(ran)
     await expect(store.updateSelectors(test.id)).rejects.toThrow('No step’s selector needs updating.')

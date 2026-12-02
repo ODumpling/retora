@@ -1355,7 +1355,8 @@ describe('record → judge → replay in Chrome', () => {
     }
     await store.saveTest(test)
     const clicks = site.clicks
-    expect(await c.replayTest(test.id)).toEqual({ ok: true, foundBy: [{ stepIndex: 1, locator: saveOrder, selector: 'body > button:nth-of-type(1)' }] })
+    // The button has no test id, id, name or aria-label of its own, so no selector is offered: a path could later click another button.
+    expect(await c.replayTest(test.id)).toEqual({ ok: true, foundBy: [{ stepIndex: 1, locator: saveOrder }] })
     expect(site.clicks).toBe(clicks + 1)
   })
 

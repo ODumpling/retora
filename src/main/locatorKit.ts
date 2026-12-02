@@ -11,7 +11,8 @@ export interface LocatorKit {
   /**
    * The element `selector` matches; failing that, the one a backup matches, with that backup's index.
    * `control`: a backup must find that kind of form control, as the step sets its value or types in it.
-   * When a backup found it, `selector` is one for the element now, to replace the step's.
+   * When a backup found it, `selector` is one for the element now, to replace the step's: only a test id, id, name or
+   * aria-label that the element alone has, as a path could later match another element before the backups are tried.
    */
   find(selector: string, fallbacks: Locator[], control?: Control): { el: Element; via?: number; selector?: string } | null
 }
@@ -147,7 +148,8 @@ export function locatorKit(): LocatorKit {
     }
   }
 
-  const selectorFor = (el: Element): string => {
+  /** A test id, id, name or aria-label only `el` has, as a selector. */
+  const ownSelector = (el: Element): string | undefined => {
     const tag = el.tagName.toLowerCase()
     for (const attr of testIds) {
       const v = el.getAttribute(attr)
@@ -158,6 +160,12 @@ export function locatorKit(): LocatorKit {
       const v = el.getAttribute(attr)
       if (v && unique(`${tag}[${attr}=${quote(v)}]`)) return `${tag}[${attr}=${quote(v)}]`
     }
+    return undefined
+  }
+
+  const selectorFor = (el: Element): string => {
+    const own = ownSelector(el)
+    if (own) return own
     const parts: string[] = []
     let cur: Element | null = el
     while (cur && cur !== document.documentElement) {
@@ -207,7 +215,7 @@ export function locatorKit(): LocatorKit {
       for (let i = 0; i < fallbacks.length; i++) {
         // Unique first: an ambiguous backup mustn't become unique by dropping the wrong kind of control.
         const found = matching(fallbacks[i])
-        if (found.length === 1 && (!control || isControl(found[0], control))) return { el: found[0], via: i, selector: selectorFor(found[0]) }
+        if (found.length === 1 && (!control || isControl(found[0], control))) return { el: found[0], via: i, selector: ownSelector(found[0]) }
       }
       return null
     }
