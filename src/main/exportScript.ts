@@ -103,6 +103,8 @@ interface Plan {
    * the recorded site and in each environment that has its own, and names the suite doesn't have (no value).
    */
   vars: { name: string; env: string; value?: string; byEnv: { env: string; value: string }[] }[]
+  /** The saved state the test starts from in Retora, which the script doesn't load. */
+  startState?: string
   /** Files the test uploads, base64-encoded; the script carries them. */
   files: { name: string; mimeType: string; data: string }[]
 }
@@ -250,6 +252,7 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     skipped: steps.filter((s) => s.op.kind === 'skip').map((s) => s.n),
     suite: ctx.suite,
     vars,
+    ...(test.startState ? { startState: test.startState } : {}),
     files
   }
 }
@@ -341,6 +344,13 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
   }
   if (p.files.length) {
     lines.push('', `The ${p.files.length === 1 ? 'file' : `${p.files.length} files`} it uploads ${p.files.length === 1 ? 'is' : 'are'} kept at the end of this script.`)
+  }
+  if (p.startState) {
+    lines.push(
+      '',
+      `In Retora the test starts from the saved state “${oneLine(p.startState)}”. Saved states hold sign-in cookies,`,
+      'so they aren’t exported: the script starts in an empty browser, signed out.'
+    )
   }
   if (p.skipped.length) {
     const which = stepList(p.skipped.map((n) => n - 1))

@@ -8,6 +8,7 @@ import { cleanBoxPoint } from '../shared/steps'
 import type { BrowserTab } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
 import { FrameTracker, type FramePlace } from './frames'
+import { STATE_SEED_PATH } from './browserState'
 import { pageRecorderSource } from './pageRecorder'
 
 /**
@@ -336,6 +337,7 @@ export class Recorder {
       if (t.index === 0) this.userNavPending = false
       if (this.paused) return
       const url: string = p.frame.url
+      if (URL.parse(url)?.pathname === STATE_SEED_PATH) return // the page a saved state was loaded on, gone back to
       const at = Date.now()
       if (!byUser && !t.loadStartedPaused && at - this.lastActionAt < ACTION_NAV_WINDOW_MS) return
       const span = t.loadStartedAt ? { span: { from: t.loadStartedAt, to: at } } : {}

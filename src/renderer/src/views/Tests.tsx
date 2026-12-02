@@ -174,7 +174,7 @@ export function TestsView(props: {
 
   /**
    * Replays every test in the suite, or only those in `group`, headless, as many at once as the suite's setting allows,
-   * each in its own browser. In-app browser tests share one session, so they still run one at a time.
+   * each in its own browser. In-app browser tests still run one at a time.
    * Uses the environment picked for the suite.
    */
   const runSuite = async (suite: TestSuite, group?: TestSuite['groups'][number]): Promise<void> => {
@@ -241,6 +241,7 @@ export function TestsView(props: {
           key={editing.id}
           test={editing}
           variables={(findPlace(suites, editing)?.suite.variables ?? []).map((v) => v.name)}
+          suites={suites}
           onState={(s) => void (editorState.current = s)}
           onClose={() => void leaveEditor()}
           onSaved={async (t) => {

@@ -3,9 +3,26 @@ import { basename, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { escapeTemplate, isValidName, variableEnvName } from '../shared/checks'
 import { isUnmet } from '../shared/requests'
-import { MAX_PARALLEL, type LastReplay, type Report, type ReportSummary, type Step, type SuiteVariable, type TestCase, type TestEnvironment, type TestGroup, type TestPlace, type TestSuite, type UploadFile } from '../shared/types'
+import {
+  MAX_PARALLEL,
+  type BrowserStateData,
+  type LastReplay,
+  type Report,
+  type ReportSummary,
+  type SavedState,
+  type SavedStateSummary,
+  type Step,
+  type SuiteVariable,
+  type TestCase,
+  type TestEnvironment,
+  type TestGroup,
+  type TestPlace,
+  type TestSuite,
+  type UploadFile
+} from '../shared/types'
 import { selectorUpdates } from '../shared/locators'
 import { formatBytes, MAX_UPLOAD_BYTES, safeFileName } from '../shared/uploads'
+import { oneLine } from '../shared/steps'
 import { renderReportHtml, requestsByStep } from './report'
 import { account, hasPlainSecrets, joinSecrets, keepUnresolved, KeychainError, slotsOf, splitSecrets, type SecretVault, type StoredTest } from './secrets'
 import { normalizeBaseUrl } from './urls'
@@ -26,6 +43,10 @@ export class Store {
 
   private get suitesFile(): string {
     return join(this.root, 'suites.json')
+  }
+
+  private get statesFile(): string {
+    return join(this.root, 'states.json')
   }
 
   private get testsDir(): string {
@@ -174,12 +195,12 @@ export class Store {
    * Saves changes from the editor. The last replay was of the old steps, so it goes, and so do copies of
    * files no step uploads any more.
    */
-  editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors'>): Promise<TestCase> {
+  editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors' | 'startState'>): Promise<TestCase> {
     // Queued, so a replay finishing as the edit is saved can't write the old steps back.
     return this.serial(async () => {
-      // The edit says whether the test checks for console errors; leaving it out turns the check off.
+      // The edit says whether the test checks for console errors and which state it starts from; leaving either out drops it.
       const saved = await this.loadTest(id)
-      const { lastReplay: _last, noConsoleErrors: _check, ...test } = saved
+      const { lastReplay: _last, noConsoleErrors: _check, startState: _state, ...test } = saved
       // A password this computer's keychain doesn't have, left empty in the editor, keeps naming the slot it's in elsewhere.
       // The step is the saved one recorded at the same time, as steps may have moved; or else the one in its place with its selector.
       const secretFills = saved.steps.filter((s) => s.type === 'fill' && s.secret)
@@ -255,13 +276,20 @@ export class Store {
   }
 
   /**
-   * Keeps how a replay of `ran` went with the test. Skipped if the test was deleted or
-   * its steps, browser or console check changed while it ran, as the result would describe a test it no longer is.
+   * Keeps how a replay of `ran` went with the test. Skipped if the test was deleted or its steps, browser,
+   * console check or start state changed while it ran, as the result would describe a test it no longer is.
    */
-  saveLastReplay(id: string, ran: Pick<TestCase, 'steps' | 'browser' | 'noConsoleErrors'>, lastReplay: LastReplay): Promise<void> {
+  saveLastReplay(id: string, ran: Pick<TestCase, 'steps' | 'browser' | 'noConsoleErrors' | 'startState'>, lastReplay: LastReplay): Promise<void> {
     return this.serial(async () => {
       const test = await this.loadTest(id).catch(() => undefined)
-      if (!test || test.browser !== ran.browser || !!test.noConsoleErrors !== !!ran.noConsoleErrors || JSON.stringify(test.steps) !== JSON.stringify(ran.steps)) return
+      if (
+        !test ||
+        test.browser !== ran.browser ||
+        !!test.noConsoleErrors !== !!ran.noConsoleErrors ||
+        test.startState !== ran.startState ||
+        JSON.stringify(test.steps) !== JSON.stringify(ran.steps)
+      )
+        return
       await this.writeTest({ ...test, lastReplay })
     })
   }
@@ -456,6 +484,46 @@ export class Store {
     })
   }
 
+  /** Saved browser states, without their cookies and storage. */
+  async listStates(): Promise<SavedStateSummary[]> {
+    return (await this.readStates()).map(({ id, name, origin, savedAt }) => ({ id, name, origin, savedAt }))
+  }
+
+  /** The state saved under `name` (ignoring case) for the site at `origin`. */
+  async findState(name: string, origin: string): Promise<SavedState | undefined> {
+    return (await this.readStates()).find((s) => sameState(s, name, origin))
+  }
+
+  /** Saves a browser state under a name for one site, replacing what was saved there under that name. */
+  async saveState(name: string, origin: string, data: BrowserStateData): Promise<SavedStateSummary> {
+    const n = stateName(name)
+    return this.serial(async () => {
+      const states = await this.readStates()
+      const i = states.findIndex((s) => sameState(s, n, origin))
+      const saved: SavedState = { id: i === -1 ? Store.newId() : states[i].id, name: n, origin, savedAt: Date.now(), cookies: data.cookies, origins: data.origins }
+      if (i === -1) states.push(saved)
+      else states[i] = saved
+      await mkdir(this.root, { recursive: true })
+      // It holds session cookies and tokens: readable by this user only.
+      await writeWhole(this.statesFile, JSON.stringify(states, null, 2), 0o600)
+      return { id: saved.id, name: saved.name, origin, savedAt: saved.savedAt }
+    })
+  }
+
+  private async readStates(): Promise<SavedState[]> {
+    const text = await readFile(this.statesFile, 'utf8').catch((err) => {
+      if (err.code === 'ENOENT') return '[]'
+      throw err
+    })
+    try {
+      const states: unknown = JSON.parse(text)
+      if (Array.isArray(states) && states.every(isSavedState)) return states
+    } catch {
+      // reported below
+    }
+    throw new Error(`The saved states file is damaged: ${this.statesFile}. Fix or delete it, then save the states again.`)
+  }
+
   /** Puts a test in a suite, or a group in it, or takes it out of any suite with null. */
   moveTest(testId: string, place: TestPlace | null): Promise<TestCase> {
     // Queued with suite changes, so a suite or group can't be deleted as a test moves into it.
@@ -596,10 +664,48 @@ export function mimeType(name: string): string {
 }
 
 /** Writes a file then renames it into place, so a read never sees half of it. */
-async function writeWhole(path: string, data: string | Buffer): Promise<void> {
+async function writeWhole(path: string, data: string | Buffer, mode?: number): Promise<void> {
   const tmp = `${path}.${randomUUID()}.tmp`
-  await writeFile(tmp, data)
+  await writeFile(tmp, data, mode === undefined ? undefined : { mode })
   await rename(tmp, path)
+}
+
+/** Longest name a saved state can have. */
+const MAX_STATE_NAME = 100
+
+/** A state's name as it's saved: on one line. Throws if it's empty or too long. */
+export function stateName(name: string): string {
+  const n = oneLine(name)
+  if (!n) throw new Error('Name the state, such as “Signed in as admin”.')
+  if (n.length > MAX_STATE_NAME) throw new Error(`Keep the state’s name to ${MAX_STATE_NAME} characters.`)
+  return n
+}
+
+function isSavedState(s: unknown): s is SavedState {
+  const st = s as SavedState
+  return (
+    typeof st === 'object' &&
+    st !== null &&
+    typeof st.id === 'string' &&
+    typeof st.name === 'string' &&
+    typeof st.origin === 'string' &&
+    typeof st.savedAt === 'number' &&
+    Array.isArray(st.cookies) &&
+    st.cookies.every((c) => typeof c === 'object' && c !== null && typeof c.name === 'string' && typeof c.value === 'string') &&
+    Array.isArray(st.origins) &&
+    st.origins.every(
+      (o) =>
+        typeof o === 'object' &&
+        o !== null &&
+        typeof o.origin === 'string' &&
+        Array.isArray(o.localStorage) &&
+        o.localStorage.every((e) => typeof e === 'object' && e !== null && typeof e.name === 'string' && typeof e.value === 'string')
+    )
+  )
+}
+
+function sameState(s: SavedState, name: string, origin: string): boolean {
+  return s.origin === origin && oneLine(s.name).toLowerCase() === oneLine(name).toLowerCase()
 }
 
 function findSuite(suites: TestSuite[], id: string): TestSuite {

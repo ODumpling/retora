@@ -1,7 +1,9 @@
-import { BrowserWindow, ipcMain, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { BrowserWindow, ipcMain, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { InAppNavAction, InAppNavState } from '../shared/types'
 import { closedTab, once, type BrowserHandle, type BrowserTab, type LaunchOptions } from './browsers'
+import { STATE_SEED_PATH } from './browserState'
 import { fromElectronDebugger, type CdpSession } from './cdp'
 import { normalizeUrl } from './urls'
 
@@ -14,6 +16,31 @@ interface Browser {
   focusAddress(): void
   /** Fires the handle's user-navigation listeners. */
   userNavigated(kind: 'go' | 'stop'): void
+}
+
+/**
+ * Partitions no open browser uses, emptied when their browser closed. Electron keeps a session for every
+ * partition name, so names are reused rather than made anew for each browser.
+ */
+const freePartitions: string[] = []
+
+/** Empties a browser's cookies, storage, cache and remembered HTTP sign-ins. */
+async function emptyStorage(s: Electron.Session): Promise<void> {
+  await Promise.all([s.clearStorageData(), s.clearCache(), s.clearAuthCache()])
+}
+
+/** A partition for a new browser: an emptied one no browser uses, or a new one. */
+async function takePartition(): Promise<string> {
+  const reused = freePartitions.pop()
+  if (reused) {
+    // Emptied again: a page closing with the last browser may have written to it after it was emptied then.
+    const emptied = await emptyStorage(session.fromPartition(reused)).then(
+      () => true,
+      () => false
+    )
+    if (emptied) return reused
+  }
+  return `retora-inapp-${randomUUID()}`
 }
 
 /** Open in-app browsers by their toolbar's webContents id, so toolbar calls reach their own page. */
@@ -90,6 +117,7 @@ function shortcut(input: Electron.Input): 'back' | 'forward' | 'reload' | 'stop'
  * A toolbar above the page has back, forward, reload and an address bar. Headless, the window stays hidden.
  */
 export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserHandle> {
+  const partition = await takePartition()
   const win = new BrowserWindow({
     width: 1280,
     height: 860 + TOOLBAR_HEIGHT,
@@ -100,9 +128,12 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
   const toolbar = win.webContents
   // A hidden window must keep its timers and painting going, or the page and screencast stall.
   const view = new WebContentsView({
-    webPreferences: { partition: 'retora-inapp', sandbox: true, contextIsolation: true, backgroundThrottling: false }
+    // Each browser has its own cookies and storage, kept in memory: it starts empty, like a new Chrome or Edge context,
+    // so a recording or replay never sees another's sign-in, and a saved state holds only what this one did.
+    webPreferences: { partition, sandbox: true, contextIsolation: true, backgroundThrottling: false }
   })
   const page = view.webContents
+  const storage = page.session
   win.contentView.addChildView(view)
   const layout = (): void => {
     const { width, height } = win.getContentBounds()
@@ -125,10 +156,10 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
   const sendState = (): void => {
     if (!toolbar.isDestroyed() && !page.isDestroyed()) toolbar.send('inapp:state', navState(page))
   }
-  // The blank page the browser opens on isn't somewhere to go back to.
+  // The blank page the browser opens on, and the one a saved state is loaded on, aren't somewhere to go back to.
   let started = false
   page.on('did-navigate', (_e, url) => {
-    if (started || url === 'about:blank') return
+    if (started || url === 'about:blank' || URL.parse(url)?.pathname === STATE_SEED_PATH) return
     started = true
     page.navigationHistory.clear()
   })
@@ -145,7 +176,7 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
   const allowPopups = (opener: WebContents): void => {
     opener.setWindowOpenHandler(({ url }) =>
       /^(https?:|about:blank$)/i.test(url)
-        ? { action: 'allow', overrideBrowserWindowOptions: { show: !headless, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } } }
+        ? { action: 'allow', overrideBrowserWindowOptions: { show: !headless, webPreferences: { partition, sandbox: true, contextIsolation: true, backgroundThrottling: false } } }
         : { action: 'deny' }
     )
     opener.on('did-create-window', (popup) => {
@@ -190,7 +221,12 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
   win.on('closed', () => {
     browsers.delete(toolbar.id)
     if (!page.isDestroyed()) page.close()
-    popups.forEach((p) => p.isDestroyed() || p.close())
+    // Destroyed, as a page can refuse to close and would then keep using the storage about to be emptied.
+    popups.forEach((p) => p.isDestroyed() || p.destroy())
+    // Emptied before another browser may use it.
+    void emptyStorage(storage)
+      .then(() => freePartitions.push(partition))
+      .catch(() => undefined)
     closedListeners.forEach((l) => l())
   })
 

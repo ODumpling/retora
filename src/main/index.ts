@@ -149,6 +149,8 @@ app.whenReady().then(() => {
   ipcMain.handle('record:remove-step', (_e, index: number) => controller.removeStep(index))
   ipcMain.handle('record:pause', () => controller.pauseRecording())
   ipcMain.handle('record:resume', () => controller.resumeRecording())
+  ipcMain.handle('record:save-state', (_e, name: string) => controller.saveState(name))
+  ipcMain.handle('states:list', () => store.listStates())
   ipcMain.handle('replay:run', (_e, req: ReplayRequest) => controller.replayTest(req.id, { visible: req.visible, environmentId: req.environmentId }))
   ipcMain.handle('db:test', (_e, cfg: DbConfig) => testDatabase(cfg))
 

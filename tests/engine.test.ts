@@ -1,9 +1,10 @@
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle, type BrowserTab } from '../src/main/browsers'
+import { captureState, loadState } from '../src/main/browserState'
 import type { CdpSession } from '../src/main/cdp'
 import { Controller, maskSecrets, normalizeUrl, validateEdit } from '../src/main/controller'
 import { Recorder } from '../src/main/recorder'
@@ -2538,6 +2539,79 @@ describe('record → judge → replay in Chrome', () => {
     }
   })
 
+  it('saves a signed-in state while recording and starts tests from it, per environment', async () => {
+    const staging = await startFixture()
+    try {
+      site.loginBroken = false
+      const c = controller()
+      /** Records signing in on `on`, saves the state as `name` partway, then discards the recording. */
+      const signIn = async (on: typeof site, name: string): Promise<void> => {
+        await c.startRecording({ name: 'Sign in', startUrl: on.url + 'login', browser: 'chrome', capture: { network: false, database: null } })
+        const page = lastHandle!.page!
+        await page.waitForSelector('#login')
+        await page.fill('input[name=email]', 'ada@example.com')
+        await page.fill('input[name=password]', 'hunter2')
+        await page.click('button[type=submit]')
+        await page.waitForSelector('#welcome')
+        await c.pauseRecording() // saving works paused or not
+        expect(await c.saveState(name)).toEqual({ id: expect.any(String), name, origin: new URL(on.url).origin, savedAt: expect.any(Number) })
+        await c.resumeRecording()
+        await c.cancelRecording()
+      }
+      await signIn(site, 'Signed in')
+      await expect(c.saveState('Signed in')).rejects.toThrow('No recording in progress.')
+
+      const suite = await store.createSuite('Signed in')
+      const env = await store.createEnvironment(suite.id, { name: 'Staging', baseUrl: staging.url })
+      const test: TestCase = {
+        id: Store.newId(),
+        name: 'Account',
+        suiteId: suite.id,
+        startUrl: site.url + 'me',
+        browser: 'chrome',
+        capture: { network: false, database: null },
+        startState: 'signed in', // names match whatever their case
+        createdAt: Date.now(),
+        steps: [
+          { type: 'navigate', url: site.url + 'me', at: 0 },
+          { type: 'check', selector: '#who', expected: 'Signed in', match: 'equals', at: 0 },
+          { type: 'check', selector: '#token', expected: 't-123', match: 'equals', at: 0 }
+        ]
+      }
+      await store.saveTest(test)
+
+      const seen = site.paths.length
+      expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 2, total: 2 } })
+      // The state went in before the first step, and the site never saw the page the storage was written on.
+      expect(site.paths.slice(seen).filter((p) => p !== '/favicon.ico')).toEqual(['/me'])
+      expect(site.paths).not.toContain('/__retora_state__')
+
+      // Staging has no state of that name yet; the recorded site's isn't used there.
+      const missing = await c.replayTest(test.id, { environmentId: env.id })
+      expect(missing).toMatchObject({ ok: false, failedStepIndex: undefined, reportId: expect.any(String) })
+      expect(missing.error).toBe(`No state called “signed in” is saved for Staging (${new URL(staging.url).origin}). Record on that site and save one.`)
+      expect(staging.paths).toEqual([])
+
+      await signIn(staging, 'Signed in')
+      expect(await c.replayTest(test.id, { environmentId: env.id })).toEqual({ ok: true, checks: { passed: 2, total: 2 } })
+      expect((await store.listStates()).filter((st) => st.name === 'Signed in').map((st) => st.origin)).toEqual([
+        new URL(site.url).origin,
+        new URL(staging.url).origin
+      ])
+
+      // Saving again under the name replaces that site's state: signed out now.
+      await c.startRecording({ name: 'Signed out', startUrl: site.url + 'me', browser: 'chrome', capture: { network: false, database: null } })
+      await lastHandle!.page!.waitForSelector('#who')
+      await c.saveState('Signed in')
+      await c.cancelRecording()
+      expect((await store.listStates()).filter((st) => st.name === 'Signed in')).toHaveLength(2)
+      expect(await c.replayTest(test.id)).toMatchObject({ ok: false, failedStepIndex: 1, error: 'Expected #who to be exactly “Signed in”, but it showed “Signed out”.' })
+      expect(await c.replayTest(test.id, { environmentId: env.id })).toMatchObject({ ok: true })
+    } finally {
+      await staging.close()
+    }
+  })
+
   it('lets checks added while recording use the suite’s variables, as they stand', async () => {
     site.price = '£100.00'
     site.checkoutTotal = undefined
@@ -2642,5 +2716,155 @@ describe('record → judge → replay in Chrome', () => {
     expect(db.seen.at(-1)!.params).toEqual(['£100.00'])
     expect(await c.replayTest(test.id, { environmentId: env.id })).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
     expect(db.seen.at(-1)!.params).toEqual(['£120.00'])
+  })
+
+  it('records a test that starts from a saved state, and edits which state it starts from', async () => {
+    site.loginBroken = false
+    const c = controller()
+    await c.startRecording({ name: 'Sign in', startUrl: site.url + 'login', browser: 'chrome', capture: { network: false, database: null } })
+    const login = lastHandle!.page!
+    await login.waitForSelector('#login')
+    await login.fill('input[name=email]', 'ada@example.com')
+    await login.fill('input[name=password]', 'hunter2')
+    await login.click('button[type=submit]')
+    await login.waitForSelector('#welcome')
+    // Storage is read from the page in view, so it must be on the site the state is for.
+    await login.goto('about:blank')
+    await expect(c.saveState('Ada')).rejects.toThrow(`Go to a page of ${new URL(site.url).origin} to save its state`)
+    await login.goto(site.url + 'account')
+    await c.saveState('Ada')
+    await c.cancelRecording()
+
+    const start = { name: 'My token', startUrl: site.url + 'me', browser: 'chrome' as const, capture: { network: false, database: null } }
+    await expect(c.startRecording({ ...start, startState: 'Nobody' })).rejects.toThrow(`No state called “Nobody” is saved for ${new URL(site.url).origin}.`)
+    expect(c.isRecording).toBe(false)
+
+    await c.startRecording({ ...start, startState: ' Ada ' })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#token:has-text("t-123")')
+    expect(await page.textContent('#who')).toBe('Signed in')
+    c.addStep({ type: 'check', selector: '#token', expected: 't-123', match: 'equals', actual: (await page.textContent('#token'))! })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    // The page the storage went in on is not a step.
+    expect(result.test.steps.map(({ at: _at, ...s }) => s)).toEqual([
+      { type: 'navigate', url: site.url + 'me' },
+      { type: 'check', selector: '#token', expected: 't-123', match: 'equals' }
+    ])
+    expect(result.test.startState).toBe('Ada')
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+
+    // Starting from an empty browser instead: no token.
+    const edit = { name: result.test.name, startUrl: result.test.startUrl, browser: result.test.browser, steps: result.test.steps }
+    expect((await c.updateTest(result.test.id, { ...edit, startState: '  ' })).startState).toBeUndefined()
+    expect(await c.replayTest(result.test.id)).toMatchObject({ ok: false, failedStepIndex: 1 })
+    expect((await c.updateTest(result.test.id, { ...edit, startState: 'Ada' })).startState).toBe('Ada')
+    expect(await c.replayTest(result.test.id)).toMatchObject({ ok: true })
+  })
+
+  it('replaces the cookies and site data a browser already has when loading a state', async () => {
+    const h = await launchExternal('chrome', { headless: true })
+    try {
+      const origin = new URL(site.url).origin
+      const page = h.page!
+      const auth = { name: 'auth', value: 'yes', domain: '127.0.0.1', path: '/', httpOnly: true, secure: false }
+      await loadState(h.session, { name: 'Ada', origin, cookies: [auth], origins: [{ origin, localStorage: [{ name: 'token', value: 't-123' }] }] })
+      await page.goto(site.url + 'me')
+      expect([await page.textContent('#who'), await page.textContent('#token')]).toEqual(['Signed in', 't-123'])
+      // Back goes to a blank page, as in a new browser, not to the page the storage was written on.
+      await page.goBack()
+      expect(page.url()).toBe('about:blank')
+      expect(site.paths).not.toContain('/__retora_state__')
+      // A state with no storage still takes away what the last one left, as in the in-app browser, which keeps its data.
+      await loadState(h.session, { name: 'Guest', origin, cookies: [], origins: [] })
+      await page.goto(site.url + 'me')
+      expect([await page.textContent('#who'), await page.textContent('#token')]).toEqual(['Signed out', 'No token'])
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('saves a sign-in that ends on another site than the test starts on, and waits for a dialog to be answered', async () => {
+    site.loginBroken = false
+    const c = controller()
+    // The same fixture under two names: the test starts on localhost, the sign-in happens on 127.0.0.1,
+    // in a sign-in window opened while paused, so not recorded; its storage is kept all the same.
+    const other = site.url.replace('127.0.0.1', 'localhost')
+    await c.startRecording({ name: 'Sign in elsewhere', startUrl: other + 'me', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#who')
+    await c.pauseRecording()
+    const [popup] = await Promise.all([page.context().waitForEvent('page'), page.evaluate((u) => void window.open(u), site.url + 'login')])
+    await popup.waitForSelector('#login')
+    await popup.fill('input[name=email]', 'ada@example.com')
+    await popup.fill('input[name=password]', 'hunter2')
+    await popup.click('button[type=submit]')
+    await popup.waitForSelector('#welcome')
+    await c.resumeRecording()
+
+    // a dialog stops the page from running anything, so saving waits for it to be answered
+    void page.evaluate(() => setTimeout(() => alert('Hello'))).catch(() => undefined)
+    await expect.poll(() => c.saveState('Elsewhere').then(() => 'saved', (e: Error) => e.message)).toBe('Answer the dialog in the browser first.')
+    await lastHandle!.session.send('Page.handleJavaScriptDialog', { accept: true })
+
+    // kept for the site the test starts on, with the other site's storage
+    expect(await c.saveState(' Else\nwhere ')).toMatchObject({ name: 'Else where', origin: new URL(other).origin })
+    expect(await c.saveState('Elsewhere')).toMatchObject({ name: 'Elsewhere', origin: new URL(other).origin })
+    await expect(c.saveState('x'.repeat(101))).rejects.toThrow('Keep the state’s name to 100 characters.')
+    await c.cancelRecording()
+    expect((await store.findState('elsewhere', new URL(other).origin))!.origins).toEqual([
+      { origin: new URL(site.url).origin, localStorage: [{ name: 'token', value: 't-123' }] }
+    ])
+    const listed = (await store.listStates()).find((st) => st.name === 'Elsewhere')!
+    expect(Object.keys(listed).sort()).toEqual(['id', 'name', 'origin', 'savedAt']) // no cookies or tokens
+    if (process.platform !== 'win32') expect((await stat(join(dir, 'states.json'))).mode & 0o777).toBe(0o600)
+
+    const test: TestCase = {
+      id: Store.newId(),
+      name: 'Signed in elsewhere',
+      startUrl: other + 'me',
+      browser: 'chrome',
+      capture: { network: false, database: null },
+      startState: 'Elsewhere',
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate', url: other + 'me', at: 0 },
+        { type: 'navigate', url: site.url + 'me', at: 0 },
+        { type: 'check', selector: '#who', expected: 'Signed in', match: 'equals', at: 0 },
+        { type: 'check', selector: '#token', expected: 't-123', match: 'equals', at: 0 }
+      ]
+    }
+    await store.saveTest(test)
+    expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 2, total: 2 } })
+  })
+
+  it('says when the saved states file is damaged', async () => {
+    const d = await mkdtemp(join(tmpdir(), 'retora-states-'))
+    try {
+      const s = new Store(d, new MemoryVault())
+      await writeFile(join(d, 'states.json'), '{ not json')
+      await expect(s.listStates()).rejects.toThrow(`The saved states file is damaged: ${join(d, 'states.json')}.`)
+      await expect(s.findState('Ada', 'https://shop.example')).rejects.toThrow('damaged')
+      await writeFile(join(d, 'states.json'), '[null]')
+      await expect(s.listStates()).rejects.toThrow('damaged')
+      const ok = { id: 'a', name: 'Ada', origin: 'https://shop.example', savedAt: 1, cookies: [], origins: [] }
+      await writeFile(join(d, 'states.json'), JSON.stringify([{ ...ok, origins: [null] }]))
+      await expect(s.listStates()).rejects.toThrow('damaged')
+      await writeFile(join(d, 'states.json'), JSON.stringify([ok]))
+      expect(await s.listStates()).toEqual([{ id: 'a', name: 'Ada', origin: 'https://shop.example', savedAt: 1 }])
+    } finally {
+      await rm(d, { recursive: true, force: true })
+    }
+  })
+
+  it('fails a save when a tab doesn’t give its storage in time', async () => {
+    const stuck: CdpSession = { send: () => new Promise(() => undefined), on: () => undefined }
+    await expect(captureState([stuck], 'https://shop.example', 50)).rejects.toThrow('A tab didn’t give its storage')
+  })
+
+  it('keeps a start state only on a test that opens a site', () => {
+    const edit = { name: 'Local file', startUrl: 'file:///C:/shop.html', browser: 'chrome' as const, steps: [{ type: 'navigate' as const, url: 'file:///C:/shop.html', at: 0 }] }
+    expect(() => validateEdit({ ...edit, startState: 'Ada' })).toThrow('A test that opens a file can’t save or start from a state.')
+    expect(validateEdit(edit).startState).toBeUndefined()
   })
 })

@@ -3,11 +3,11 @@ import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
 import { isStateMatch, PAGE, PAGE_URL } from '../../../shared/checks'
 import { namesUsed } from '../../../shared/queries'
 import { frameName, runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
-import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit, TextMatch, UploadFile } from '../../../shared/types'
+import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
 import { formatBytes } from '../../../shared/uploads'
 import { api, errorText } from '@/lib/app'
 import { endGroup, historyKey, record, redo, startHistory, undo } from '@/lib/history'
-import { ErrorText, Field, StepTag } from '@/components/common'
+import { ErrorText, Field, StatePicker, StepTag, useSavedStates } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -24,15 +24,19 @@ interface Draft {
   startUrl: string
   browser: BrowserKind
   noConsoleErrors: boolean
+  /** Name of the saved state the test starts from; empty for none. */
+  startState: string
   /** Rows keep their key when moved, so inputs keep focus. */
   rows: { key: number; step: Step }[]
 }
 
-/** Edits a saved test: its name, start URL, browser and steps. */
+/** Edits a saved test: its name, start URL, browser, the state it starts from, and its steps. */
 export function TestEditor(props: {
   test: TestCase
   /** Names of the variables of the test's suite, which typed text and checks can use as `{{name}}`. */
   variables: string[]
+  /** For naming the environments a saved state is kept for. */
+  suites: TestSuite[]
   onClose: () => void
   onSaved: (t: TestCase) => Promise<void>
   /** Reports unsaved changes, and a save under way, so navigation can ask or wait. */
@@ -41,22 +45,37 @@ export function TestEditor(props: {
   const { test, variables, onClose, onSaved, onState } = props
   // Every edit goes on an undo history, which lasts until the editor closes (on save, too).
   const [history, setHistory] = useState(() =>
-    startHistory<Draft>({ name: test.name, startUrl: test.startUrl, browser: test.browser, noConsoleErrors: !!test.noConsoleErrors, rows: test.steps.map((step, key) => ({ key, step })) })
+    startHistory<Draft>({
+      name: test.name,
+      startUrl: test.startUrl,
+      browser: test.browser,
+      noConsoleErrors: !!test.noConsoleErrors,
+      startState: test.startState ?? '',
+      rows: test.steps.map((step, key) => ({ key, step }))
+    })
   )
-  const { name, startUrl, browser, noConsoleErrors, rows } = history.present
+  const { name, startUrl, browser, noConsoleErrors, startState, rows } = history.present
   /** Applies an edit. Edits in a row with the same `group` (typing into one field) undo together. */
   const change = (fn: (d: Draft) => Draft, group?: string): void => setHistory((h) => record(h, fn(h.present), group))
   const section = useRef<HTMLElement>(null)
+  const states = useSavedStates()
   const steps = rows.map((r) => r.step)
   const tabs = usesTabs(steps)
   const [saving, setSaving] = useState(false)
   /** Files being copied for upload steps; saving waits for them, or the edit would save without them and drop the copies. */
   const [copying, setCopying] = useState(0)
   const [error, setError] = useState('')
-  const edit: TestEdit = { name, startUrl, browser, steps, noConsoleErrors }
+  const edit: TestEdit = { name, startUrl, browser, steps, noConsoleErrors, startState }
   const dirty =
     JSON.stringify(edit) !==
-    JSON.stringify({ name: test.name, startUrl: test.startUrl, browser: test.browser, steps: test.steps, noConsoleErrors: !!test.noConsoleErrors })
+    JSON.stringify({
+      name: test.name,
+      startUrl: test.startUrl,
+      browser: test.browser,
+      steps: test.steps,
+      noConsoleErrors: !!test.noConsoleErrors,
+      startState: test.startState ?? ''
+    })
   useEffect(() => {
     onState({ dirty, saving: saving || copying > 0 })
   }, [dirty, saving, copying, onState])
@@ -173,6 +192,14 @@ export function TestEditor(props: {
             <span className="text-[13px] font-semibold">Browser</span>
             <BrowserPicker value={browser} onChange={(b) => change((d) => ({ ...d, browser: b }))} />
           </div>
+          <Field
+            label="Start from"
+            htmlFor="edit-state"
+            className="max-w-md @3xl:col-span-3"
+            hint="Replay loads the state saved for the site it runs on, before the first step."
+          >
+            <StatePicker id="edit-state" states={states} suites={props.suites} value={startState} disabled={saving} onChange={(v) => change((d) => ({ ...d, startState: v }))} />
+          </Field>
           <Label className="font-normal @3xl:col-span-3">
             <Checkbox checked={noConsoleErrors} onCheckedChange={(c) => change((d) => ({ ...d, noConsoleErrors: c === true }))} />
             Fail if the page logs a console error or throws an uncaught exception

@@ -93,10 +93,18 @@ const LOGIN = `<!doctype html><h1>Sign in</h1>
 document.getElementById('login').addEventListener('submit', async (e) => {
   e.preventDefault();
   const r = await fetch('/api/login', { method: 'POST', body: new FormData(e.target) });
-  if (r.ok) location.href = '/account';
+  if (r.ok) {
+    localStorage.setItem('token', 't-123');
+    location.href = '/account';
+  }
   else document.getElementById('msg').textContent = 'Wrong email or password';
 });
 </script>`
+
+// Signed in takes the cookie /api/login sets and the token its page keeps in local storage.
+const ME = (signedIn: boolean): string => `<!doctype html><h1 id="who">${signedIn ? 'Signed in' : 'Signed out'}</h1>
+<p id="token"></p>
+<script>document.getElementById('token').textContent = localStorage.getItem('token') ?? 'No token'</script>`
 
 // #late shows "Ready" `ms` after the page loads.
 const LATE = (ms: number): string => `<!doctype html><p id="late"></p>
@@ -490,6 +498,8 @@ export async function startFixture(): Promise<{
   dialogsOff: boolean
   /** What the iframes of /frames sent. */
   payments: string[]
+  /** Every path requested, in order. */
+  paths: string[]
   close(): Promise<void>
 }> {
   const orders: string[] = []
@@ -516,7 +526,13 @@ export async function startFixture(): Promise<{
     search: 'recorded',
     dialogsOff: false
   }
+  const paths: string[] = []
   const server: Server = createServer((req, res) => {
+    paths.push(req.url ?? '')
+    if (req.url === '/me') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      return res.end(ME(/(^|;\s*)auth=yes(;|$)/.test(req.headers.cookie ?? '')))
+    }
     if (req.url === '/flaky') {
       if (state.dropFlaky > 0) {
         // Sent on to a closed port, so the navigation fails; Chrome doesn't retry that itself.
@@ -579,7 +595,7 @@ export async function startFixture(): Promise<{
     }
     if (req.url === '/api/login') {
       req.resume()
-      return setTimeout(() => res.writeHead(state.loginBroken ? 401 : 200).end(), 400)
+      return setTimeout(() => res.writeHead(state.loginBroken ? 401 : 200, state.loginBroken ? {} : { 'set-cookie': 'auth=yes; Path=/; HttpOnly' }).end(), 400)
     }
     if (req.url === '/shop' || req.url === '/checkout') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -700,6 +716,7 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
   return {
     url: `http://127.0.0.1:${port}/`,
     orders,
+    paths,
     feedTops,
     uploads,
     drops,

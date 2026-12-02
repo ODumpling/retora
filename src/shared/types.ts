@@ -304,6 +304,11 @@ export interface TestCase {
   browser: BrowserKind
   steps: Step[]
   capture: CaptureOptions
+  /**
+   * Name of a saved browser state to start from, such as a signed-in user, instead of logging in.
+   * Replay loads the one saved for the site it runs against.
+   */
+  startState?: string
   createdAt: number
   /** Fail a replay if the page logs a console error or throws an uncaught exception. */
   noConsoleErrors?: boolean
@@ -414,6 +419,8 @@ export interface RecordStartRequest {
   startUrl: string
   browser: BrowserKind
   capture: CaptureOptions
+  /** Saved state to start from; the test keeps starting from it. */
+  startState?: string
 }
 
 export interface RecordFinishRequest {
@@ -435,6 +442,8 @@ export interface TestEdit {
   browser: BrowserKind
   steps: Step[]
   noConsoleErrors?: boolean
+  /** Saved state to start from; missing to start from an empty browser. */
+  startState?: string
 }
 
 export interface ReplayRequest {
@@ -469,6 +478,41 @@ export interface ReplayResult {
   /** Steps whose selector matched nothing, and the backup locator that found their element. */
   foundBy?: FoundBy[]
 }
+
+/** A cookie as the browser reports it. `expires` is missing for a cookie that lasts until the browser closes. */
+export interface StateCookie {
+  name: string
+  value: string
+  domain: string
+  path: string
+  expires?: number
+  httpOnly: boolean
+  secure: boolean
+  sameSite?: 'Strict' | 'Lax' | 'None'
+  /** For a partitioned cookie (CHIPS), the site it's partitioned under. */
+  partitionKey?: { topLevelSite: string; hasCrossSiteAncestor: boolean }
+}
+
+/** A browser's cookies and local storage, such as after signing in. */
+export interface BrowserStateData {
+  cookies: StateCookie[]
+  origins: { origin: string; localStorage: { name: string; value: string }[] }[]
+}
+
+/**
+ * A browser state saved under a name for one site, such as "Admin" signed in on Staging.
+ * Each environment is its own site, so the same name holds a separate state for each.
+ */
+export interface SavedState extends BrowserStateData {
+  id: string
+  name: string
+  /** The site it was saved for: the origin of the recording's start URL. */
+  origin: string
+  savedAt: number
+}
+
+/** A saved state without its cookies and storage, for lists. */
+export type SavedStateSummary = Pick<SavedState, 'id' | 'name' | 'origin' | 'savedAt'>
 
 /** Where the in-app browser's page is, for its toolbar. */
 export interface InAppNavState {

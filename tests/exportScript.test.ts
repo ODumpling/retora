@@ -330,6 +330,14 @@ describe('exported scripts', () => {
     expect(exportScript(login, lang, { suite: farm })).not.toContain('--var NAME=VALUE')
   })
 
+  it.each(LANGS)('says the %s script starts signed out when the test starts from a saved state', (lang) => {
+    const script = exportScript({ ...testCase([{ type: 'navigate', url: 'https://shop.example/' }]), startState: 'Signed in as admin' }, lang)
+    const c = lang === 'python' ? '#' : '//'
+    expect(script).toContain(`${c} In Retora the test starts from the saved state “Signed in as admin”. Saved states hold sign-in cookies,`)
+    expect(script).toContain(`${c} so they aren’t exported: the script starts in an empty browser, signed out.`)
+    expect(exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }]), lang)).not.toContain('saved state')
+  })
+
   it('refuses a test that uses more than one tab', () => {
     const popup = { ...login, steps: [...login.steps, { type: 'click' as const, selector: '#done', at: 0, tab: 1 }] }
     expect(() => exportScript(popup, 'node')).toThrow('more than one tab')

@@ -38,6 +38,8 @@ import type {
   QueryResult,
   Report,
   RequestResult,
+  SavedState,
+  SavedStateSummary,
   StateMatch,
   TextMatch,
   Step,
@@ -52,6 +54,7 @@ import { cleanLocators } from '../shared/locators'
 import { scrollOffset } from '../shared/scroll'
 import { safeFileName } from '../shared/uploads'
 import { Tabs, type BrowserHandle, type LaunchOptions } from './browsers'
+import { captureState, loadState } from './browserState'
 import { evaluate, type CdpSession } from './cdp'
 import { ConsoleCapture } from './console'
 import { controlsTransaction, databaseQueries, snapshotDatabase } from './db'
@@ -62,7 +65,7 @@ import { redactHeaders } from './report'
 import { probeState, readTextNow, replay, runQueryCheck, StepError, type QueryRunner, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
 import { KeychainError, missingSecrets } from './secrets'
-import { hasVideo, placeFields, reportSummary, Store } from './store'
+import { hasVideo, placeFields, reportSummary, stateName, Store } from './store'
 import { normalizeUrl, retarget } from './urls'
 
 export type Launcher = (kind: BrowserKind, opts: LaunchOptions) => Promise<BrowserHandle>
@@ -85,6 +88,8 @@ interface ActiveRecording {
   testId?: string
   /** The variables of the suite the test saves into, at their values on the recorded site, for checks to use as `{{name}}`. */
   suiteVars: Vars
+  /** Every tab and popup open in the browser besides the first, recorded or not (one opened while paused, say). */
+  otherTabs: Set<CdpSession>
 }
 
 export { normalizeUrl } from './urls'
@@ -120,16 +125,20 @@ export class Controller {
   async startRecording(input: RecordStartRequest): Promise<void> {
     if (this.active) throw new Error('A recording is already in progress.')
     if (!input.name.trim()) throw new Error('Give the test a name.')
-    const req = { ...input, name: input.name.trim(), startUrl: normalizeUrl(input.startUrl) }
+    const { startState: _state, ...fields } = input
+    const startState = input.startState?.trim()
+    const req = { ...fields, name: input.name.trim(), startUrl: normalizeUrl(input.startUrl), ...(startState ? { startState } : {}) }
     const generation = ++this.startGeneration
     this.startingPlace = req.place
     let handle: BrowserHandle
+    let state: SavedState | undefined
     try {
       if (req.place) {
         await this.store.checkPlace(req.place).catch((err: Error) => {
           throw new Error(`${err.message} Pick another.`)
         })
       }
+      if (req.startState) state = await this.requireState(req.startState, req.startUrl)
       handle = await this.launch(req.browser, { headless: false })
     } finally {
       // From here the active recording holds its place (it's set without waiting). A cancelled start's was cleared on cancel.
@@ -141,7 +150,7 @@ export class Controller {
     }
     const recorder = new Recorder(handle.session)
     const screencast = new Screencast(handle.session)
-    const active: ActiveRecording = { req, handle, recorder, requests: new RequestLog(handle.session), pauses: [], screencast, closed: false, suiteVars: {} }
+    const active: ActiveRecording = { req, handle, recorder, requests: new RequestLog(handle.session), pauses: [], screencast, closed: false, suiteVars: {}, otherTabs: new Set() }
     this.active = active
     handle.onClosed(() => {
       active.closed = true
@@ -166,6 +175,7 @@ export class Controller {
       active.network?.drop(session)
     })
     try {
+      if (state) await loadState(handle.session, state)
       await screencast.start()
       await active.requests.start()
       if (req.capture.network) {
@@ -173,6 +183,9 @@ export class Controller {
         await active.network.start()
       }
       handle.onNewTab((tab) => {
+        // Saving a state reads every open tab's storage, whether or not its steps are recorded.
+        active.otherTabs.add(tab.session)
+        tab.onClosed(() => active.otherTabs.delete(tab.session))
         if (!recorder.addTab(tab)) return
         screencast.add(tab.session).catch(() => undefined)
         active.requests.add(tab.session).catch(() => undefined)
@@ -181,7 +194,8 @@ export class Controller {
       await this.loadSuiteVariables(active)
       await recorder.start(req.startUrl)
     } catch (err) {
-      this.active = undefined
+      // Cancelled meanwhile, another recording may have started.
+      if (this.active === active) this.active = undefined
       await handle.close()
       throw err
     }
@@ -463,6 +477,20 @@ export class Controller {
     a.recorder.remove(index)
   }
 
+  /**
+   * Saves the browser's cookies and its pages' local storage under a name, such as after signing in,
+   * so tests can start from it. It is saved for the site the recording started on; a state already
+   * saved there under that name is replaced. Recording, paused or not, goes on.
+   */
+  async saveState(name: string): Promise<SavedStateSummary> {
+    const a = this.requireOpenRecording()
+    stateName(name) // before reading the tabs, which can take a while
+    // Storage is read from the pages, which run nothing until their dialog is answered.
+    if (a.recorder.dialogOpen) throw new Error(DIALOG_OPEN)
+    const origin = siteOf(a.req.startUrl)
+    return this.store.saveState(name, origin, await captureState([a.handle.session, ...a.otherTabs], origin))
+  }
+
   /** Stops recording what the user does in the page, say to set something up that the test shouldn't repeat. */
   async pauseRecording(): Promise<void> {
     this.picks++ // pausing ends a pick, including one still being set up
@@ -560,6 +588,7 @@ export class Controller {
           return s as Step
         }),
         capture: a.req.capture,
+        ...(a.req.startState ? { startState: a.req.startState } : {}),
         createdAt: Date.now()
       }
       await this.store.saveTest(test)
@@ -715,7 +744,10 @@ export class Controller {
         capture: test.capture
       })
     try {
+      const state = test.startState ? await this.requireState(test.startState, test.startUrl, environment) : undefined
       handle = await this.launch(test.browser, { headless: !visible, replay: true })
+      // Before the screencast and captures, which are of the test's own steps.
+      if (state) await loadState(handle.session, state)
       tabs = new Tabs(handle)
       screencast = new Screencast(handle.session)
       await screencast.start()
@@ -824,6 +856,17 @@ export class Controller {
     return (await this.store.listSuites()).find((s) =>
       test.suiteId !== undefined ? s.id === test.suiteId : s.groups.some((g) => g.id === test.groupId)
     )
+  }
+
+  /** The state saved under `name` for the site at `startUrl`, which is in `environment` if given. */
+  private async requireState(name: string, startUrl: string, environment?: TestEnvironment): Promise<SavedState> {
+    const origin = siteOf(startUrl)
+    const state = await this.store.findState(name, origin)
+    if (!state) {
+      const where = environment ? `${environment.name} (${origin})` : origin
+      throw new Error(`No state called “${name}” is saved for ${where}. Record on that site and save one.`)
+    }
+    return state
   }
 
   private async buildReport(o: {
@@ -959,7 +1002,7 @@ export function validateEdit(
   edit: TestEdit,
   dialect: SqlDialect = 'postgres',
   variables: string[] = []
-): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors'> {
+): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors' | 'startState'> {
   const name = String(edit.name ?? '').trim()
   if (!name) throw new Error('Give the test a name.')
   const startUrl = normalizeUrl(String(edit.startUrl ?? ''))
@@ -1108,7 +1151,9 @@ export function validateEdit(
     const frame = 'selector' in fields && fields.type !== 'drag' ? inFrame(raw.frame) : {}
     return wait === undefined ? { ...fields, ...frame, ...tab } : { ...fields, ...frame, ...tab, waitMs: wait }
   })
-  return { name, startUrl, browser: edit.browser, steps, ...(edit.noConsoleErrors === true ? { noConsoleErrors: true } : {}) }
+  const startState = typeof edit.startState === 'string' ? edit.startState.trim() : ''
+  if (startState) siteOf(startUrl) // a file has no site to load a state for
+  return { name, startUrl, browser: edit.browser, steps, ...(edit.noConsoleErrors === true ? { noConsoleErrors: true } : {}), ...(startState ? { startState } : {}) }
 }
 
 /** A step's own wait time, in whole ms; undefined to use the default. */
@@ -1172,6 +1217,13 @@ function findEnvironment(test: TestCase, suite: TestSuite | undefined, environme
 /** What a check added while recording can use as `{{name}}`: the suite's variables, and values captured so far, which replace them. */
 function recordingValues(a: ActiveRecording): Vars {
   return { ...a.suiteVars, ...capturedValues(a.recorder.steps) }
+}
+
+/** The site a URL is on, which saved states belong to. */
+function siteOf(url: string): string {
+  const origin = new URL(url).origin
+  if (!/^https?:/.test(origin)) throw new Error('A test that opens a file can’t save or start from a state.')
+  return origin
 }
 
 /** Values captured so far, by name. */

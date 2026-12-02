@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { BrowserKind, DbConfig, RecordStartRequest, TestSuite } from '../../../shared/types'
 import { api, BROWSERS, errorText, NO_SUITE, placeFromValue } from '@/lib/app'
-import { ErrorText, Field, PlaceSelect } from '@/components/common'
+import { ErrorText, Field, PlaceSelect, StatePicker, useSavedStates } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -46,6 +46,8 @@ export function NewRecordingDialog(props: {
   const [placeValue, setPlaceValue] = useState<string | null>(null)
   const [startUrl, setStartUrl] = useState('')
   const [browser, setBrowser] = useState<BrowserKind>('chrome')
+  const [startState, setStartState] = useState('')
+  const states = useSavedStates(props.open)
   const [network, setNetwork] = useState(true)
   const [useDb, setUseDb] = useState(false)
   const [db, setDb] = useState<DbConfig>({ kind: 'postgres', connectionString: '', queries: [] })
@@ -61,9 +63,10 @@ export function NewRecordingDialog(props: {
     setBusy(true)
     setError('')
     try {
-      await props.onStart({ name, ...(place ? { place } : {}), startUrl, browser, capture: { network, database: useDb ? db : null } })
+      await props.onStart({ name, ...(place ? { place } : {}), startUrl, browser, capture: { network, database: useDb ? db : null }, ...(startState ? { startState } : {}) })
       setName('')
       setPlaceValue(null)
+      setStartState('')
     } catch (err) {
       setError(errorText(err))
     } finally {
@@ -107,6 +110,13 @@ export function NewRecordingDialog(props: {
             <span className="text-[13px] font-semibold">Browser</span>
             <BrowserPicker value={browser} onChange={setBrowser} />
           </div>
+          <Field
+            label="Start from"
+            htmlFor="record-state"
+            hint={states.length === 0 ? 'To start signed in, save the browser’s state while recording a sign-in.' : 'A saved state for the start URL’s site, such as signed in. The test starts from it on every replay.'}
+          >
+            <StatePicker id="record-state" states={states} suites={suites} value={startState} disabled={busy} onChange={setStartState} />
+          </Field>
           <fieldset className="flex flex-col gap-2">
             <legend className="mb-1.5 text-[13px] font-semibold">Include in failure reports</legend>
             <Label className="font-normal">
