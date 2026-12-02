@@ -45,15 +45,21 @@ describe('reading a CSV file', () => {
     expect(parseCsv('a\n""\nb\n').rows).toEqual([[''], ['b']])
     // a quote inside an unquoted value is text, as spreadsheets write it
     expect(parseCsv('a\n5" tall\n').rows).toEqual([['5" tall']])
-    // a line of spaces is blank too, and so is one of delimiters only, as spreadsheets write a cleared row
+    // a line of spaces is blank too
     expect(parseCsv('a,b\n1,2\n   \n\t\n').rows).toEqual([['1', '2']])
-    expect(parseCsv('a,b\n1,2\n\n3,4\n,\n , \n').rows).toEqual([
+    // a line of delimiters only is a row of empty values, numbered as the file has it
+    expect(parseCsv('a,b\n1,2\n,\n3,4\n').rows).toEqual([
+      ['1', '2'],
+      ['', ''],
+      ['3', '4']
+    ])
+    expect(parseCsv('a,b\n"",""\n').rows).toEqual([['', '']])
+    // except before the header and after the last row, where spreadsheets write them for cleared rows
+    expect(parseCsv(',\na,b\n1,2\n\n3,4\n,\n , \n').rows).toEqual([
       ['1', '2'],
       ['3', '4']
     ])
     expect(parseCsv('a;b\n1;2\n;\n').rows).toEqual([['1', '2']])
-    // a row of empty values is written quoted
-    expect(parseCsv('a,b\n"",""\n').rows).toEqual([['', '']])
   })
 
   it('drops the empty last column a comma at the end of each line makes', () => {

@@ -2758,6 +2758,28 @@ describe('record → judge → replay in Chrome', () => {
     expect((await store.getTest(test.id)).replays?.at(-1)).toMatchObject({ ok: false, reportId: noState.reportId })
     expect(site.orders.length).toBe(ordersNow)
 
+    // any other failure before a step is that row's: the rows after it still run
+    await store.saveTest(test)
+    let launches = 0
+    const flaky = new Controller(
+      store,
+      async () => {
+        if (launches++ === 0) throw new Error('Target closed')
+        return (lastHandle = await launchExternal('chrome', { headless: true }))
+      },
+      () => undefined
+    )
+    const ordersBefore = site.orders.length
+    const r2 = await flaky.replayTest(test.id)
+    expect(r2.rows?.map((row) => [row.row, row.ok])).toEqual([
+      [1, false],
+      [2, false],
+      [3, true]
+    ])
+    expect(r2.rows![0]).toMatchObject({ error: 'Target closed' })
+    expect(r2.rows![0].failedStepIndex).toBeUndefined()
+    expect(site.orders.length).toBe(ordersBefore + 1)
+
     // without data, replay is as before: once, with the suite's value
     const { data: _data, ...plain } = test
     await store.saveTest({ ...plain, steps: steps.map((s) => (s.type === 'check' && s.selector !== '#done' ? { ...s, expected: 'Suite' } : s)) })

@@ -821,11 +821,11 @@ export class Controller {
           const values = rowValues(test.data, i)
           const row: DataRow = { row: i + 1, of: test.data.rows.length, file: test.data.file, values }
           const started = Date.now()
-          const ran = { step: false }
+          const ran: { noState?: boolean } = {}
           const r = await this.runReplay(test, environment, visible, retry, { ...vars, ...values }, row, ran)
-          // The first row failing before its first step (a saved state missing, a browser that can't start) would fail
-          // every row the same way: the replay fails once, with that row's result and report.
-          if (i === 0 && !r.ok && !ran.step) {
+          // A saved state missing fails every row the same way: the replay fails once, with the first row's result and
+          // report. Other failures, even before a step (a browser that closed as it started, say), are that row's.
+          if (i === 0 && !r.ok && ran.noState) {
             single = r
             break
           }
@@ -851,8 +851,8 @@ export class Controller {
     retryFailedSteps: boolean,
     vars: Vars,
     row?: DataRow,
-    /** Set once the replay starts its first step. */
-    ran: { step: boolean } = { step: false }
+    /** Set when the saved state the test starts from is missing, which fails any run of it the same way. */
+    ran: { noState?: boolean } = {}
   ): Promise<ReplayResult> {
     const id = test.id
     // Made once as the run starts, so a check later in the run sees the value typed earlier.
@@ -911,7 +911,12 @@ export class Controller {
         capture: test.capture
       })
     try {
-      const state = test.startState ? await this.requireState(test.startState, test.startUrl, environment) : undefined
+      const state = test.startState
+        ? await this.requireState(test.startState, test.startUrl, environment).catch((err: unknown) => {
+            ran.noState = true
+            throw err
+          })
+        : undefined
       handle = await this.launch(test.browser, { headless: !visible, replay: true })
       // Before the screencast and captures, which are of the test's own steps.
       if (state) await loadState(handle.session, state)
@@ -942,7 +947,6 @@ export class Controller {
           screencast?.show(session)
         },
         onStep: (index) => {
-          ran.step = true
           startedAt[index] = Date.now()
           screencast?.pin()
           this.emit('replay:progress', { testId: id, index, total: test.steps.length, ...(row ? { row: row.row, rows: row.of } : {}) })
