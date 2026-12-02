@@ -311,12 +311,15 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     const s = styleOf(el)
     return !(s.clipPath !== 'none' && clippedAway(s, r)) && cut(r, clipFor(el.parentElement, s.position))
   }
-  /** The last time after `after` the page added or changed the element or what holds it, if it did. */
+  /**
+   * The last time from `after` on the page added or changed the element or what holds it, if it did. A change in the
+   * same millisecond counts: a sample at a pointerover runs just before the page's own handler for it opens a menu.
+   */
   const changedSince = (el: Element, after: number): number | undefined => {
     let latest: number | undefined
     for (let e: Element | null = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
       const at = changedAt.get(e)
-      if (at !== undefined && at > after && (latest === undefined || at > latest)) latest = at
+      if (at !== undefined && at >= after && (latest === undefined || at > latest)) latest = at
     }
     return latest
   }
