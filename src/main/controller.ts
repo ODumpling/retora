@@ -18,7 +18,6 @@ import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, n
 import type {
   BrowserKind,
   CaptureOptions,
-  CheckMatch,
   CheckResult,
   ConsoleError,
   DbConfig,
