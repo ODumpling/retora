@@ -75,6 +75,11 @@ export type Step = (
   waitMs?: number
   /** In a replay's report: the step failed once and was tried again; why the first try failed. */
   retried?: string
+  /**
+   * The tab the step ran in: 0 (or missing) for the tab the test starts in, then 1, 2… for tabs and popups
+   * the page opened, in the order they opened. Replay follows the same tabs.
+   */
+  tab?: number
 } & Located
 
 /** A file an upload step chooses. */
@@ -154,12 +159,14 @@ export interface PickedElement {
   fallbacks?: Locator[]
   /** The element's attributes, to check one of them. */
   attributes?: Record<string, string>
+  /** The tab it was picked in, if not the first. */
+  tab?: number
 }
 
 export type NewCheckStep =
-  | { type: 'capture'; selector: string; name: string; value: string; rect?: StepRect; fallbacks?: Locator[] }
+  | { type: 'capture'; selector: string; name: string; value: string; rect?: StepRect; fallbacks?: Locator[]; tab?: number }
   /** `actual` is what the element showed when it was picked. */
-  | { type: 'check'; selector: string; expected: string; match: CheckMatch; attribute?: string; actual: string; rect?: StepRect; fallbacks?: Locator[] }
+  | { type: 'check'; selector: string; expected: string; match: CheckMatch; attribute?: string; actual: string; rect?: StepRect; fallbacks?: Locator[]; tab?: number }
   | { type: 'request'; method: string; url: string; status: number }
   /** Run straight away on the recording's database, to show how it goes. */
   | { type: 'query'; query: string; expected: string; match: TextMatch }

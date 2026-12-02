@@ -13,7 +13,7 @@ import {
   TEXT_MATCHES,
   textMatches
 } from '../shared/checks'
-import { DEFAULT_CHECK_WAIT_MS, MAX_WAIT_MS, stepList } from '../shared/steps'
+import { DEFAULT_CHECK_WAIT_MS, MAX_WAIT_MS, runsInTab, stepList } from '../shared/steps'
 import { namesUsed, queryNames, quotedNamesProblem, queryStepNames, type SqlDialect } from '../shared/queries'
 import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, requestMatches, windowStart } from '../shared/requests'
 import type {
@@ -47,13 +47,13 @@ import type {
 } from '../shared/types'
 import { cleanLocators } from '../shared/locators'
 import { safeFileName } from '../shared/uploads'
-import type { BrowserHandle, LaunchOptions } from './browsers'
+import { Tabs, type BrowserHandle, type LaunchOptions } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
 import { ConsoleCapture } from './console'
 import { controlsTransaction, databaseQueries, snapshotDatabase } from './db'
 import { exportScript, isScriptLanguage, scriptFileName, type ScriptLanguage } from './exportScript'
 import { isPageOrFetch, NetworkCapture, RequestLog } from './network'
-import { Recorder } from './recorder'
+import { Recorder, tabField } from './recorder'
 import { redactHeaders } from './report'
 import { probeState, readTextNow, replay, runQueryCheck, StepError, type QueryRunner, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
@@ -147,6 +147,12 @@ export class Controller {
       screencast.pin()
       this.emit('record:step', step)
     })
+    recorder.onActiveTab((session) => screencast.show(session))
+    // A window the user opened themselves, found out a moment late: its requests aren't the page's.
+    recorder.onTabDropped((session) => {
+      active.requests.drop(session)
+      active.network?.drop(session)
+    })
     try {
       await screencast.start()
       await active.requests.start()
@@ -154,6 +160,12 @@ export class Controller {
         active.network = new NetworkCapture(handle.session)
         await active.network.start()
       }
+      handle.onNewTab((tab) => {
+        if (!recorder.addTab(tab)) return
+        screencast.add(tab.session).catch(() => undefined)
+        active.requests.add(tab.session).catch(() => undefined)
+        active.network?.add(tab.session).catch(() => undefined)
+      })
       await recorder.start(req.startUrl)
     } catch (err) {
       this.active = undefined
@@ -186,7 +198,7 @@ export class Controller {
   async pickElement(mode: 'capture' | 'check'): Promise<PickedElement | null> {
     const a = this.requireLiveRecording()
     const pick = ++this.picks
-    await a.handle.session.send('Page.bringToFront').catch(() => undefined)
+    await a.recorder.activeTab.session.send('Page.bringToFront').catch(() => undefined)
     if (pick !== this.picks || this.active !== a) return null // cancelled while the page came to the front
     const picked = await a.recorder.pick(mode === 'capture' ? 'Click the value to remember' : 'Click what the page must show')
     return picked && { ...picked, text: normalizeText(picked.text) }
@@ -200,24 +212,26 @@ export class Controller {
   /** The whole page as a checkable element, for checks on text that may be anywhere or nowhere. */
   async pageText(): Promise<PickedElement> {
     const a = this.requireLiveRecording()
-    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
-    return { selector: PAGE, text: await readTextNow(a.handle.session, PAGE) }
+    await a.recorder.flush() // typing comes before the check
+    const tab = a.recorder.activeTab
+    return { selector: PAGE, text: await readTextNow(tab.session, PAGE), ...tabField(tab.index) }
   }
 
   /** The page's URL as a checkable value, for checks on where the page is, such as /orders/{{orderId}}. */
   async pageUrl(): Promise<PickedElement> {
     const a = this.requireLiveRecording()
-    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
-    return { selector: PAGE_URL, text: await readTextNow(a.handle.session, PAGE_URL) }
+    await a.recorder.flush() // typing comes before the check
+    const tab = a.recorder.activeTab
+    return { selector: PAGE_URL, text: await readTextNow(tab.session, PAGE_URL), ...tabField(tab.index) }
   }
 
   /** Requests made since the last action, for picking one to check. */
   async recentRequests(): Promise<RecentRequests> {
     const a = this.requireLiveRecording()
-    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
+    await a.recorder.flush() // typing comes before the check
     const steps = a.recorder.steps
     const afterStep = steps.findLastIndex((s) => !isCriterion(s) && s.type !== 'capture')
-    const pageUrl = (await evaluate<string>(a.handle.session, 'location.href').catch(() => undefined)) ?? a.req.startUrl
+    const pageUrl = (await evaluate<string>(a.recorder.activeTab.session, 'location.href').catch(() => undefined)) ?? a.req.startUrl
     return {
       requests: this.requestsForCheck(a).map(({ resourceType, startedAt: _s, ...r }) => ({ ...r, pageOrFetch: isPageOrFetch(resourceType) })),
       ...(afterStep !== -1 ? { afterStep: afterStep + 1 } : {}),
@@ -249,7 +263,7 @@ export class Controller {
 
   private async judgeRequestCheck(a: ActiveRecording, input: { method: string; url: string; status: number }): Promise<Step> {
     const fields = requestFields(input)
-    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined)
+    await a.recorder.flush()
     const count = a.recorder.steps.length
     const deadline = Date.now() + REQUEST_WAIT_MS
     let requests = this.requestsForCheck(a)
@@ -271,14 +285,17 @@ export class Controller {
   }
 
   /** How a check on an element's state stands on the recorded page now, to show before it's added and to judge it by. */
-  async probeCheck(check: { selector: string; match: StateMatch; attribute?: string; expected: string }): Promise<{ ok: boolean; actual: string }> {
+  async probeCheck(check: { selector: string; match: StateMatch; attribute?: string; expected: string; tab?: number }): Promise<{ ok: boolean; actual: string }> {
     const a = this.requireLiveRecording()
-    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
+    await a.recorder.flush() // typing comes before the check
+    // Read in the tab the element was picked in.
+    const session = a.recorder.tabSession(validTab(check.tab) ?? 0)
+    if (!session) throw new Error('The tab the element was picked in has closed.')
     let { text } = fillTemplate(normalizeText(String(check.expected ?? '')), capturedValues(a.recorder.steps))
     // As addStep saves a count, so 03 is judged as 3 here too.
     if (check.match === 'count' && /^\d+$/.test(text)) text = String(Number(text))
     // The attribute's name as addStep saves it.
-    const now = await probeState(a.handle.session, { ...check, attribute: String(check.attribute ?? '').trim(), expected: text })
+    const now = await probeState(session, { selector: check.selector, match: check.match, attribute: String(check.attribute ?? '').trim(), expected: text })
     if (!now) throw new Error('Couldn’t read the page: it’s loading, or the selector isn’t valid CSS.')
     return now
   }
@@ -302,7 +319,7 @@ export class Controller {
     const db = a.req.capture.database
     if (!db) throw new Error('This recording has no database connection. Set one up when you start a recording.')
     const fields = queryFields(input, db.kind)
-    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
+    await a.recorder.flush() // typing comes before the check
     const steps = a.recorder.steps
     const [count, last] = [steps.length, steps.at(-1)]
     const vars = capturedValues(steps)
@@ -332,7 +349,7 @@ export class Controller {
       if (!isValidName(name)) throw new Error('Name the value with letters, digits, _ or -, starting with a letter.')
       if (name in vars) throw new Error(`A value is already captured as {{${name}}}.`)
       if (!normalizeText(input.value)) throw new Error('That element shows no text to capture.')
-      step = { type: 'capture', selector: input.selector, name, value: normalizeText(input.value), at: Date.now(), rect: input.rect, ...located(input) }
+      step = { type: 'capture', selector: input.selector, name, value: normalizeText(input.value), at: Date.now(), rect: input.rect, ...located(input), ...tabField(validTab(input.tab)) }
     } else if (isStateMatch(input.match)) {
       if (input.selector === PAGE_URL) throw new Error('Pick an element to check its state.')
       const fields = stateCheckFields(input.match, input.expected, input.attribute)
@@ -347,6 +364,7 @@ export class Controller {
         rect: input.rect,
         // A count is of what the selector matches, so backups for one element don't apply.
         ...(input.match === 'count' ? {} : located(input)),
+        ...tabField(validTab(input.tab)),
         result: { ok: stateMatches(input.match, actual, text), expected: text, actual }
       }
     } else {
@@ -365,6 +383,7 @@ export class Controller {
         at: Date.now(),
         rect: input.rect,
         ...located(input),
+        ...tabField(validTab(input.tab)),
         result: { ok: textMatches(actual, text, input.match), expected: text, actual: excerpt(actual, text, input.match) }
       }
     }
@@ -448,7 +467,7 @@ export class Controller {
     if (saveTest && a.recorder.steps.length === 0) throw new Error('Nothing was recorded to save as a test.')
     a.recorder.cancelPick()
     // Text typed just before finishing is still buffered in the page.
-    if (!a.closed) await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined)
+    if (!a.closed) await a.recorder.flush()
     // The recording stays active until saved, so a failed save can be retried.
     const result = await this.saveRecording(a, verdict, qaNote, saveTest)
     this.active = undefined
@@ -493,7 +512,8 @@ export class Controller {
       startUrl: a.req.startUrl,
       qaNote: qaNote.trim(),
       steps: a.recorder.steps,
-      session: a.closed ? undefined : a.handle.session,
+      // The tab the user was in.
+      session: a.closed || a.recorder.activeTab.closed ? undefined : a.recorder.activeTab.session,
       network: a.network,
       screencast: a.screencast,
       capture: a.req.capture
@@ -566,6 +586,9 @@ export class Controller {
     let consoleErrors: ConsoleCapture | undefined
     let logged: ConsoleError[] | undefined
     let screencast: Screencast | undefined
+    let tabs: Tabs | undefined
+    /** The tab the replay is in, for the screenshot at the end. */
+    let tab: { index: number; session: CdpSession } | undefined
     const startedAt: number[] = []
     const outcomes: StepOutcome[] = []
     /** Why each retried step's first try failed, and when its retry began, by step index. */
@@ -598,7 +621,8 @@ export class Controller {
           // A first try's error can quote a typed password, e.g. a check that read the password field.
           return retry ? { ...step, at: retry.at, retried: maskTypedPasswords(retry.error, test.steps) } : step
         }),
-        session: handle?.session,
+        // The tab the replay was in, or the first if that one closed.
+        session: tab && !tabs?.isClosed(tab.index) ? tab.session : handle?.session,
         network,
         // Missing when the browser never got to the page, so the report doesn't claim it logged nothing.
         // As the replay ended, so the report lists what its result saw, not an error logged while it's made.
@@ -608,6 +632,7 @@ export class Controller {
       })
     try {
       handle = await this.launch(test.browser, { headless: !visible })
+      tabs = new Tabs(handle)
       screencast = new Screencast(handle.session)
       await screencast.start()
       if (test.capture.network) {
@@ -619,9 +644,19 @@ export class Controller {
         await capture.start()
         consoleErrors = capture
       }
-      await replay(handle.session, test.steps, {
+      // Tabs and popups the page opens are filmed and watched as the first tab is.
+      tabs.onOpen((session) => {
+        screencast?.add(session).catch(() => undefined)
+        network?.add(session).catch(() => undefined)
+        consoleErrors?.add(session).catch(() => undefined)
+      })
+      await replay(tabs, test.steps, {
         retryFailedSteps,
         consoleErrors,
+        onTab: (index, session) => {
+          tab = { index, session }
+          screencast?.show(session)
+        },
         onStep: (index) => {
           startedAt[index] = Date.now()
           screencast?.pin()
@@ -938,7 +973,9 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
           throw new Error(`Step ${n} has an unknown type.`)
       }
     })()
-    return wait === undefined ? fields : { ...fields, waitMs: wait }
+    // The tab is kept as it was; the first step opens the first tab, and network and database checks aren't in one.
+    const tab = i > 0 && runsInTab(fields) ? tabField(validTab(raw.tab)) : {}
+    return wait === undefined ? { ...fields, ...tab } : { ...fields, ...tab, waitMs: wait }
   })
   return { name, startUrl, browser: edit.browser, steps, ...(edit.noConsoleErrors === true ? { noConsoleErrors: true } : {}) }
 }
@@ -982,6 +1019,11 @@ function queryFields(raw: { query?: unknown; expected?: unknown; match?: unknown
   if (!expected) throw new Error('Enter what the query must return.')
   if (!TEXT_MATCHES.includes(raw.match as TextMatch)) throw new Error('Pick how the value must match.')
   return { query, expected, match: raw.match as TextMatch }
+}
+
+/** A step's tab number, if it is a valid one other than the first. */
+function validTab(tab: unknown): number | undefined {
+  return Number.isSafeInteger(tab) && (tab as number) > 0 ? (tab as number) : undefined
 }
 
 /** Values captured so far, by name. */

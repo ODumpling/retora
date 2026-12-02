@@ -22,9 +22,12 @@ interface RemoteObject {
  * A rejected promise counts until the page handles it; one handled only after the step ends still fails it.
  */
 export class ConsoleCapture {
-  private list: (ConsoleError & { exceptionId?: number })[] = []
+  /** `exceptionId`: a rejected promise the page may still handle, by its tab and id. */
+  private list: (ConsoleError & { exceptionId?: string })[] = []
   /** Rejected promises past the cap, by id, with when each came: not listed, but still counted until handled. */
-  private unkept = new Map<number, number>()
+  private unkept = new Map<string, number>()
+  /** Tabs being watched, to tell their exception ids apart. */
+  private tabs = 0
   /** Errors past the cap that stay: logged ones, and rejected promises that can no longer be handled or are too many to follow. */
   private lost: { count: number; at?: number } = { count: 0 }
 
@@ -34,36 +37,44 @@ export class ConsoleCapture {
     private mask: (text: string) => string = (t) => t
   ) {}
 
-  async start(): Promise<void> {
-    const s = this.session
+  start(): Promise<void> {
+    return this.add(this.session)
+  }
+
+  /** Watches another tab too, such as a popup the page opened. */
+  async add(s: CdpSession): Promise<void> {
+    const tab = `${this.tabs++}:`
     s.on('Runtime.consoleAPICalled', (p) => {
       if (p.type !== 'error' && p.type !== 'assert') return
       const args: RemoteObject[] = p.args ?? []
       // V8 logs a bare console.assert(false) with this as its message.
       const bare = p.type === 'assert' && args.length === 1 && args[0].value === 'console.assert'
       const text = bare ? '' : formatArgs(args, this.mask)
-      this.add('console', p.type === 'assert' ? `Assertion failed${text ? `: ${text}` : ''}` : text, frameSource(p.stackTrace?.callFrames?.[0]))
+      this.record('console', p.type === 'assert' ? `Assertion failed${text ? `: ${text}` : ''}` : text, frameSource(p.stackTrace?.callFrames?.[0]))
     })
     s.on('Runtime.exceptionThrown', (p) => {
       const d = p.exceptionDetails ?? {}
       const text = d.exception ? argText(d.exception) : d.text
       const source = d.url ? `${d.url}:${(d.lineNumber ?? 0) + 1}` : frameSource(d.stackTrace?.callFrames?.[0])
       // Only a rejected promise can be handled later; Chrome then revokes it by this id.
-      const pending = d.text?.includes('(in promise)') ? d.exceptionId : undefined
-      this.add('exception', text, source, pending)
+      const pending = d.text?.includes('(in promise)') && d.exceptionId !== undefined ? tab + d.exceptionId : undefined
+      this.record('exception', text, source, pending)
     })
     // A rejected promise the page handles after all.
     s.on('Runtime.exceptionRevoked', (p) => {
-      this.list = this.list.filter((e) => e.exceptionId === undefined || e.exceptionId !== p.exceptionId)
-      this.unkept.delete(p.exceptionId)
+      this.list = this.list.filter((e) => e.exceptionId === undefined || e.exceptionId !== tab + p.exceptionId)
+      this.unkept.delete(tab + p.exceptionId)
     })
     // A crashed page can't log what went wrong, and doesn't answer to show it's gone.
-    s.on('Inspector.targetCrashed', () => this.add('crash', 'The page crashed.'))
+    s.on('Inspector.targetCrashed', () => this.record('crash', 'The page crashed.'))
     // The page is gone, so its rejected promises can't be handled any more; and a new process reuses their ids.
     s.on('Runtime.executionContextsCleared', () => {
-      this.list = this.list.map(({ exceptionId: _id, ...e }) => e)
-      for (const at of this.unkept.values()) this.loseOne(at)
-      this.unkept.clear()
+      this.list = this.list.map(({ exceptionId: id, ...e }) => (id?.startsWith(tab) ? e : { ...e, ...(id !== undefined ? { exceptionId: id } : {}) }))
+      for (const [id, at] of this.unkept) {
+        if (!id.startsWith(tab)) continue
+        this.loseOne(at)
+        this.unkept.delete(id)
+      }
     })
     await s.send('Runtime.enable')
     await s.send('Inspector.enable').catch(() => undefined)
@@ -85,7 +96,7 @@ export class ConsoleCapture {
     this.lost = { count: this.lost.count + 1, at: Math.min(this.lost.at ?? at, at) }
   }
 
-  private add(kind: ConsoleError['kind'], raw: string | undefined, source?: string, exceptionId?: number): void {
+  private record(kind: ConsoleError['kind'], raw: string | undefined, source?: string, exceptionId?: string): void {
     // Rejections the page may still handle are kept apart, so a flood of them can't crowd out an error that stays.
     const pending = exceptionId !== undefined
     if (this.list.filter((e) => (e.exceptionId !== undefined) === pending).length >= MAX_ERRORS) {

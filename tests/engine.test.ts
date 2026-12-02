@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { launchExternal, type BrowserHandle } from '../src/main/browsers'
+import { launchExternal, type BrowserHandle, type BrowserTab } from '../src/main/browsers'
+import type { CdpSession } from '../src/main/cdp'
 import { Controller, maskSecrets, normalizeUrl, validateEdit } from '../src/main/controller'
 import { Recorder } from '../src/main/recorder'
 import { consoleErrorsByStep, renderReportHtml, requestsByStep, videoTimeline } from '../src/main/report'
@@ -27,10 +28,10 @@ describe('record → judge → replay in Chrome', () => {
   let dir: string
   let store: Store
   let lastHandle: BrowserHandle | undefined
-  const controller = (queries?: (db: DbConfig) => QueryRunner): Controller =>
+  const controller = (queries?: (db: DbConfig) => QueryRunner, channel: 'chrome' | 'msedge' = 'chrome'): Controller =>
     new Controller(
       store,
-      async () => (lastHandle = await launchExternal('chrome', { headless: true })),
+      async () => (lastHandle = await launchExternal(channel, { headless: true })),
       () => undefined,
       queries
     )
@@ -273,6 +274,110 @@ describe('record → judge → replay in Chrome', () => {
     expect(kept.length).toBeLessThan(12)
     expect(kept).toContain('3') // pinned
     expect(kept.at(-1)).toBe('1') // latest (frame 11)
+  })
+
+  it('keeps only the shown tab’s frames, starting from how a tab looks when it’s shown', async () => {
+    const fake = () => {
+      const listeners: Record<string, (p: any) => void> = {}
+      return { listeners, send: async <T,>() => ({}) as T, on: (e: string, l: (p: any) => void) => void (listeners[e] = l) }
+    }
+    const first = fake()
+    const popup = fake()
+    const cast = new Screencast(first)
+    await cast.start()
+    await cast.add(popup)
+    first.listeners['Page.screencastFrame']({ sessionId: 1, data: 'a1' })
+    popup.listeners['Page.screencastFrame']({ sessionId: 1, data: 'b1' })
+    cast.show(popup)
+    first.listeners['Page.screencastFrame']({ sessionId: 2, data: 'a2' }) // repainted behind the popup
+    popup.listeners['Page.screencastFrame']({ sessionId: 2, data: 'b2' })
+    cast.show(first)
+    expect(cast.snapshot().map((f) => f.data)).toEqual(['a1', 'b1', 'b2', 'a2'])
+  })
+
+  it('fails a step whose tab closes before its element appears', async () => {
+    let closed = false
+    const session = {
+      send: async <T,>(method: string) => (method === 'Runtime.evaluate' ? { result: { value: null } } : {}) as T,
+      on: () => undefined
+    }
+    const tabs = { get: async () => session, isClosed: () => closed }
+    setTimeout(() => (closed = true), 300)
+    await expect(replay(tabs, [{ type: 'click', selector: '#done', at: 0 }], { timeoutMs: 5000 })).rejects.toMatchObject({
+      stepIndex: 0,
+      message: 'The tab closed before #done was found.'
+    })
+  })
+
+  /** A page that's loaded, whose elements are all clickable at (1, 1); `press` runs as a click goes down. */
+  const fakeTab = (press?: () => void): CdpSession => ({
+    send: async <T,>(method: string, params?: Record<string, unknown>) => {
+      if (method === 'Input.dispatchMouseEvent' && params?.type === 'mousePressed') press?.()
+      if (method !== 'Runtime.evaluate') return {} as T
+      return { result: { value: String(params?.expression).includes('readyState') ? 'complete' : { x: 1, y: 1 } } } as T
+    },
+    on: () => undefined
+  })
+
+  it('counts a popup that a closing window opened as the page’s', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const tabs: BrowserTab[] = []
+      handle.onNewTab((t) => tabs.push(t))
+      await handle.page!.goto(site.url + 'handoff')
+      await handle.page!.click('#go')
+      for (const until = Date.now() + 10_000; tabs.length < 2 && Date.now() < until; ) await new Promise((r) => setTimeout(r, 50))
+      expect(tabs.map((t) => t.page?.url())).toEqual([site.url + 'handoff-a', site.url + 'handoff-b'])
+      expect(tabs[0].openerId).toBeUndefined() // the first tab opened it
+      expect(tabs.every((t) => t.openedByPage)).toBe(true)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('fails a check at once when its tab closes, without a retry', async () => {
+    let closed = false
+    const tabs = { get: async () => fakeTab(), isClosed: () => closed }
+    setTimeout(() => (closed = true), 300)
+    const started = Date.now()
+    const retried: number[] = []
+    const run = replay(tabs, [{ type: 'check', selector: '#who', expected: 'Ada', match: 'contains', at: 0 }], {
+      checkTimeoutMs: 10_000,
+      retryFailedSteps: true,
+      onRetry: (i) => retried.push(i)
+    })
+    await expect(run).rejects.toMatchObject({ stepIndex: 0, message: 'The tab closed before #who could be checked.' })
+    expect(Date.now() - started).toBeLessThan(3000)
+    expect(retried).toEqual([])
+  })
+
+  it('fails a step whose action closes the first tab, which is the browser closing', async () => {
+    let gone = false
+    const tab = fakeTab(() => {
+      gone = true
+      throw new Error('Target closed')
+    })
+    await expect(replay({ get: async () => tab, isClosed: () => gone }, [{ type: 'click', selector: '#buy', at: 0 }])).rejects.toMatchObject({
+      stepIndex: 0,
+      message: 'Target closed'
+    })
+  })
+
+  it('is back in the first tab once a popup’s last step closes it', async () => {
+    let popupClosed = false
+    const first = fakeTab()
+    const popup = fakeTab(() => {
+      popupClosed = true
+      throw new Error('Target closed')
+    })
+    const tabs = { get: async (i: number) => (i ? popup : first), isClosed: (i: number) => i === 1 && popupClosed }
+    const shown: number[] = []
+    const steps: Step[] = [
+      { type: 'click', selector: '#signin', at: 0 },
+      { type: 'click', selector: '#done', at: 0, tab: 1 }
+    ]
+    await replay(tabs, steps, { timeoutMs: 2000, onTab: (i) => shown.push(i) })
+    expect(shown).toEqual([0, 1, 0])
   })
 
   it('groups requests under the action that caused them', () => {
@@ -1575,6 +1680,92 @@ describe('record → judge → replay in Chrome', () => {
     expect(await c.replayTest(wrong.id)).toMatchObject({ ok: false, failedStepIndex: 1, error: expect.stringContaining('Element not found: #docs') })
     expect(site.uploads).toHaveLength(uploads)
   }, 60_000)
+
+  // Edge runs only where it's installed.
+  const EDGE = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Microsoft Edge.app'].some((p) => existsSync(p))
+  /** Records and replays steps in a popup and a new tab, switching back when the popup closes. */
+  async function popupFlow(browser: 'chrome' | 'msedge'): Promise<void> {
+    site.signins.length = 0
+    const c = controller(undefined, browser)
+    await c.startRecording({ name: 'Sign in', startUrl: site.url + 'popup', browser, capture: { network: true, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#signin')
+    const opened = page.waitForEvent('popup')
+    await page.click('#signin')
+    const popup = await opened
+    await popup.waitForSelector('#name')
+    // a pick can be made in the popup
+    const picked = c.pickElement('check')
+    await popup.waitForSelector('[data-retora-pick]', { state: 'attached' })
+    await popup.click('h1')
+    const heading = (await picked)!
+    expect(heading).toMatchObject({ selector: 'body > h1', text: 'Sign in', tab: 1 })
+    c.addStep({ type: 'check', selector: heading.selector, expected: 'Sign in', match: 'equals', actual: heading.text, tab: heading.tab })
+    await popup.click('#name')
+    await popup.keyboard.type('Ada')
+    await Promise.all([popup.waitForEvent('close'), popup.click('#done')])
+    await page.waitForSelector('#who:has-text("Ada")')
+    // a network check sees the popup's requests
+    expect(await c.addRequestCheck({ method: 'GET', url: '/api/signin', status: 200 })).toMatchObject({ result: { ok: true } })
+    // back in the first tab once the popup closed
+    expect((await c.pageText()).tab).toBeUndefined()
+    const who = await pick(c, 'check', '#who')
+    c.addStep({ type: 'check', selector: who.selector, expected: 'Signed in as Ada', match: 'equals', actual: who.text, tab: who.tab })
+    // links the user opens in tabs of their own, with Ctrl or the middle button, aren't recorded, nor is what they do there
+    for (const how of [{ modifiers: ['Control' as const] }, { button: 'middle' as const }]) {
+      const own = page.context().waitForEvent('page')
+      await page.click('#terms', how)
+      const mine = await own
+      await mine.waitForSelector('#buy')
+      await mine.click('#price')
+      await mine.close()
+    }
+    // a Ctrl-click on a link that the page takes over opens no tab: it's an action like any other
+    await page.click('#select', { modifiers: ['Control'] })
+    await page.waitForSelector('#select:has-text("Selected")')
+    const tabOpened = page.waitForEvent('popup')
+    await page.click('#terms')
+    const terms = await tabOpened
+    await terms.waitForSelector('#buy')
+    await terms.click('#buy')
+    await terms.waitForSelector('#total')
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.map(({ at, fallbacks, ...s }: Step) => s)).toEqual([
+      { type: 'navigate', url: site.url + 'popup' },
+      { type: 'click', selector: '#signin', text: 'Sign in' },
+      { type: 'check', selector: 'body > h1', expected: 'Sign in', match: 'equals', tab: 1 },
+      { type: 'click', selector: '#name', tab: 1 },
+      { type: 'fill', selector: '#name', value: 'Ada', tab: 1 },
+      { type: 'click', selector: '#done', text: 'Continue', tab: 1 },
+      { type: 'request', method: 'GET', url: '/api/signin', status: 200 },
+      { type: 'check', selector: '#who', expected: 'Signed in as Ada', match: 'equals' },
+      { type: 'click', selector: '#select', text: 'Select' },
+      { type: 'click', selector: '#terms', text: 'Terms' },
+      { type: 'click', selector: '#buy', text: 'Buy now', tab: 2 }
+    ])
+    expect(site.signins).toEqual(['Ada'])
+
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 3, total: 3 } })
+    expect(site.signins).toEqual(['Ada', 'Ada'])
+
+    // a step in a tab that never opens fails, and the report says which tab each step ran in
+    const steps = result.test.steps.map((s, i) => (i === 9 ? { ...s, selector: '#who' } : s))
+    await c.updateTest(result.test.id, { name: 'Sign in', startUrl: result.test.startUrl, browser, steps })
+    const r = await c.replayTest(result.test.id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 10, error: 'The page didn’t open tab 3.' })
+    const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.steps.map((s: Step) => s.tab ?? 0)).toEqual([0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 2])
+    const html = await readFile(join(dir, 'reports', r.reportId!, 'report.html'), 'utf8')
+    expect(html).toContain('Tab 1 · Click “Sign in” (#signin)')
+    expect(html).toContain('Tab 2 · Type “Ada” into #name')
+    expect(html).toContain('Tab 3 · Click “Buy now” (#buy)')
+    // a network check isn't in a tab: it sees them all
+    expect(html).toContain('Check GET /api/signin returned 200')
+    expect(html).not.toContain('Tab 1 · Check GET')
+  }
+  it('records and replays steps in a popup and a new tab, switching back when the popup closes (Chrome)', () => popupFlow('chrome'), 120_000)
+  it.skipIf(!EDGE)('records and replays steps in a popup and a new tab, switching back when the popup closes (Edge)', () => popupFlow('msedge'), 120_000)
 
   it('replays a suite’s test against one of its environments', async () => {
     const staging = await startFixture()

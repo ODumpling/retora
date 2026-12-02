@@ -2,46 +2,205 @@ import { isCriterion } from '../shared/requests'
 import type { PickedElement, Step, UploadFile } from '../shared/types'
 import { cleanLocators } from '../shared/locators'
 import { MAX_UPLOAD_BYTES } from '../shared/uploads'
+import type { BrowserTab } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
 import { pageRecorderSource } from './pageRecorder'
 
 /** Ignore navigations this soon after a user action; the action caused them. */
 const ACTION_NAV_WINDOW_MS = 2000
+/** A tab that opens this soon after the user opened a link in a tab of their own is that tab. */
+const USER_TAB_WINDOW_MS = 1000
+/** A tab added this soon before the page says the user opened a link in a tab of their own is that tab. */
+const LATE_NOTICE_MS = 1000
 
 type UploadStep = Extract<Step, { type: 'upload' }>
 
-/** Records user actions in a page as replayable steps. */
+/** A tab being recorded: the first, or one the page opened. */
+interface RecordedTab {
+  /** Its number in steps: 0 for the first tab, then in the order the page opened them. */
+  index: number
+  session: CdpSession
+  closed: boolean
+  mainFrameId?: string
+  loadStartedAt?: number
+  /** The page now loading started while paused, so no recorded action caused it. */
+  loadStartedPaused: boolean
+  /** Its URL when recording paused; missing if it was added while pausing. */
+  pausedAt?: string
+  /** It turned out to be a tab the user opened themselves, after it was added: it's not recorded. */
+  dropped?: boolean
+  /** When it was added (epoch ms). */
+  addedAt: number
+  id: object
+  /** The browser knows the page opened it (see BrowserTab). */
+  openedByPage?: true
+  /** The tab the user was in before they moved to this one. */
+  cameFrom?: RecordedTab
+  /** When it opened (epoch ms), and the tab that opened it, if not the first (see BrowserTab). */
+  openedAt: number
+  openerId?: object
+}
+
+/** Records user actions in a page, and in the tabs and popups it opens, as replayable steps. */
 export class Recorder {
   readonly steps: Step[] = []
+  private tabs: RecordedTab[]
+  /** The tab the user is working in: the last one they acted in or that opened. */
+  private active: RecordedTab
   private lastActionAt = 0
-  private mainFrameId?: string
-  private loadStartedAt?: number
   private listeners: ((step: Step) => void)[] = []
+  private tabListeners: ((session: CdpSession) => void)[] = []
+  private droppedListeners: ((session: CdpSession) => void)[] = []
   private resolvePick?: (picked: PickedElement | null) => void
-  /** While paused, what the user does in the page isn't recorded. Set to the page's URL when paused. */
-  private pausedAt?: string
+  /** While paused, what the user does in the page isn't recorded. */
+  private isPaused = false
   /** pause() is under way: picks must not start, though typing it flushes is still recorded. */
   private pausingNow = false
-  /** The page now loading started while paused, so no recorded action caused it. */
-  private loadStartedPaused = false
   /** The user went back, forward, reloaded or typed an address; the next page is theirs, not an action's. */
   private userNavPending = false
   /**
    * The content of the files each upload step chose, by the page's id for the upload. The page reads
    * them after sending the step: undefined while a file is being read, null if it couldn't be.
    */
-  private uploads = new Map<string, { step: UploadStep; contents: (Buffer | null | undefined)[] }>()
+  private uploads = new Map<string, { step: UploadStep; tab: number; contents: (Buffer | null | undefined)[] }>()
+  /** When the user opened links in tabs of their own (Ctrl/⌘-, Shift- or middle-clicking them), oldest first; those tabs aren't recorded. */
+  private userTabs: number[] = []
+  /** Tabs that aren't recorded, by their BrowserTab `id`: tabs they open aren't either, as a replay won't open them. */
+  private skipped = new WeakSet<object>()
+  /** When recording was paused, from pause() being called to resume() finishing. */
+  private pauses: { from: number; to?: number }[] = []
 
-  constructor(private session: CdpSession) {}
+  constructor(session: CdpSession) {
+    this.active = { index: 0, session, closed: false, loadStartedPaused: false, addedAt: Date.now(), id: session, openedAt: Date.now() }
+    this.tabs = [this.active]
+  }
 
   onStep(listener: (step: Step) => void): void {
     this.listeners.push(listener)
   }
 
+  /** Called when a tab that was being recorded turns out to be one the user opened themselves, with its session. */
+  onTabDropped(listener: (session: CdpSession) => void): void {
+    this.droppedListeners.push(listener)
+  }
+
+  /** Called when the user moves to another tab, with its session. */
+  onActiveTab(listener: (session: CdpSession) => void): void {
+    this.tabListeners.push(listener)
+  }
+
+  /** The tab the user is working in. */
+  get activeTab(): { index: number; session: CdpSession; closed: boolean } {
+    return this.active
+  }
+
+  /** The session of a tab still open, by its number. */
+  tabSession(index: number): CdpSession | undefined {
+    const t = this.tabs[index]
+    return t && !t.closed ? t.session : undefined
+  }
+
   async start(startUrl: string): Promise<void> {
-    const s = this.session
+    const first = this.tabs[0]
+    await this.attach(first)
+    this.push({ type: 'navigate', url: startUrl, at: Date.now() })
+    this.lastActionAt = Date.now() // redirects of the start URL are not new steps
+    const res = await first.session.send('Page.navigate', { url: startUrl })
+    if (res.errorText) throw new Error(`Could not open ${startUrl}: ${res.errorText}`)
+  }
+
+  /**
+   * A tab or popup the page opened. What the user does there is recorded as steps in that tab, and it becomes
+   * the active tab. One opened while paused, or that the user opened from a link with Ctrl/⌘, Shift or the middle
+   * button, isn't recorded, as a replay won't open it; returns false then.
+   */
+  addTab(tab: BrowserTab): boolean {
+    // Opened by a tab that isn't recorded, it isn't either.
+    const fromSkipped = tab.openerId !== undefined && this.skipped.has(tab.openerId)
+    // A tab the user opened from a link themselves: a replay's steps don't open it.
+    // Chrome and Edge leave out the user's own tabs themselves; the in-app browser can't tell, so the page tells.
+    this.userTabs = this.userTabs.filter((at) => Date.now() - at < USER_TAB_WINDOW_MS)
+    const own = !fromSkipped && !tab.openedByPage && this.userTabs.shift() !== undefined
+    // Judged by when it opened, not when it was announced, which can be a moment later.
+    const whilePaused = this.pauses.some((p) => tab.openedAt >= p.from && (p.to === undefined || tab.openedAt < p.to))
+    if (fromSkipped || own || whilePaused) {
+      this.skipped.add(tab.id)
+      return false
+    }
+    const t: RecordedTab = { index: this.tabs.length, session: tab.session, closed: false, loadStartedPaused: false, addedAt: Date.now(),
+      id: tab.id,
+      openedAt: tab.openedAt,
+      ...(tab.openerId ? { openerId: tab.openerId } : {}),
+      ...(tab.openedByPage ? { openedByPage: true as const } : {})
+    }
+    this.tabs.push(t)
+    tab.onClosed(() => this.tabClosed(t))
+    if (!t.closed) this.activate(t)
+    // The tab may have loaded its page before Retora attached, so the recorder is also put into the page there now.
+    void this.attach(t)
+      .then(() => evaluate(t.session, pageRecorderSource))
+      .catch(() => undefined)
+    return true
+  }
+
+  /**
+   * The user opened a link in a tab of their own, clicking it at `clickedAt` in tab `from`. Usually the page says so
+   * before the tab is announced, and the tab is left out as it opens; in the in-app browser the window can come
+   * first, so the newest tab, if that tab opened it after the click just now and nothing happened in it, is taken
+   * to be that one and dropped.
+   */
+  private userOpenedTab(from: RecordedTab, clickedAt: number): void {
+    const newest = this.tabs.at(-1)!
+    const late =
+      newest.index > 0 &&
+      !newest.openedByPage &&
+      !newest.dropped &&
+      // It opened from the tab the user clicked in, after the click: a popup the page opened before isn't it.
+      (newest.openerId ?? this.tabs[0].id) === from.id &&
+      newest.openedAt >= clickedAt &&
+      Date.now() - newest.addedAt < LATE_NOTICE_MS &&
+      !this.steps.some((s) => s.tab === newest.index) &&
+      !this.skipped.has(newest.id)
+    if (!late) return void this.userTabs.push(Date.now())
+    this.tabs.pop()
+    newest.dropped = true
+    newest.closed = true
+    this.skipped.add(newest.id)
+    if (this.active === newest) this.activate(this.backFrom(newest), true)
+    this.droppedListeners.forEach((l) => l(newest.session))
+  }
+
+  private tabClosed(t: RecordedTab): void {
+    if (t.dropped) return
+    t.closed = true
+    this.dropUnreadUploads(t.index) // its page can't finish reading them
+    if (this.active !== t) return
+    this.activate(this.backFrom(t), true)
+  }
+
+  /** The tab to go back to from a tab that closed: the one the user came from, or the newest one still open. */
+  private backFrom(t: RecordedTab): RecordedTab {
+    const seen = new Set<RecordedTab>([t]) // moving back and forth makes the trail loop
+    for (let from = t.cameFrom; from && !seen.has(from); from = from.cameFrom) {
+      if (!from.closed) return from
+      seen.add(from)
+    }
+    return this.tabs.findLast((o) => !o.closed) ?? this.tabs[0]
+  }
+
+  /** Makes `t` the tab the user is in. `returning` from a tab that closed keeps where `t` itself was come to from. */
+  private activate(t: RecordedTab, returning = false): void {
+    if (this.active === t) return
+    if (!returning) t.cameFrom = this.active
+    this.active = t
+    this.tabListeners.forEach((l) => l(t.session))
+  }
+
+  /** Listens to the tab and puts the recorder into each page it loads. */
+  private async attach(t: RecordedTab): Promise<void> {
+    const s = t.session
     s.on('Runtime.bindingCalled', (p) => {
-      if (p.name !== '__retoraRecord') return
+      if (p.name !== '__retoraRecord' || t.dropped) return
       let data
       try {
         data = JSON.parse(p.payload)
@@ -49,44 +208,62 @@ export class Recorder {
         return // malformed payload from page; ignore
       }
       if (!data || typeof data !== 'object') return
-      if ('pick' in data) this.endPick(data.pick ?? null)
-      else if ('uploadData' in data) this.receiveUpload(data.uploadData)
-      else if (this.paused) return
-      else if (data.type === 'upload') this.pushUpload(data)
-      else this.push({ ...data, at: Date.now() })
+      if ('userTab' in data) {
+        const at = Number(data.at)
+        this.userOpenedTab(t, Number.isFinite(at) && at <= Date.now() ? at : Date.now())
+        return
+      }
+      if ('pick' in data) {
+        if (data.pick) this.activate(t)
+        this.endPick(data.pick ? { ...data.pick, ...tabField(t.index) } : null)
+        this.cancelPickers() // the pick is made; stop it in the other tabs
+      } else if ('uploadData' in data) {
+        this.receiveUpload(t, data.uploadData)
+      } else if (!this.paused) {
+        this.activate(t)
+        if (data.type === 'upload') this.pushUpload(t, data)
+        else this.push({ ...data, at: Date.now(), ...tabField(t.index) })
+      }
     })
     // A navigation commits after its document request; remember when it began.
     s.on('Page.frameStartedLoading', (p) => {
-      if (!this.mainFrameId || p.frameId === this.mainFrameId) {
-        this.loadStartedAt = Date.now()
-        this.loadStartedPaused = this.paused
+      if (t.dropped) return
+      if (!t.mainFrameId || p.frameId === t.mainFrameId) {
+        t.loadStartedAt = Date.now()
+        t.loadStartedPaused = this.paused
       }
     })
     s.on('Page.frameNavigated', (p) => {
-      if (p.frame.parentId || (this.mainFrameId && p.frame.id !== this.mainFrameId)) return
-      this.mainFrameId = p.frame.id
-      this.endPick(null) // the picker went with the old document
-      this.dropUnreadUploads() // the old document can't finish reading them
-      const byUser = this.userNavPending
-      this.userNavPending = false
+      // A dropped window keeps its old number, which a later tab has taken.
+      if (t.dropped || p.frame.parentId || (t.mainFrameId && p.frame.id !== t.mainFrameId)) return
+      t.mainFrameId = p.frame.id
+      if (this.resolvePick) this.cancelPick() // the picker went with the old document; stop it in the other tabs too
+      this.dropUnreadUploads(t.index) // the old document can't finish reading them
+      // The browser's own controls move the first tab only.
+      const byUser = t.index === 0 && this.userNavPending
+      if (t.index === 0) this.userNavPending = false
       if (this.paused) return
       const url: string = p.frame.url
-      const last = [...this.steps].reverse().find((st) => st.type === 'navigate')
-      if (!byUser && !this.loadStartedPaused && Date.now() - this.lastActionAt < ACTION_NAV_WINDOW_MS) return
+      if (!byUser && !t.loadStartedPaused && Date.now() - this.lastActionAt < ACTION_NAV_WINDOW_MS) return
+      // Until the user acts in a tab the page opened, the page is still loading it: a replay opens it the same way.
+      if (t.index > 0 && !this.steps.some((st) => st.tab === t.index)) return
       // A redirect, or a reload of the page a step just went to, adds nothing.
-      const repeat = byUser ? this.steps.at(-1) : last
-      if (repeat && repeat.type === 'navigate' && repeat.url === url) return
+      const inTab = this.steps.filter((st) => (st.tab ?? 0) === t.index)
+      const repeat = byUser ? this.steps.at(-1) : inTab.findLast((st) => st.type === 'navigate')
+      if (repeat && repeat.type === 'navigate' && (repeat.tab ?? 0) === t.index && repeat.url === url) return
       const at = Date.now()
-      this.push({ type: 'navigate', url, at, ...(this.loadStartedAt ? { span: { from: this.loadStartedAt, to: at } } : {}) })
+      this.push({
+        type: 'navigate',
+        url,
+        at,
+        ...(t.loadStartedAt ? { span: { from: t.loadStartedAt, to: at } } : {}),
+        ...tabField(t.index)
+      })
     })
     await s.send('Page.enable')
     await s.send('Runtime.enable')
     await s.send('Runtime.addBinding', { name: '__retoraRecord' })
     await s.send('Page.addScriptToEvaluateOnNewDocument', { source: pageRecorderSource })
-    this.push({ type: 'navigate', url: startUrl, at: Date.now() })
-    this.lastActionAt = Date.now() // redirects of the start URL are not new steps
-    const res = await s.send('Page.navigate', { url: startUrl })
-    if (res.errorText) throw new Error(`Could not open ${startUrl}: ${res.errorText}`)
   }
 
   /**
@@ -99,7 +276,7 @@ export class Recorder {
   }
 
   get paused(): boolean {
-    return this.pausedAt !== undefined
+    return this.isPaused
   }
 
   /** Pausing, but not yet paused. */
@@ -107,37 +284,62 @@ export class Recorder {
     return this.pausingNow
   }
 
+  private openTabs(): RecordedTab[] {
+    return this.tabs.filter((t) => !t.closed)
+  }
+
+  /** Records typing still buffered in the pages. */
+  async flush(): Promise<void> {
+    await Promise.all(this.openTabs().map((t) => evaluate(t.session, 'window.__retoraFlush?.()').catch(() => undefined)))
+  }
+
   /** Stops recording what the user does. Typing so far is recorded first. */
   async pause(): Promise<void> {
     if (this.paused) return
+    // Tabs that open from now on aren't recorded: no recorded action opened them.
+    const pause = this.pausingNow ? undefined : { from: Date.now() }
+    if (pause) this.pauses.push(pause)
     this.pausingNow = true
     try {
-      await evaluate(this.session, 'window.__retoraFlush?.()').catch(() => undefined)
+      await this.flush()
       this.cancelPick()
-      this.pausedAt = await this.currentUrl()
+      const tabs = this.openTabs()
+      const urls = await Promise.all(tabs.map((t) => this.currentUrl(t)))
+      tabs.forEach((t, i) => (t.pausedAt = urls[i]))
+      this.isPaused = true
+    } catch (err) {
+      if (pause) this.pauses.splice(this.pauses.indexOf(pause), 1)
+      throw err
     } finally {
       this.pausingNow = false
     }
   }
 
   /**
-   * Records again. If the user moved to another page while paused, a step goes to that page,
-   * so a replay continues where the recording does.
+   * Records again. If the user moved a tab to another page while paused, a step goes to that page,
+   * so a replay continues where the recording does. Returns the last such step.
    */
   async resume(): Promise<Step | undefined> {
     if (!this.paused) return
-    const pausedAt = this.pausedAt
-    await evaluate(this.session, 'window.__retoraDiscard?.()').catch(() => undefined)
-    const url = await this.currentUrl()
-    this.pausedAt = undefined
-    if (!url || url === pausedAt) return
-    const step: Step = { type: 'navigate', url, at: Date.now() }
-    this.push(step)
-    return step
+    const tabs = this.openTabs()
+    await Promise.all(tabs.map((t) => evaluate(t.session, 'window.__retoraDiscard?.()').catch(() => undefined)))
+    const urls = await Promise.all(tabs.map((t) => this.currentUrl(t)))
+    this.isPaused = false
+    const pause = this.pauses.at(-1)
+    if (pause && pause.to === undefined) pause.to = Date.now()
+    let added: Step | undefined
+    tabs.forEach((t, i) => {
+      const url = urls[i]
+      // A tab added while pausing has nowhere to come back to: its page is the one the action opened.
+      if (!url || t.pausedAt === undefined || url === t.pausedAt) return
+      added = { type: 'navigate', url, at: Date.now(), ...tabField(t.index) }
+      this.push(added)
+    })
+    return added
   }
 
-  private async currentUrl(): Promise<string> {
-    return (await evaluate<string>(this.session, 'location.href').catch(() => undefined)) ?? ''
+  private async currentUrl(t: RecordedTab): Promise<string> {
+    return (await evaluate<string>(t.session, 'location.href').catch(() => undefined)) ?? ''
   }
 
   /** Adds a step that didn't come from the page, such as a capture or check. */
@@ -149,15 +351,13 @@ export class Recorder {
     this.steps.splice(index, 1)
   }
 
-  /** Lets the user click an element in the page. Resolves null if they cancel or the page changes. */
+  /** Lets the user click an element in any open tab. Resolves null if they cancel or the page changes. */
   async pick(hint: string): Promise<PickedElement | null> {
     this.endPick(null)
     const picked = new Promise<PickedElement | null>((r) => (this.resolvePick = r))
-    const started = await evaluate<boolean>(
-      this.session,
-      `typeof window.__retoraPick === 'function' ? (window.__retoraPick(${JSON.stringify(hint)}), true) : false`
-    )
-    if (!started) {
+    const expr = `typeof window.__retoraPick === 'function' ? (window.__retoraPick(${JSON.stringify(hint)}), true) : false`
+    const started = await Promise.all(this.openTabs().map((t) => evaluate<boolean>(t.session, expr).catch(() => false)))
+    if (!started.includes(true)) {
       this.endPick(null)
       throw new Error('This page can’t be picked from. Wait for it to load, or move to a page of the site.')
     }
@@ -166,7 +366,11 @@ export class Recorder {
 
   cancelPick(): void {
     this.endPick(null)
-    evaluate(this.session, 'window.__retoraCancelPick?.()').catch(() => undefined)
+    this.cancelPickers()
+  }
+
+  private cancelPickers(): void {
+    for (const t of this.openTabs()) evaluate(t.session, 'window.__retoraCancelPick?.()').catch(() => undefined)
   }
 
   private endPick(picked: PickedElement | null): void {
@@ -175,19 +379,19 @@ export class Recorder {
     resolve?.(picked)
   }
 
-  private pushUpload(data: { selector?: unknown; fallbacks?: unknown; files?: unknown; multiple?: unknown; upload?: unknown; rect?: UploadStep['rect'] }): void {
+  private pushUpload(t: RecordedTab, data: { selector?: unknown; fallbacks?: unknown; files?: unknown; multiple?: unknown; upload?: unknown; rect?: UploadStep['rect'] }): void {
     // The page could send anything: ignore a malformed step or a reused upload id.
     if (typeof data.selector !== 'string' || typeof data.upload !== 'string' || !Array.isArray(data.files) || data.files.length === 0) return
-    if (this.uploads.has(data.upload)) return
+    if (this.uploads.has(uploadKey(t, data.upload))) return
     const files: UploadFile[] = data.files.map((f) => ({ name: String(f?.name ?? ''), type: String(f?.type ?? ''), size: Number(f?.size) || 0 }))
     const fallbacks = cleanLocators(data.fallbacks)
-    const step: UploadStep = { type: 'upload', selector: data.selector, ...(fallbacks ? { fallbacks } : {}), files, ...(data.multiple === true ? { multiple: true } : {}), at: Date.now(), ...(data.rect ? { rect: data.rect } : {}) }
-    this.uploads.set(data.upload, { step, contents: files.map(() => undefined) })
+    const step: UploadStep = { type: 'upload', selector: data.selector, ...(fallbacks ? { fallbacks } : {}), files, ...(data.multiple === true ? { multiple: true } : {}), at: Date.now(), ...(data.rect ? { rect: data.rect } : {}), ...tabField(t.index) }
+    this.uploads.set(uploadKey(t, data.upload), { step, tab: t.index, contents: files.map(() => undefined) })
     this.push(step)
   }
 
-  private receiveUpload(data: { upload?: unknown; index?: unknown; data?: unknown }): void {
-    const entry = typeof data?.upload === 'string' ? this.uploads.get(data.upload) : undefined
+  private receiveUpload(t: RecordedTab, data: { upload?: unknown; index?: unknown; data?: unknown }): void {
+    const entry = typeof data?.upload === 'string' ? this.uploads.get(uploadKey(t, data.upload)) : undefined
     const i = Number(data?.index)
     if (!entry || !Number.isInteger(i) || i < 0 || i >= entry.contents.length || entry.contents[i] !== undefined) return
     // The page checks the size too, but a page script could call the binding itself.
@@ -195,9 +399,9 @@ export class Recorder {
     entry.contents[i] = content && content.length <= MAX_UPLOAD_BYTES ? content : null
   }
 
-  /** Files the page hasn't finished reading won't be kept: its document went, or the browser closed. */
-  dropUnreadUploads(): void {
-    for (const u of this.uploads.values()) u.contents = u.contents.map((c) => (c === undefined ? null : c))
+  /** Files the page hasn't finished reading won't be kept: its document went (in tab `tab`), or the browser closed. */
+  dropUnreadUploads(tab?: number): void {
+    for (const u of this.uploads.values()) if (tab === undefined || u.tab === tab) u.contents = u.contents.map((c) => (c === undefined ? null : c))
   }
 
   /**
@@ -218,4 +422,12 @@ export class Recorder {
     this.steps.push(step)
     this.listeners.forEach((l) => l(step))
   }
+}
+
+/** An upload by its tab and the page's id for it; each tab's page makes up its own ids. */
+const uploadKey = (t: RecordedTab, upload: string): string => `${t.index}:${upload}`
+
+/** The `tab` field of a step in this tab; steps in the first tab leave it out. */
+export function tabField(index: number | undefined): { tab?: number } {
+  return index ? { tab: index } : {}
 }

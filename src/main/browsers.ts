@@ -2,11 +2,33 @@ import { chromium, type Page } from 'playwright-core'
 import type { BrowserKind } from '../shared/types'
 import type { CdpSession } from './cdp'
 
+/** A tab or popup the page opened, such as a sign-in window. */
+export interface BrowserTab {
+  session: CdpSession
+  /** Present for Chrome/Edge; used by tests to drive the page like a user. */
+  page?: Page
+  /**
+   * The browser knows the page opened it (Chrome and Edge tell by its opener), so it isn't a link the user opened
+   * in a tab of their own. Missing in the in-app browser, which can't tell them apart.
+   */
+  openedByPage?: true
+  /** When it opened (epoch ms), which may be a moment before it's announced. */
+  openedAt: number
+  /** Stands for the tab, to tell which tab opened another. */
+  id: object
+  /** The tab that opened it, by `id`; missing when the first tab did. */
+  openerId?: object
+  /** Called when the tab closes; straight away if it already has. */
+  onClosed(listener: () => void): void
+}
+
 export interface BrowserHandle {
   session: CdpSession
   /** Present for Chrome/Edge; used by tests to drive the page like a user. */
   page?: Page
   onClosed(listener: () => void): void
+  /** A tab or popup opened by the page, announced in the order they opened. */
+  onNewTab(listener: (tab: BrowserTab) => void): void
   /** The user moved the page with the browser's own controls (back, forward, reload, address bar), or stopped it. In-app browser only. */
   onUserNavigation?(listener: (kind: 'go' | 'stop') => void): void
   close(): Promise<void>
@@ -21,6 +43,31 @@ export type InAppLauncher = (opts: LaunchOptions) => Promise<BrowserHandle>
 
 /** Viewport of a headless browser, which has no window to size the page. */
 const HEADLESS_VIEWPORT = { width: 1280, height: 800 }
+
+/** Something that happens once, such as a tab closing; listeners added afterwards are called straight away. */
+export function once(): { fire(): void; on(listener: () => void): void } {
+  let fired = false
+  const listeners: (() => void)[] = []
+  return {
+    fire: () => {
+      if (fired) return
+      fired = true
+      listeners.forEach((l) => l())
+    },
+    on: (l) => (fired ? l() : void listeners.push(l))
+  }
+}
+
+/** The session of a tab that closed before Retora could attach to it: it still counts as opened. */
+const CLOSED_SESSION: CdpSession = {
+  send: () => Promise.reject(new Error('The tab has closed.')),
+  on: () => undefined
+}
+
+/** A tab that opened and closed before Retora could attach to it. */
+export function closedTab(): Pick<BrowserTab, 'session' | 'onClosed'> {
+  return { session: CLOSED_SESSION, onClosed: (l) => l() }
+}
 
 /** Launches the user's installed Chrome or Edge. */
 export async function launchExternal(
@@ -37,19 +84,53 @@ export async function launchExternal(
   const context = await browser.newContext({ viewport: opts.headless ? HEADLESS_VIEWPORT : null })
   const page = await context.newPage()
   const session = (await context.newCDPSession(page)) as unknown as CdpSession
-  let closed = false
-  const listeners: (() => void)[] = []
-  const fire = (): void => {
-    if (closed) return
-    closed = true
-    listeners.forEach((l) => l())
-  }
-  page.on('close', fire)
-  browser.on('disconnected', fire)
+  const closed = once()
+  page.on('close', closed.fire)
+  browser.on('disconnected', closed.fire)
+
+  const tabListeners: ((tab: BrowserTab) => void)[] = []
+  // Sessions attach one tab at a time, so tabs are announced in the order they opened.
+  let opening = Promise.resolve()
+  const targetOf = async (s: CdpSession): Promise<{ targetId?: string; openerId?: string } | undefined> =>
+    (await s.send('Target.getTargetInfo').catch(() => undefined))?.targetInfo
+  const firstTarget = (await targetOf(session))?.targetId
+  /** Tabs the page opened, by target id, to tell which tab opened another. */
+  const pages = new Map<string, Page>()
+  /** Target ids of tabs the user opened themselves, and of tabs those opened: none of them are the page's. */
+  const ownTargets = new Set<string>()
+  context.on('page', (p) => {
+    if (p === page) return
+    const openedAt = Date.now()
+    const tabClosed = once()
+    p.on('close', tabClosed.fire)
+    opening = opening.then(async () => {
+      const s = (await context.newCDPSession(p).catch(() => undefined)) as unknown as CdpSession | undefined
+      // A tab that closed before Retora could attach still counts as the page's, as it will on replay.
+      const info = s && (await targetOf(s))
+      const detach = (): Promise<void> => (s as unknown as { detach(): Promise<void> }).detach().catch(() => undefined)
+      if (!s || !info) {
+        if (s) await detach()
+        return announce({ ...closedTab(), openedByPage: true, openedAt, id: p })
+      }
+      // A tab the user opened themselves (with Ctrl+T, or by Ctrl/⌘-, Shift- or middle-clicking a link) has no
+      // opener: it isn't the page's, and a replay won't open it. The browser's opener id stays once the opener has
+      // closed, unlike Playwright's opener(), so a popup a closing sign-in window opened still counts.
+      if (!info.openerId || ownTargets.has(info.openerId)) {
+        if (info.targetId) ownTargets.add(info.targetId)
+        await detach()
+        return
+      }
+      if (info.targetId) pages.set(info.targetId, p)
+      const opener = info.openerId === firstTarget ? undefined : pages.get(info.openerId)
+      announce({ session: s, page: p, onClosed: tabClosed.on, openedByPage: true, openedAt, id: p, ...(opener ? { openerId: opener } : {}) })
+    }).catch(() => undefined) // keep announcing later tabs
+  })
+  const announce = (tab: BrowserTab): void => tabListeners.forEach((l) => l(tab))
   return {
     session,
     page,
-    onClosed: (l) => void listeners.push(l),
+    onClosed: closed.on,
+    onNewTab: (l) => void tabListeners.push(l),
     close: async () => {
       await browser.close().catch(() => undefined)
     }
@@ -58,4 +139,46 @@ export async function launchExternal(
 
 export async function launchBrowser(kind: BrowserKind, inApp: InAppLauncher, opts: LaunchOptions): Promise<BrowserHandle> {
   return kind === 'inapp' ? inApp(opts) : launchExternal(kind, opts)
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** A browser's tabs by number: 0 is the one it started with, then the tabs the page opened, in order. */
+export class Tabs {
+  private tabs: { session: CdpSession; closed: boolean }[]
+  private openListeners: ((session: CdpSession) => void)[] = []
+
+  constructor(handle: BrowserHandle) {
+    const first = { session: handle.session, closed: false }
+    this.tabs = [first]
+    handle.onClosed(() => (first.closed = true))
+    handle.onNewTab((t) => {
+      const tab = { session: t.session, closed: false }
+      this.tabs.push(tab)
+      t.onClosed(() => (tab.closed = true))
+      if (!tab.closed) this.openListeners.forEach((l) => l(t.session))
+    })
+  }
+
+  /** Calls `listener` with each tab the page opens from now on. */
+  onOpen(listener: (session: CdpSession) => void): void {
+    this.openListeners.push(listener)
+  }
+
+  /** The tab's session, waiting up to `timeoutMs` for the page to open it. */
+  async get(index: number, timeoutMs: number): Promise<CdpSession> {
+    const deadline = Date.now() + timeoutMs
+    while (!this.tabs[index]) {
+      // With the first tab gone, the browser has closed and won't open more.
+      if (this.tabs[0].closed) throw new Error(`The browser closed before the page opened tab ${index + 1}.`)
+      if (Date.now() >= deadline) throw new Error(`The page didn’t open tab ${index + 1}.`)
+      await sleep(100)
+    }
+    if (this.tabs[index].closed) throw new Error(`Tab ${index + 1} closed before this step.`)
+    return this.tabs[index].session
+  }
+
+  isClosed(index: number): boolean {
+    return this.tabs[index]?.closed ?? false
+  }
 }

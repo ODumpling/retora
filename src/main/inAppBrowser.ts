@@ -1,7 +1,7 @@
 import { BrowserWindow, ipcMain, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { join } from 'node:path'
 import type { InAppNavAction, InAppNavState } from '../shared/types'
-import type { BrowserHandle, LaunchOptions } from './browsers'
+import { closedTab, once, type BrowserHandle, type BrowserTab, type LaunchOptions } from './browsers'
 import { fromElectronDebugger, type CdpSession } from './cdp'
 import { normalizeUrl } from './urls'
 
@@ -139,10 +139,37 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
   // The toolbar is part of the app: it never navigates or opens windows itself.
   toolbar.setWindowOpenHandler(() => ({ action: 'deny' }))
   toolbar.on('will-navigate', (e) => e.preventDefault())
-  page.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) void page.loadURL(url).catch(() => undefined) // keep popups in the recorded window
-    return { action: 'deny' }
-  })
+  // Tabs and popups the page opens get windows of their own, like a sign-in window, and are recorded there.
+  const popups = new Set<BrowserWindow>()
+  const tabListeners: ((tab: BrowserTab) => void)[] = []
+  const allowPopups = (opener: WebContents): void => {
+    opener.setWindowOpenHandler(({ url }) =>
+      /^(https?:|about:blank$)/i.test(url)
+        ? { action: 'allow', overrideBrowserWindowOptions: { show: !headless, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } } }
+        : { action: 'deny' }
+    )
+    opener.on('did-create-window', (popup) => {
+      const openedAt = Date.now()
+      const contents = popup.webContents
+      popups.add(popup)
+      allowPopups(contents)
+      const closed = once()
+      popup.on('closed', () => {
+        popups.delete(popup)
+        closed.fire()
+      })
+      const known = { openedAt, id: contents, ...(opener !== page ? { openerId: opener } : {}) }
+      let tab: BrowserTab
+      try {
+        contents.debugger.attach('1.3')
+        tab = { session: windowSession(popup, contents), onClosed: closed.on, ...known }
+      } catch {
+        tab = { ...closedTab(), ...known } // closed already; it still takes its number, as it will on replay
+      }
+      tabListeners.forEach((l) => l(tab))
+    })
+  }
+  allowPopups(page)
   const onKey = (e: Electron.Event, input: Electron.Input): void => {
     const action = shortcut(input)
     if (!action) return
@@ -163,6 +190,7 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
   win.on('closed', () => {
     browsers.delete(toolbar.id)
     if (!page.isDestroyed()) page.close()
+    popups.forEach((p) => p.isDestroyed() || p.close())
     closedListeners.forEach((l) => l())
   })
 
@@ -172,9 +200,21 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
 
   page.debugger.attach('1.3')
   await page.loadURL('about:blank')
+  return {
+    session: windowSession(win, page),
+    onClosed: (l) => void closedListeners.push(l),
+    onNewTab: (l) => void tabListeners.push(l),
+    onUserNavigation: (l) => void navListeners.push(l),
+    close: async () => {
+      if (!win.isDestroyed()) win.close()
+    }
+  }
+}
+
+/** CDP for a page shown in `win`. Bringing the page to the front means focusing its window, if it's shown. */
+function windowSession(win: BrowserWindow, page: WebContents): CdpSession {
   const cdp = fromElectronDebugger(page.debugger)
-  const session: CdpSession = {
-    // The page is a view inside the window, so bringing it to the front means showing and focusing the window.
+  return {
     send: (method, params) => {
       if (method !== 'Page.bringToFront') return cdp.send(method, params)
       if (!win.isDestroyed() && win.isVisible()) {
@@ -184,13 +224,5 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
       return Promise.resolve({} as never)
     },
     on: cdp.on
-  }
-  return {
-    session,
-    onClosed: (l) => void closedListeners.push(l),
-    onUserNavigation: (l) => void navListeners.push(l),
-    close: async () => {
-      if (!win.isDestroyed()) win.close()
-    }
   }
 }
