@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MemoryVault } from '../src/main/secrets'
+import { validateEdit } from '../src/main/controller'
 import { Store } from '../src/main/store'
 import { HISTORY_LIMIT } from '../src/shared/replays'
 import type { PastReplay, NetworkEntry, Report, Step, TestCase } from '../src/shared/types'
@@ -101,6 +102,24 @@ describe('replay history', () => {
     await store.saveReplay(test.id, test, pass)
     expect((await store.editTest(test.id, { name: 'Renamed', startUrl: test.startUrl, browser: test.browser, steps: test.steps })).replays).toEqual([last, pass])
     expect((await store.getTest(test.id)).replays).toEqual([last, pass])
+  })
+
+  it('keeps it through a rename in the editor, which rebuilds each recorded step in its own field order', async () => {
+    // as the recorder writes steps: `at` and backups before the action's own fields
+    const recorded: TestCase = {
+      ...test,
+      steps: [
+        { at: 0, type: 'navigate', url: 'https://example.com/' },
+        { at: 1, fallbacks: [{ kind: 'text', tag: 'input', text: 'Name' }], type: 'fill', selector: '#name', value: 'Ada' },
+        { at: 2, type: 'click', selector: '#buy', text: 'Buy' }
+      ] as Step[]
+    }
+    await store.saveTest(recorded)
+    await store.saveReplay(test.id, recorded, pass)
+    const edit = validateEdit({ name: 'Renamed', startUrl: 'https://example.com/', browser: recorded.browser, steps: recorded.steps })
+    expect(JSON.stringify(edit.steps)).not.toBe(JSON.stringify(recorded.steps))
+    expect((await store.editTest(test.id, edit)).replays).toEqual([pass])
+    expect((await store.getTest(test.id)).replays).toEqual([pass])
   })
 
   it('skips a result for steps or a browser the test no longer has, or a deleted test', async () => {

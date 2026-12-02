@@ -757,7 +757,15 @@ function sameRun(a: RunFields, b: RunFields): boolean {
     a.browser === b.browser &&
     !!a.noConsoleErrors === !!b.noConsoleErrors &&
     a.startState === b.startState &&
-    JSON.stringify(a.steps) === JSON.stringify(b.steps)
+    // The editor rebuilds each step, so its fields can come in another order than the recorder wrote them.
+    sortedJson(a.steps) === sortedJson(b.steps)
+  )
+}
+
+/** JSON with each object's keys sorted, so the same value compares equal whatever order its fields were set in. */
+function sortedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))) : v
   )
 }
 

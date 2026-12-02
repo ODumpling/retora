@@ -251,7 +251,8 @@ export function TestsView(props: {
           onState={(s) => void (editorState.current = s)}
           onClose={() => void leaveEditor()}
           onSaved={async (t) => {
-            setResults((prev) => ({ ...prev, [t.id]: null })) // the last result was for the old steps
+            // The last result is the saved one, or gone if the edit changed what a replay runs.
+            setResults((prev) => ({ ...prev, [t.id]: t.replays?.at(-1) ?? null }))
             editorState.current = { dirty: false, saving: false }
             setEditing(null)
             await onChange()

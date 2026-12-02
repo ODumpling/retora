@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { flakiness, HISTORY_LIMIT, isFlaky } from '../../../shared/replays'
+import { stepList } from '../../../shared/steps'
 import type { PastReplay, ReportSummary, TestCase } from '../../../shared/types'
 import { api, formatDate, plural } from '@/lib/app'
 import { cn } from '@/lib/utils'
@@ -12,6 +13,13 @@ export const RECENT = 10
 
 /** How a replay went, in a few words. */
 const replayLabel = (r: PastReplay): string => `${r.ok ? 'Passed' : 'Failed'}${r.env ? ` on ${r.env}` : ''} · ${formatDate(r.at)}`
+
+/** Whether a replay passed or where it failed, and any step it retried, as the Tests tab says it. */
+function outcome(r: PastReplay): string {
+  if (r.ok) return `Passed${r.retried?.length ? ` after retrying ${stepList(r.retried)}` : ''}`
+  if (r.failedStepIndex === undefined) return 'Failed'
+  return `Failed at step ${r.failedStepIndex + 1}${r.retried?.includes(r.failedStepIndex) ? ' after a retry' : ''}`
+}
 
 /** How often the recent replays changed between pass and fail, in words. */
 const flipsText = (f: { flips: number; chances: number }): string =>
@@ -97,17 +105,23 @@ export function TestHistory(props: { test: TestCase; reports: ReportSummary[]; o
                 <span className={cn('size-2 shrink-0 rounded-full', r.ok ? 'bg-success' : 'bg-destructive')} aria-hidden />
                 <div className="min-w-0 flex-1">
                   <div className={cn('font-semibold', r.ok ? 'text-success' : 'text-destructive')}>
-                    {r.ok ? 'Passed' : `Failed${r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}` : ''}`}
+                    {outcome(r)}
                     <span className="font-normal text-muted-foreground">
                       {r.env ? ` on ${r.env}` : ''}
                       {r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}
                     </span>
                   </div>
-                  {!r.ok && r.error && <div className="truncate text-[12.5px] text-muted-foreground">{r.error}</div>}
+                  {!r.ok && r.error && <div className="text-[12.5px] break-words text-muted-foreground">{r.error}</div>}
                 </div>
                 <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatDate(r.at)}</span>
                 {r.reportId && props.reports.some((p) => p.id === r.reportId) ? (
-                  <Button variant="link" size="xs" className="h-auto shrink-0 py-0" onClick={() => api.invoke('reports:open', r.reportId)}>
+                  <Button
+                    variant="link"
+                    size="xs"
+                    className="h-auto shrink-0 py-0"
+                    aria-label={`Open report from ${formatDate(r.at)}`}
+                    onClick={() => api.invoke('reports:open', r.reportId)}
+                  >
                     Open report
                   </Button>
                 ) : null}

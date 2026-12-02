@@ -1131,6 +1131,14 @@ it('shows each test’s replay history after a restart, and marks flaky tests', 
   await expect(ui.getByText('Flaky', { exact: true }).count()).resolves.toBe(0)
   await tree('All tests').click()
 
+  // renaming a recorded test in the editor keeps its history and its last result
+  await row('Order as Grace').getByRole('button', { name: 'Edit' }).click()
+  await ui.getByLabel('Test name').fill('Order as Grace, renamed')
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row('Order as Grace, renamed').getByRole('img', { name: '3 replays, oldest first: passed, failed, passed' }).waitFor()
+  await row('Order as Grace, renamed').getByText('Flaky', { exact: true }).waitFor()
+  await row('Order as Grace, renamed').locator('.ok:has-text("Passed")').waitFor()
+
   // with its report deleted, the result stays but doesn't link to it
   await nav('Reports').click()
   await ui.getByRole('button', { name: 'Delete report for Order as Ada' }).click()
