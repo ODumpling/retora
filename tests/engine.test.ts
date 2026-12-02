@@ -3612,6 +3612,23 @@ describe('record → judge → replay in Chrome', () => {
     expect(await c.replayTest(id)).toMatchObject({ ok: true, checks: { passed: 2, total: 2 } })
     expect((await store.getTest(id)).steps[2]).toMatchObject({ ignore: [{ x: 0, y: 0, width: 60, height: 40 }] })
 
+    // the badge narrows to 50px: the report outlines only what the run left out (the 50×40 both pictures have), and
+    // accepting the narrower picture cuts the region to it
+    site.look.width = 50
+    const narrower = await c.replayTest(id)
+    expect(narrower).toMatchObject({ ok: false, failedStepIndex: 2 })
+    expect(narrower.error).toContain('The picture is 50×40 pixels, but the baseline is 120×40.')
+    const narrowHtml = await readFile(join(dir, 'reports', narrower.reportId!, 'report.html'), 'utf8')
+    const outlines = (label: string) => new RegExp(`alt="${label} picture, step 3, 1 region outlined as ignored" src="[^"]+">(<span class="ign" style="([^"]+)")`).exec(narrowHtml)?.[2]
+    expect(outlines('Baseline')).toBe('left:0%;top:0%;width:41.6667%;height:100%')
+    expect(outlines('Actual')).toBe('left:0%;top:0%;width:100%;height:100%')
+    expect(outlines('Difference')).toBe('left:0%;top:0%;width:41.6667%;height:100%')
+    await c.acceptBaseline(narrower.reportId!, 2)
+    expect((await store.getTest(id)).steps[2]).toMatchObject({ ignore: [{ x: 0, y: 0, width: 50, height: 40 }] })
+    expect((await store.getTest(id)).name).toBe('Changing badge')
+    expect(await c.replayTest(id)).toMatchObject({ ok: true })
+    site.look.width = 120
+
     // without its regions, the page's check sees the badge changed
     const saved = await store.getTest(id)
     const withRegions = (ignore: unknown) => ({ ...saved, steps: saved.steps.map((s, i) => (i === 1 ? { ...s, ignore } : s)) as Step[] })
@@ -3621,16 +3638,29 @@ describe('record → judge → replay in Chrome', () => {
     const unmasked = await c.replayTest(id)
     expect(unmasked).toMatchObject({ ok: false, failedStepIndex: 1 })
     expect(unmasked.error).toMatch(/^Expected the page to look like its baseline screenshot\. [\d.]+% of pixels differ from the baseline, more than the 0% allowed\.$/)
-    // an edit draws them again, cut to the picture; one off the picture is refused
-    await c.updateTest(id, withRegions([{ ...around, width: 5000 }]))
+    // an edit draws them again, cut to the picture; one off the picture goes
+    await c.updateTest(id, withRegions([{ ...around, width: 5000 }, { x: 0, y: 800, width: 1, height: 1 }]))
     expect((await store.getTest(id)).steps[1]).toMatchObject({ ignore: [{ ...around, width: 1280 - around.x }] })
-    await expect(c.updateTest(id, withRegions([{ x: 0, y: 800, width: 1, height: 1 }]))).rejects.toThrow('Step 2: Ignored region 1 is outside the picture.')
     await expect(c.updateTest(id, withRegions([{ x: 0, y: 0, width: 0, height: 1 }]))).rejects.toThrow('Step 2: Ignored region 1 isn’t a rectangle on the picture.')
-    expect((await c.replayTest(id)).failedStepIndex).toBe(2) // the page passes again; the badge's right half is green
+    expect((await c.replayTest(id)).failedStepIndex).toBe(2) // the page passes again; the badge is wider than its baseline
     // the editor reads the baseline to draw on
     expect(await c.baselinePicture(id, saved.steps[1].type === 'screenshot' ? saved.steps[1].baseline : '')).toMatchObject({ width: 1280, height: 800 })
     expect(await c.baselinePicture(id, 'missing')).toBeNull()
     expect(await c.baselinePicture(id, '../x')).toBeNull()
+
+    // a smaller baseline, accepted since the regions were drawn: an edit cuts them to it, drops one wholly off it, and
+    // still saves; replays skip what's off the picture meanwhile
+    const badgeBaseline = saved.steps[2].type === 'screenshot' ? saved.steps[2].baseline : ''
+    await store.saveBaseline(id, badgeBaseline, PNG.sync.write(new PNG({ width: 50, height: 20 })))
+    const now = await store.getTest(id)
+    await c.updateTest(id, {
+      ...now,
+      name: 'Changing badge, renamed',
+      steps: now.steps.map((s, i) => (i === 2 ? { ...s, ignore: [{ x: 0, y: 0, width: 60, height: 40 }, { x: 55, y: 0, width: 5, height: 5 }] } : s)) as Step[]
+    })
+    expect((await store.getTest(id)).steps[2]).toMatchObject({ ignore: [{ x: 0, y: 0, width: 50, height: 20 }] })
+    await c.updateTest(id, { ...now, steps: now.steps.map((s, i) => (i === 2 ? { ...s, ignore: [{ x: 55, y: 0, width: 5, height: 5 }] } : s)) as Step[] })
+    expect((await store.getTest(id)).steps[2]).not.toHaveProperty('ignore')
     site.look.color = '#0891b2'
   }, 180_000)
   it('pictures only what shows of an element a scrolling box clips, and hides scrollbars while it does', async () => {

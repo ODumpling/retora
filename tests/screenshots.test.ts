@@ -1,7 +1,9 @@
 import { PNG } from 'pngjs'
 import { describe, expect, it } from 'vitest'
+import { validateEdit } from '../src/main/controller'
 import { compareShots, readPng } from '../src/main/screenshot'
 import { clipRegion, MAX_REGIONS, shotSummary, validRegions } from '../src/shared/screenshots'
+import type { Step, TestEdit } from '../src/shared/types'
 
 /** A PNG of `w` × `h` pixels painted by `paint`. */
 const png = (w: number, h: number, paint: (x: number, y: number) => [number, number, number]): Buffer => {
@@ -85,5 +87,25 @@ describe('ignored regions of a screenshot check', () => {
     expect(shotSummary({ selector: 'body', threshold: 0, ignore: Array(2).fill({ x: 0, y: 0, width: 1, height: 1 }) })).toBe(
       'the page looks like its baseline screenshot (up to 0% different, 2 regions ignored)'
     )
+  })
+
+  it('checks the regions an edit sends, and leaves none as no list', () => {
+    const edit = (ignore: unknown): TestEdit => ({
+      name: 'Badge',
+      startUrl: 'https://farm.example/',
+      browser: 'chrome',
+      steps: [
+        { type: 'navigate', url: 'https://farm.example/', at: 1 },
+        { type: 'screenshot', selector: '#badge', baseline: 'b1', viewport: { width: 1280, height: 800, scale: 1 }, threshold: 0.01, ignore, at: 2 } as Step
+      ]
+    })
+    const shot = (ignore: unknown): Step => validateEdit(edit(ignore)).steps[1]
+    expect(shot([{ x: 1, y: 2, width: 3, height: 4 }])).toMatchObject({ ignore: [{ x: 1, y: 2, width: 3, height: 4 }] })
+    expect(shot(undefined)).not.toHaveProperty('ignore')
+    expect(shot([])).not.toHaveProperty('ignore')
+    expect(() => shot('all')).toThrow('Step 2: The ignored regions aren’t a list.')
+    expect(() => shot([{ x: -1, y: 0, width: 1, height: 1 }])).toThrow('Step 2: Ignored region 1 isn’t a rectangle on the picture.')
+    expect(() => shot([{ x: 0, y: 0, width: 1.5, height: 1 }])).toThrow('Step 2: Ignored region 1 isn’t a rectangle on the picture.')
+    expect(() => shot(Array(MAX_REGIONS + 1).fill({ x: 0, y: 0, width: 1, height: 1 }))).toThrow(`Step 2: Ignore at most ${MAX_REGIONS} regions.`)
   })
 })

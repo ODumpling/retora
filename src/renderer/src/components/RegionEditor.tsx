@@ -7,8 +7,7 @@ import { Button } from '@/components/ui/button'
 
 /** How far (CSS px) a drag must go before it draws a region, so a click on the picture doesn't. */
 const MIN_DRAG = 3
-/** Pictures shown at most this tall; small ones are shown at twice their size, to draw on precisely. */
-const MAX_HEIGHT = 256
+/** Small pictures are shown at twice their size, to draw on precisely; a tall one scrolls rather than shrinks. */
 const SMALL = 160
 
 /**
@@ -38,7 +37,7 @@ export function RegionEditor({
   const picture = useRef<HTMLImageElement>(null)
   /** The region being drawn: where the drag started and where the pointer is, in the picture's pixels and on screen. */
   const [draft, setDraft] = useState<{ from: Point; to: Point; start: { x: number; y: number }; moved: boolean } | null>(null)
-  const zoom = Math.min(width < SMALL && height < SMALL ? 2 : 1, MAX_HEIGHT / height)
+  const zoom = width < SMALL && height < SMALL ? 2 : 1
   const full = regions.length >= MAX_REGIONS
 
   /** The picture pixel under the pointer, kept inside the picture. */
@@ -54,46 +53,48 @@ export function RegionEditor({
 
   return (
     <div className={cn('flex flex-col gap-1.5', className)}>
-      <div
-        className={cn('relative w-fit max-w-full self-start overflow-hidden rounded border bg-card select-none', !disabled && !full && 'cursor-crosshair touch-none')}
-        onPointerDown={(e) => {
-          if (disabled || full || e.button !== 0) return
-          e.preventDefault()
-          e.currentTarget.setPointerCapture(e.pointerId)
-          const p = at(e)
-          setDraft({ from: p, to: p, start: { x: e.clientX, y: e.clientY }, moved: false })
-        }}
-        onPointerMove={(e) => {
-          if (!draft) return
-          const moved = draft.moved || Math.hypot(e.clientX - draft.start.x, e.clientY - draft.start.y) >= MIN_DRAG
-          setDraft({ ...draft, to: at(e), moved })
-        }}
-        onPointerUp={(e) => {
-          if (!draft) return
-          setDraft(null)
-          // Where the pointer let go, which a last move may not have reported.
-          if (!draft.moved && Math.hypot(e.clientX - draft.start.x, e.clientY - draft.start.y) < MIN_DRAG) return
-          const r = clipRegion(rectOf(draft.from, at(e)), { width, height })
-          if (r) onChange([...regions, r])
-        }}
-        onPointerCancel={() => setDraft(null)}
-        onLostPointerCapture={() => setDraft(null)}
-      >
-        <img
-          ref={picture}
-          src={`data:image/png;base64,${image}`}
-          alt={alt}
-          draggable={false}
-          className="block h-auto max-w-full"
-          // Sized before it loads, so it can be drawn on straight away.
-          style={{ width: width * zoom, aspectRatio: `${width} / ${height}` }}
-        />
-        {regions.map((r, i) => (
-          <span key={i} className="shot-region pointer-events-none absolute" style={place(r)} aria-hidden="true">
-            <span className="absolute top-0 left-0 bg-[#2563eb] px-1 font-mono text-[10px] leading-4 text-white">{i + 1}</span>
-          </span>
-        ))}
-        {drawn && <span className="shot-region pointer-events-none absolute" style={place(drawn)} aria-hidden="true" />}
+      <div className="max-h-96 max-w-full self-start overflow-auto rounded border bg-card">
+        <div
+          className={cn('relative w-fit max-w-full select-none', !disabled && !full && 'cursor-crosshair touch-none')}
+          onPointerDown={(e) => {
+            if (disabled || full || e.button !== 0) return
+            e.preventDefault()
+            e.currentTarget.setPointerCapture(e.pointerId)
+            const p = at(e)
+            setDraft({ from: p, to: p, start: { x: e.clientX, y: e.clientY }, moved: false })
+          }}
+          onPointerMove={(e) => {
+            if (!draft) return
+            const moved = draft.moved || Math.hypot(e.clientX - draft.start.x, e.clientY - draft.start.y) >= MIN_DRAG
+            setDraft({ ...draft, to: at(e), moved })
+          }}
+          onPointerUp={(e) => {
+            if (!draft) return
+            setDraft(null)
+            // Where the pointer let go, which a last move may not have reported.
+            if (!draft.moved && Math.hypot(e.clientX - draft.start.x, e.clientY - draft.start.y) < MIN_DRAG) return
+            const r = clipRegion(rectOf(draft.from, at(e)), { width, height })
+            if (r) onChange([...regions, r])
+          }}
+          onPointerCancel={() => setDraft(null)}
+          onLostPointerCapture={() => setDraft(null)}
+        >
+          <img
+            ref={picture}
+            src={`data:image/png;base64,${image}`}
+            alt={alt}
+            draggable={false}
+            className="block h-auto max-w-full"
+            // Sized before it loads, so it can be drawn on straight away.
+            style={{ width: width * zoom, aspectRatio: `${width} / ${height}` }}
+          />
+          {regions.map((r, i) => (
+            <span key={i} className="shot-region pointer-events-none absolute" style={place(r)} aria-hidden="true">
+              <span className="absolute top-0 left-0 bg-[#2563eb] px-1 font-mono text-[10px] leading-4 text-white">{i + 1}</span>
+            </span>
+          ))}
+          {drawn && <span className="shot-region pointer-events-none absolute" style={place(drawn)} aria-hidden="true" />}
+        </div>
       </div>
       <p className="text-xs text-muted-foreground">
         {full
@@ -102,29 +103,35 @@ export function RegionEditor({
             ? 'Regions drawn on the picture are left out of the comparison.'
             : 'Drag across the picture to ignore a part of it, such as a date or an ad that changes on every run.'}
       </p>
-      {regions.length > 0 && (
-        <ul className="flex flex-wrap gap-1.5" aria-label="Ignored regions">
-          {regions.map((r, i) => (
-            <li key={i} className="flex items-center gap-1 rounded-md border border-[#2563eb]/40 bg-card py-0.5 pr-0.5 pl-2 font-mono text-xs">
-              <span>
-                {i + 1}: {r.width}×{r.height} at {r.x}, {r.y}
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={disabled}
-                aria-label={`Stop ignoring region ${i + 1}`}
-                title="Stop ignoring this region"
-                onClick={() => onChange(regions.filter((_, k) => k !== i))}
-              >
-                <X />
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <RegionList regions={regions} onChange={onChange} disabled={disabled} />
     </div>
+  )
+}
+
+/** The regions a screenshot check ignores, as text, each with a button to stop ignoring it. */
+export function RegionList({ regions, onChange, disabled = false }: { regions: ShotRegion[]; onChange: (regions: ShotRegion[]) => void; disabled?: boolean }) {
+  if (!regions.length) return null
+  return (
+    <ul className="flex flex-wrap gap-1.5" aria-label="Ignored regions">
+      {regions.map((r, i) => (
+        <li key={i} className="flex items-center gap-1 rounded-md border border-[#2563eb]/40 bg-card py-0.5 pr-0.5 pl-2 font-mono text-xs">
+          <span>
+            {i + 1}: {r.width}×{r.height} at {r.x}, {r.y}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            disabled={disabled}
+            aria-label={`Stop ignoring region ${i + 1}`}
+            title="Stop ignoring this region"
+            onClick={() => onChange(regions.filter((_, k) => k !== i))}
+          >
+            <X />
+          </Button>
+        </li>
+      ))}
+    </ul>
   )
 }
 

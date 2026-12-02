@@ -810,7 +810,9 @@ export class Controller {
     if (!isBaselineId(baseline)) return null
     const read = await this.store.readBaseline(String(testId), baseline).catch(() => undefined)
     if (!read || read.png.length < 24) return null
-    return { image: read.png.toString('base64'), ...pngSize(read.png) }
+    const size = pngSize(read.png)
+    // A picture without a size can't be drawn on.
+    return size.width > 0 && size.height > 0 ? { image: read.png.toString('base64'), ...size } : null
   }
 
   /** Makes the picture a replay took for a failed screenshot check (step `index` of the report) the test's new baseline. */

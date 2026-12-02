@@ -229,27 +229,33 @@ function shotsHtml(r: Report, index: number): string {
   const ignored = ignore.length
     ? `<p class="muted"><span class="ign-key" aria-hidden="true"></span> ${regionCount(ignore.length)} ignored: what shows there doesn’t count.</p>`
     : ''
+  // Outlined where the run left them out: where both pictures have them, if the size changed.
+  const sizes = [shots.baseline, shots.actual].flatMap((p) => (p ? (pictureSize(p) ?? []) : []))
+  const compared = sizes.length ? { width: Math.min(...sizes.map((s) => s.width)), height: Math.min(...sizes.map((s) => s.height)) } : undefined
   return `<div class="shots">${pics
-    .map(
-      ([label, data]) =>
-        `<figure><figcaption>${label}</figcaption><div class="pic"><img loading="lazy" alt="${label} picture, step ${index + 1}${ignore.length ? `, ${regionCount(ignore.length)} outlined as ignored` : ''}" src="data:image/png;base64,${esc(data)}">${regionsHtml(ignore, data!)}</div></figure>`
-    )
+    .map(([label, data]) => {
+      const outlined = compared ? regionsHtml(ignore, data!, compared) : []
+      const alt = `${label} picture, step ${index + 1}${outlined.length ? `, ${regionCount(outlined.length)} outlined as ignored` : ''}`
+      return `<figure><figcaption>${label}</figcaption><div class="pic"><img loading="lazy" alt="${alt}" src="data:image/png;base64,${esc(data)}">${outlined.join('')}</div></figure>`
+    })
     .join('')}</div>${ignored}${accept}`
 }
 
-/** Ignored regions outlined over a picture (base64 PNG), placed in percent of its size so they scale with it. */
-function regionsHtml(ignore: ShotRegion[], png: string): string {
+/**
+ * Ignored regions outlined over a picture (base64 PNG), as far as they're in `compared`, placed in percent of the
+ * picture's size so they scale with it.
+ */
+function regionsHtml(ignore: ShotRegion[], png: string, compared: { width: number; height: number }): string[] {
   const size = pictureSize(png)
-  if (!size) return ''
+  if (!size) return []
   const pct = (v: number, of: number): string => `${Math.round((v / of) * 1e6) / 1e4}%`
-  return ignore
-    .flatMap((region) => {
-      const r = clipRegion(region, size)
-      return r
-        ? [`<span class="ign" style="left:${pct(r.x, size.width)};top:${pct(r.y, size.height)};width:${pct(r.width, size.width)};height:${pct(r.height, size.height)}" title="Ignored: ${r.width}×${r.height} at ${r.x}, ${r.y}"></span>`]
-        : []
-    })
-    .join('')
+  const within = { width: Math.min(size.width, compared.width), height: Math.min(size.height, compared.height) }
+  return ignore.flatMap((region) => {
+    const r = clipRegion(region, within)
+    return r
+      ? [`<span class="ign" style="left:${pct(r.x, size.width)};top:${pct(r.y, size.height)};width:${pct(r.width, size.width)};height:${pct(r.height, size.height)}" title="Ignored: ${r.width}×${r.height} at ${r.x}, ${r.y}"></span>`]
+      : []
+  })
 }
 
 /** Width and height of a base64 PNG, from its header. */

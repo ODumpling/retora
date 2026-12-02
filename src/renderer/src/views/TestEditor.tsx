@@ -6,7 +6,7 @@ import { namesUsed } from '../../../shared/queries'
 import { frameName, runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
 import type { BrowserKind, CheckMatch, ScreenSize, ShotRegion, Step, TestCase, TestData, TestEdit, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
 import { regionCount, shotTarget, type ShotStep } from '../../../shared/screenshots'
-import { RegionEditor } from '@/components/RegionEditor'
+import { RegionEditor, RegionList } from '@/components/RegionEditor'
 import { validateScreen } from '../../../shared/screens'
 import { formatBytes } from '../../../shared/uploads'
 import { api, errorText } from '@/lib/app'
@@ -660,7 +660,7 @@ function IgnoredRegions({ testId, step, onChange }: { testId: string; step: Shot
   }, [testId, step.baseline])
   const label = <span className="text-[13px] font-semibold">Ignored regions</span>
   const shown = picture?.of === step.baseline ? picture.picture : undefined
-  if (error || picture?.picture === null) {
+  if (error || shown === null) {
     return (
       <div className="flex flex-col gap-1.5">
         {label}
@@ -668,6 +668,7 @@ function IgnoredRegions({ testId, step, onChange }: { testId: string; step: Shot
           {error || 'The baseline picture is missing, so no regions can be drawn on it.'}
           {step.ignore?.length ? ` The check ignores ${regionCount(step.ignore.length)}.` : ''}
         </p>
+        <RegionList regions={step.ignore ?? []} onChange={onChange} />
       </div>
     )
   }
@@ -684,9 +685,12 @@ function IgnoredRegions({ testId, step, onChange }: { testId: string; step: Shot
           onChange={onChange}
         />
       ) : (
-        <p className="text-xs text-muted-foreground" role="status">
-          Reading the baseline picture…
-        </p>
+        <>
+          <p className="text-xs text-muted-foreground" role="status">
+            Reading the baseline picture…
+          </p>
+          <RegionList regions={step.ignore ?? []} onChange={onChange} />
+        </>
       )}
     </div>
   )

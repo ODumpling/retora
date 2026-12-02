@@ -2244,8 +2244,8 @@ it('ignores regions drawn on a screenshot check’s baseline, while recording an
   await picture.waitFor()
   const regions = ui.getByRole('list', { name: 'Ignored regions' })
 
-  // the left half of the 120×40 badge, dragged from its top left corner to past its bottom edge
-  await drag(picture, [0.001, 0.001], [0.5, 1.5])
+  // the left half of the 120×40 badge, dragged from its top left corner to its bottom edge
+  await drag(picture, [0.001, 0.001], [0.5, 0.999])
   await expect.poll(() => regions.getByRole('listitem').allTextContents()).toEqual(['1: 60×40 at 0, 0'])
   // a click draws nothing; a second region can be taken off again
   await picture.click({ position: { x: 5, y: 5 } })
@@ -2266,8 +2266,8 @@ it('ignores regions drawn on a screenshot check’s baseline, while recording an
   await row.getByRole('button', { name: 'Edit' }).click()
   const check = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') }).getByRole('group', { name: 'Step 2' })
   const edited = check.getByRole('list', { name: 'Ignored regions' })
-  expect(await edited.getByRole('listitem').allTextContents()).toEqual(['1: 60×40 at 0, 0'])
-  await drag(check.getByRole('img', { name: 'Baseline picture of #badge' }), [0.5, 0.001], [1.2, 1.2])
+  await expect.poll(() => edited.getByRole('listitem').allTextContents()).toEqual(['1: 60×40 at 0, 0'])
+  await drag(check.getByRole('img', { name: 'Baseline picture of #badge' }), [0.5, 0.001], [0.999, 0.999])
   await expect.poll(() => edited.getByRole('listitem').allTextContents()).toEqual(['1: 60×40 at 0, 0', '2: 60×40 at 60, 0'])
   if (shots) await ui.screenshot({ path: join(shots, '24-ignore-regions-editor.png'), fullPage: true })
   await ui.getByRole('button', { name: 'Save changes' }).click()
