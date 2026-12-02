@@ -1059,6 +1059,13 @@ it('tags tests, filters the list by tag, and runs every test with a tag', async 
   await expect.poll(() => rows.allTextContents()).toEqual(expect.arrayContaining([expect.stringContaining('Order as Grace'), expect.stringContaining('Flaky page')]))
   await tree('All tests').click()
   await expect.poll(() => ui.getByLabel('Tag', { exact: true }).textContent()).toBe('Any or none')
+  // a long tag shrinks to fit its row, short of the test's buttons
+  await setTags('Add an egg to the basket', 'smoke, checkout-regression-europe-mobile-safari')
+  const egg = rows.filter({ hasText: 'Add an egg to the basket' })
+  const chip = await egg.getByRole('listitem').filter({ hasText: 'checkout-regression' }).boundingBox()
+  const replay = await egg.getByRole('button', { name: 'Replay', exact: true }).boundingBox()
+  expect(chip!.x + chip!.width).toBeLessThanOrEqual(replay!.x)
+  if (shots) await ui.screenshot({ path: join(shots, '25a-long-tag.png') })
   await setTags('Add an egg to the basket', '')
   await ui.getByLabel('Tag', { exact: true }).waitFor({ state: 'detached' })
 })

@@ -65,6 +65,8 @@ interface SuiteRun extends PoolProgress {
 }
 /** The tag filter value showing tests with any tags or none. No tag has a comma, so none can be this. */
 const ANY_TAG = ','
+/** Starts the id of a run by tag, which no suite or group id does. */
+const TAG_RUN = 'tag:'
 
 export function TestsView(props: {
   suites: TestSuite[]
@@ -243,6 +245,8 @@ export function TestsView(props: {
   /** Whether a test's selectors are being updated; until the list shows them, editing it would start from the old ones. */
   const [updatingSelectors, setUpdatingSelectors] = useState(false)
   const scheduled = props.scheduledRun
+  /** Whether a run by tag is under way. */
+  const tagRunning = suiteRun?.runId.startsWith(TAG_RUN) ?? false
   const busy = running.size > 0 || suiteRun !== null || scheduled !== null || savingRetry || updatingSelectors
 
   const act = async (fn: () => Promise<unknown>): Promise<void> => {
@@ -304,8 +308,9 @@ export function TestsView(props: {
             {t.tags?.length ? (
               <span role="list" className="flex min-w-0 flex-wrap gap-1" aria-label={`Tags of ${t.name}`}>
                 {t.tags.map((x) => (
-                  <Badge key={x} role="listitem" variant="muted">
-                    {x}
+                  // A long tag shrinks to fit the row, with its full text on hover.
+                  <Badge key={x} role="listitem" variant="muted" className="max-w-full min-w-0 shrink" title={x}>
+                    <span className="truncate">{x}</span>
                   </Badge>
                 ))}
               </span>
@@ -386,8 +391,8 @@ export function TestsView(props: {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
               <DropdownMenuItem onSelect={() => setRenaming({ id: t.id, name: t.name })}>Rename…</DropdownMenuItem>
-              {/* Not while a run is under way: a run by tag would lose the tag it's showing. */}
-              <DropdownMenuItem disabled={suiteRun !== null} onSelect={() => setTagging({ id: t.id, name: t.name, text: (t.tags ?? []).join(', ') })}>
+              {/* Not during a run by tag, which would lose the tag it's showing. */}
+              <DropdownMenuItem disabled={tagRunning} onSelect={() => setTagging({ id: t.id, name: t.name, text: (t.tags ?? []).join(', ') })}>
                 Tags…
               </DropdownMenuItem>
               {suites.length > 0 && (
@@ -491,7 +496,7 @@ export function TestsView(props: {
   const viewed = viewing ? tests.find((t) => t.id === viewing) : undefined
   /** The tests on this page, in the order they're listed. */
   const pageTests = found ? (found.group ? inGroup(found.group.id) : inSuite(found.suite)) : scope.kind === 'none' ? noSuite : [...suites.flatMap(inSuite), ...noSuite]
-  const tagRunId = `tag:${found ? (found.group?.id ?? found.suite.id) : scope.kind}:${tag}`
+  const tagRunId = `${TAG_RUN}${found ? (found.group?.id ?? found.suite.id) : scope.kind}:${tag}`
   const tagBar = allTags.length > 0 && (
     <TagBar
       tags={allTags}
@@ -499,8 +504,8 @@ export function TestsView(props: {
       onPick={setTagFilter}
       count={tag === null ? 0 : tagged(pageTests).length}
       busy={busy}
-      // The pick stays while any run is under way, so a run by tag keeps showing with its Stop button.
-      locked={suiteRun !== null}
+      // The pick stays during a run by tag, so it keeps showing with its Stop button.
+      locked={tagRunning}
       run={suiteRun?.runId === tagRunId ? suiteRun : null}
       result={tag === null ? undefined : suiteResults[tagRunId]}
       // On a suite or group page, as many at once as the suite allows, on its picked environment; elsewhere one at a time,
