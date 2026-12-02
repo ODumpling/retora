@@ -352,9 +352,13 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
   }
   new MutationObserver((records) => {
     const at = now()
+    // A node removed and added again in one go was moved (say, by moveBefore() or a list reordering), not shown.
+    const removed = new Set<Node>()
+    for (const r of records) r.removedNodes.forEach((n) => removed.add(n))
     for (const r of records) {
       if (r.type === 'childList') {
         r.addedNodes.forEach((n) => {
+          if (removed.has(n)) return
           addedAt.set(n, at)
           changedAt.set(n, at)
         })
