@@ -412,7 +412,8 @@ export class Controller {
       const failedStepIndex = err instanceof StepError ? err.stepIndex : undefined
       const error = (err as Error).message
       const afterRetry = failedStepIndex !== undefined && retries.has(failedStepIndex) ? ' after a retry' : ''
-      const saved = await report({
+      // A report that can't be saved doesn't hide the failure; the result then has no report.
+      const reportId = await report({
         qaNote:
           failedStepIndex !== undefined
             ? `Automated replay${against} failed at step ${failedStepIndex + 1}${afterRetry}: ${error}`
@@ -420,8 +421,9 @@ export class Controller {
         failedStepIndex,
         error
       })
-      await this.store.saveReport(saved)
-      return { ok: false, error, failedStepIndex, ...retried(), reportId: saved.id, ...(totalChecks ? { checks: checks() } : {}) }
+        .then(async (r) => (await this.store.saveReport(r), r.id))
+        .catch(() => undefined)
+      return { ok: false, error, failedStepIndex, ...retried(), ...(reportId ? { reportId } : {}), ...(totalChecks ? { checks: checks() } : {}) }
     } finally {
       this.replaying = false
       await handle?.close()

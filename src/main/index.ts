@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { writeSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, TestEdit, TestPlace } from '../shared/types'
@@ -20,14 +21,25 @@ if (cli) {
   // Output piped to a reader that quits early (`| head -1`) must not crash the app into an error dialog that
   // never closes, and nor must any other error: with nobody at the screen, the command has to exit.
   for (const stream of [process.stdout, process.stderr]) stream.on('error', () => undefined)
-  const crash = (err: unknown): void => {
-    process.stderr.write(`${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`)
-    app.exit(2)
-  }
   process.on('uncaughtException', crash)
-  process.on('unhandledRejection', crash)
+  // A stray rejection (such as a hidden window's page load cut short) doesn't decide the result; it's only logged.
+  process.on('unhandledRejection', (err) => void process.stderr.write(`${describe(err)}\n`))
   // No Dock icon for the run; hidden before the app is ready, so it doesn't flash.
   app.dock?.hide()
+}
+
+/** Ends the command with exit code 2 after an error it couldn't handle. */
+function crash(err: unknown): void {
+  // Written at once: app.exit doesn't wait for a pipe to take queued output.
+  try {
+    writeSync(2, `${describe(err)}\n`)
+  } catch {
+    // stderr is closed; the exit code still says it failed.
+  }
+  app.exit(2)
+}
+function describe(err: unknown): string {
+  return err instanceof Error ? (err.stack ?? err.message) : String(err)
 }
 
 const emit = (channel: string, payload?: unknown): void => mainWindow?.webContents.send(channel, payload)
@@ -111,7 +123,7 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (!mainWindow) createWindow()
   })
-})
+}).catch((err) => (cli ? crash(err) : Promise.reject(err)))
 
 app.on('window-all-closed', () => {
   // From the command line, the app exits once the replay is done, not when its hidden browser closes.

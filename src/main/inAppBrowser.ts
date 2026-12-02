@@ -166,8 +166,9 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
     closedListeners.forEach((l) => l())
   })
 
-  if (process.env.ELECTRON_RENDERER_URL) void toolbar.loadURL(`${process.env.ELECTRON_RENDERER_URL}/toolbar.html`)
-  else void toolbar.loadFile(join(__dirname, '../renderer/toolbar.html'))
+  // A load cut short by closing the browser isn't an error.
+  if (process.env.ELECTRON_RENDERER_URL) toolbar.loadURL(`${process.env.ELECTRON_RENDERER_URL}/toolbar.html`).catch(() => undefined)
+  else toolbar.loadFile(join(__dirname, '../renderer/toolbar.html')).catch(() => undefined)
 
   page.debugger.attach('1.3')
   await page.loadURL('about:blank')

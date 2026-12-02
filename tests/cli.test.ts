@@ -24,6 +24,12 @@ describe('parseCliArgs', () => {
     expect(parseCliArgs(['run', 'Buy', 'a', 'mug'])).toEqual({ command: 'run', test: 'Buy a mug', options: [] })
     expect(parseCliArgs(['run'])).toEqual({ command: 'run', test: '', options: [] })
   })
+  it('asks for help with -h or --help', () => {
+    expect(parseCliArgs(['--help'])).toEqual({ command: 'help' })
+    expect(parseCliArgs(['.', '-h'], true)).toEqual({ command: 'help' })
+    expect(parseCliArgs(['run', '-h'])).toEqual({ command: 'help' })
+    expect(parseCliArgs(['run', '--', '-h'])).toEqual({ command: 'run', test: '-h', options: [] })
+  })
   it('reads any other first word as a command, not the app path', () => {
     expect(parseCliArgs(['rnu', 'Buy a mug'])).toEqual({ command: 'unknown', word: 'rnu' })
     expect(parseCliArgs(['.', 'rnu'], true)).toEqual({ command: 'unknown', word: 'rnu' })
@@ -31,7 +37,7 @@ describe('parseCliArgs', () => {
   })
   it('keeps options after run apart from the test, up to --', () => {
     expect(parseCliArgs(['run', '--suite', 'Farm', 'Buy - a mug'])).toEqual({ command: 'run', test: 'Farm Buy - a mug', options: ['--suite'] })
-    expect(parseCliArgs(['run', '-h', 'Buy a mug'])).toEqual({ command: 'run', test: 'Buy a mug', options: ['-h'] })
+    expect(parseCliArgs(['run', '-x', 'Buy a mug'])).toEqual({ command: 'run', test: 'Buy a mug', options: ['-x'] })
     expect(parseCliArgs(['run', '--', '--Buy', '-', 'a mug'])).toEqual({ command: 'run', test: '--Buy - a mug', options: [] })
   })
 })
@@ -104,6 +110,12 @@ describe('runCli', () => {
     const r = await run('a1', { ok: false, error: 'Expected #pw to be empty, but it showed “hunter 2”.', failedStepIndex: 1 }, [], saved)
     expect(r.out[1]).toBe('Failed at step 2: Expected #pw to be empty, but it showed “••••••”.')
   })
+  it('prints the usage for help and exits 0', async () => {
+    const out: string[] = []
+    const deps = { listTests: async () => [], replayTest: async () => ({ ok: true }), reportPath: (id: string) => id, out: (l: string) => out.push(l), err: () => undefined }
+    expect(await runCli({ command: 'help' }, deps)).toBe(0)
+    expect(out).toEqual([USAGE])
+  })
   it('exits 2 for an unknown command', async () => {
     const out: string[] = []
     const err: string[] = []
@@ -118,10 +130,16 @@ describe('runCli', () => {
     expect(await run('Nope', { ok: true })).toMatchObject({ code: 2, err: ['No saved test is named “Nope” or has that id.'], replayed: [] })
     expect(await run('', { ok: true })).toMatchObject({ code: 2, err: [USAGE], replayed: [] })
   })
-  it('exits 2 when the replay cannot start', async () => {
-    expect(await run('Buy a mug', new Error('A replay is already running.'))).toMatchObject({
+  it('exits 1 and says so when a failed run has no report', async () => {
+    expect(await run('Buy a mug', { ok: false, error: 'Gone', failedStepIndex: 0 })).toMatchObject({
+      code: 1,
+      err: ['Its report could not be saved.']
+    })
+  })
+  it('exits 2 when the test cannot be read', async () => {
+    expect(await run('Buy a mug', new Error('EACCES: permission denied'))).toMatchObject({
       code: 2,
-      err: ['Could not replay “Buy a mug”: A replay is already running.']
+      err: ['Could not replay “Buy a mug”: EACCES: permission denied']
     })
   })
 })

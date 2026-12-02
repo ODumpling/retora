@@ -11,8 +11,8 @@ let site: Awaited<ReturnType<typeof startFixture>>
 let dataDir: string
 
 /** Runs the app with `args` and returns its exit code and output. `pipedTo` runs it as `retora … | pipedTo` in bash. */
-function retora(args: string[], { pipedTo }: { pipedTo?: string } = {}): Promise<{ code: number | null; out: string; err: string }> {
-  const env: NodeJS.ProcessEnv = { ...process.env, RETORA_DATA_DIR: dataDir }
+function retora(args: string[], { pipedTo, data = dataDir }: { pipedTo?: string; data?: string } = {}): Promise<{ code: number | null; out: string; err: string }> {
+  const env: NodeJS.ProcessEnv = { ...process.env, RETORA_DATA_DIR: data }
   delete env.ELECTRON_RUN_AS_NODE
   const electron = require('electron') as unknown as string
   const child = pipedTo
@@ -28,7 +28,7 @@ function retora(args: string[], { pipedTo }: { pipedTo?: string } = {}): Promise
   })
 }
 
-async function saveTest(id: string, name: string, browser: BrowserKind): Promise<void> {
+async function saveTest(id: string, name: string, browser: BrowserKind, data = dataDir): Promise<void> {
   const shop = `${site.url}shop`
   const test: TestCase = {
     id,
@@ -42,8 +42,8 @@ async function saveTest(id: string, name: string, browser: BrowserKind): Promise
     capture: { network: false, database: null },
     createdAt: Date.now()
   }
-  await mkdir(join(dataDir, 'tests'), { recursive: true })
-  await writeFile(join(dataDir, 'tests', `${id}.json`), JSON.stringify(test))
+  await mkdir(join(data, 'tests'), { recursive: true })
+  await writeFile(join(data, 'tests', `${id}.json`), JSON.stringify(test))
 }
 
 beforeAll(async () => {
@@ -78,6 +78,22 @@ it('exits 1 when the test fails, and saves a report', async () => {
     await access(report!)
   } finally {
     site.price = '£100.00'
+  }
+})
+
+it('exits 1 when the test fails and its report cannot be saved', async () => {
+  const data = await mkdtemp(join(tmpdir(), 'retora-cli-'))
+  site.price = '£120.00'
+  try {
+    await saveTest('mug-inapp', 'Buy a mug', 'inapp', data)
+    await writeFile(join(data, 'reports'), '') // a file where the reports folder goes
+    const r = await retora(['run', 'Buy a mug'], { data })
+    expect(r.code, r.err).toBe(1)
+    expect(r.out).toContain('Failed at step 2 (0 of 1 checks passed)')
+    expect(r.err).toContain('Its report could not be saved.')
+  } finally {
+    site.price = '£100.00'
+    await rm(data, { recursive: true, force: true })
   }
 })
 

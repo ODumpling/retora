@@ -14,6 +14,7 @@ export type CliCommand =
       /** Options typed after `run`, such as `--suite`. None are known yet, so any given is an error. */
       options: string[]
     }
+  | { command: 'help' }
   | { command: 'unknown'; word: string }
 
 export const USAGE = 'Usage: retora run <test name or id>'
@@ -25,6 +26,7 @@ export const USAGE = 'Usage: retora run <test name or id>'
  * With no command, the app opens its window as usual. After `run`, `--` ends the options, for a name that starts with `-`.
  */
 export function parseCliArgs(args: string[], defaultApp = false): CliCommand | null {
+  const isHelp = (a: string): boolean => a === '-h' || a === '--help'
   let i = 0
   const skipSwitches = (): void => {
     while (args[i]?.startsWith('-')) i++
@@ -34,12 +36,14 @@ export function parseCliArgs(args: string[], defaultApp = false): CliCommand | n
     i++
     skipSwitches()
   }
+  if (args.slice(0, i).some(isHelp)) return { command: 'help' }
   if (i >= args.length) return null
   if (args[i] !== 'run') return { command: 'unknown', word: args[i] }
   const rest = args.slice(i + 1)
   const end = rest.indexOf('--')
   const before = end < 0 ? rest : rest.slice(0, end)
   const isOption = (a: string): boolean => /^--?[^-\s]/.test(a)
+  if (before.some(isHelp)) return { command: 'help' }
   const words = [...before.filter((a) => !isOption(a)), ...(end < 0 ? [] : rest.slice(end + 1))]
   return { command: 'run', test: words.join(' ').trim(), options: before.filter(isOption) }
 }
@@ -69,10 +73,14 @@ export interface CliDeps {
 
 /**
  * Runs the command and returns the exit code: 0 when the test passes; 1 when it fails or its browser can't start,
- * as the app counts it (a report is saved and its path printed); 2 for a wrong command, option or test, or when
- * another replay is already running.
+ * as the app counts it (a report is saved and its path printed, or the command says it couldn't be); 2 for a wrong
+ * command, option or test, or a test that can't be read.
  */
 export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
+  if (cmd.command === 'help') {
+    deps.out(USAGE)
+    return 0
+  }
   if (cmd.command === 'unknown') {
     deps.err(`Unknown command “${cmd.word}”.\n${USAGE}`)
     return 2
@@ -116,6 +124,7 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     const afterRetry = result.retried?.includes(failed) ? ' after a retry' : ''
     deps.out(`Failed at step ${failed + 1}${afterRetry}${checks}: ${error}${passedOnRetry(result.retried, failed)}`)
   }
-  report()
+  if (result.reportId) report()
+  else deps.err('Its report could not be saved.')
   return 1
 }
