@@ -1,16 +1,47 @@
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { watch, type FSWatcher } from 'node:fs'
+import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { isAbsolute, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { LastReplay, Report, ReportSummary, TestCase, TestEnvironment, TestGroup, TestPlace, TestSuite } from '../shared/types'
+import type { LastReplay, Report, ReportSummary, Step, TestCase, TestEnvironment, TestGroup, TestPlace, TestSuite } from '../shared/types'
 import { renderReportHtml, requestsByStep } from './report'
 import { normalizeBaseUrl } from './urls'
 
-/** JSON-on-disk storage for tests and failure reports. */
+/** The suite settings file at the root of a suite's folder. */
+export const SUITE_FILE = 'retora-suite.json'
+
+/**
+ * JSON-on-disk storage for tests and failure reports.
+ *
+ * Suites live in suites.json and their tests in tests/, in the data folder, unless the suite is
+ * stored in a folder of the user's choice. Such a suite has its settings in `<folder>/retora-suite.json`
+ * and each test in `<folder>/tests/<name>.json`, to commit to git. What belongs to this computer
+ * (typed passwords, database connection strings, the last replay) stays in the data folder, in local/.
+ */
 export class Store {
   /** Suite changes read and rewrite suites.json, so they run one at a time. */
   private suiteQueue: Promise<unknown> = Promise.resolve()
+  private watchers = new Map<string, FSWatcher>()
+  private onExternal?: () => void
+  private changedTimer?: ReturnType<typeof setTimeout>
 
   constructor(private root: string) {}
+
+  /**
+   * Calls `onChange` (debounced) when files in a suite folder change, such as after a git pull.
+   * Folders are watched from now on, including ones stored or opened later.
+   */
+  async watchFolders(onChange: () => void): Promise<void> {
+    this.onExternal = onChange
+    await this.syncWatchers()
+  }
+
+  /** Stops watching suite folders. */
+  close(): void {
+    this.onExternal = undefined
+    clearTimeout(this.changedTimer)
+    for (const w of this.watchers.values()) w.close()
+    this.watchers.clear()
+  }
 
   private get suitesFile(): string {
     return join(this.root, 'suites.json')
@@ -27,21 +58,122 @@ export class Store {
     return randomUUID()
   }
 
+  private get localDir(): string {
+    return join(this.root, 'local')
+  }
+
+  private localTestPath(id: string): string {
+    return join(this.testsDir, `${safeId(id)}.json`)
+  }
+
+  /** Where this computer keeps a folder test's passwords, connection string and last replay. */
+  private sidecarPath(id: string): string {
+    return join(this.localDir, `${safeId(id)}.json`)
+  }
+
+  /** Saves the test in its suite's folder if the suite has one, otherwise in the data folder, and removes any copy elsewhere. */
   async saveTest(test: TestCase): Promise<void> {
-    await mkdir(this.testsDir, { recursive: true })
-    await writeWhole(join(this.testsDir, `${safeId(test.id)}.json`), JSON.stringify(test, null, 2))
+    safeId(test.id)
+    const [entries, found] = await Promise.all([this.readEntries(), this.locate(test.id)])
+    const folder = folderOf(entries, test)
+    if (folder) {
+      const path = await this.writeFolderTest(folder, test, found?.folder === folder ? found.path : undefined)
+      if (found && found.path !== path) await rm(found.path, { force: true })
+    } else {
+      await mkdir(this.testsDir, { recursive: true })
+      await writeWhole(this.localTestPath(test.id), JSON.stringify(test, null, 2))
+      if (found?.folder) await Promise.all([rm(found.path, { force: true }), rm(this.sidecarPath(test.id), { force: true })])
+    }
   }
 
   async getTest(id: string): Promise<TestCase> {
-    return JSON.parse(await readFile(join(this.testsDir, `${safeId(id)}.json`), 'utf8'))
+    const found = await this.locate(id)
+    if (!found) throw new Error('That test no longer exists.')
+    return found.test
   }
 
   async listTests(): Promise<TestCase[]> {
+    const seen = new Set<string>()
+    const tests: TestCase[] = []
+    for (const { test } of await this.allTests()) {
+      if (seen.has(test.id)) continue // a copied test file: the first one wins
+      seen.add(test.id)
+      tests.push(test)
+    }
+    return tests.sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  /** Every test with where it's stored: the data folder's first, then each suite folder's. */
+  private async allTests(): Promise<StoredTest[]> {
     const files = await readdir(this.testsDir).catch(() => [] as string[])
-    const tests = await Promise.all(
-      files.filter((f) => f.endsWith('.json')).map(async (f) => JSON.parse(await readFile(join(this.testsDir, f), 'utf8')))
+    const local = await Promise.all(
+      files.filter((f) => f.endsWith('.json')).map(async (f): Promise<StoredTest> => {
+        const path = join(this.testsDir, f)
+        return { path, test: JSON.parse(await readFile(path, 'utf8')) }
+      })
     )
-    return (tests as TestCase[]).sort((a, b) => b.createdAt - a.createdAt)
+    const folders = (await this.readEntries()).filter(isFolderEntry)
+    const inFolders = await Promise.all(folders.map((e) => this.folderTests(e)))
+    return [...local, ...inFolders.flat()]
+  }
+
+  /** The tests in a suite's folder, with this computer's parts put back. Unreadable files are skipped. */
+  private async folderTests(entry: FolderEntry): Promise<StoredTest[]> {
+    const dir = join(entry.folder, 'tests')
+    const files = (await readdir(dir).catch(() => [] as string[])).filter((f) => f.endsWith('.json'))
+    const read = await Promise.all(
+      files.map(async (f): Promise<StoredTest | undefined> => {
+        const path = join(dir, f)
+        try {
+          const shared = JSON.parse(await readFile(path, 'utf8')) as TestCase
+          if (typeof shared?.id !== 'string' || !/^[\w-]+$/.test(shared.id) || !Array.isArray(shared.steps)) return undefined
+          const local = await readJson<LocalPart>(this.sidecarPath(shared.id))
+          return { path, folder: entry.folder, test: joinLocal({ ...shared, suiteId: entry.id }, local) }
+        } catch {
+          return undefined // half-written, or mid merge conflict
+        }
+      })
+    )
+    return read.filter((t): t is StoredTest => !!t)
+  }
+
+  private async locate(id: string): Promise<StoredTest | undefined> {
+    const local = this.localTestPath(id)
+    const text = await readFile(local, 'utf8').catch((err) => {
+      if (err.code === 'ENOENT') return undefined
+      throw err
+    })
+    if (text !== undefined) return { path: local, test: JSON.parse(text) }
+    for (const entry of (await this.readEntries()).filter(isFolderEntry)) {
+      const found = (await this.folderTests(entry)).find((t) => t.test.id === id)
+      if (found) return found
+    }
+    return undefined
+  }
+
+  /**
+   * Writes a test to `<folder>/tests/<name>.json`, keeping `path` if it's still named after the test.
+   * Passwords, the connection string and the last replay go to this computer's sidecar instead. Returns the file's path.
+   */
+  private async writeFolderTest(folder: string, test: TestCase, path?: string): Promise<string> {
+    const dir = join(folder, 'tests')
+    await mkdir(dir, { recursive: true })
+    const slug = slugify(test.name)
+    const base = path?.slice(dir.length + 1, -'.json'.length)
+    if (!path || !(base === slug || (base?.startsWith(`${slug}-`) && /^\d+$/.test(base.slice(slug.length + 1))))) {
+      const taken = new Set((await readdir(dir)).map((f) => f.toLowerCase()))
+      if (path) taken.delete(path.slice(dir.length + 1).toLowerCase())
+      let name = `${slug}.json`
+      for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${slug}-${n}.json`
+      path = join(dir, name)
+    }
+    const { shared, local } = splitLocal(test)
+    await writeWhole(path, JSON.stringify(shared, null, 2) + '\n')
+    if (Object.keys(local).length) {
+      await mkdir(this.localDir, { recursive: true })
+      await writeWhole(this.sidecarPath(test.id), JSON.stringify(local, null, 2))
+    } else await rm(this.sidecarPath(test.id), { force: true })
+    return path
   }
 
   async renameTest(id: string, name: string): Promise<TestCase> {
@@ -80,15 +212,112 @@ export class Store {
 
   deleteTest(id: string): Promise<void> {
     // Queued with moves, so a move can't write a deleted test back.
-    return this.serial(() => rm(join(this.testsDir, `${safeId(id)}.json`), { force: true }))
+    return this.serial(async () => {
+      safeId(id)
+      const found = await this.locate(id)
+      if (found) await rm(found.path, { force: true })
+      await rm(this.sidecarPath(id), { force: true })
+    })
   }
 
-  async listSuites(): Promise<TestSuite[]> {
+  /** suites.json: suites kept in the data folder, and pointers to suites stored in folders. */
+  private async readEntries(): Promise<SuiteEntry[]> {
     const text = await readFile(this.suitesFile, 'utf8').catch((err) => {
       if (err.code === 'ENOENT') return '[]'
       throw err
     })
     return JSON.parse(text)
+  }
+
+  async listSuites(): Promise<TestSuite[]> {
+    return Promise.all((await this.readEntries()).map((e) => (isFolderEntry(e) ? readFolderSuite(e) : e)))
+  }
+
+  /**
+   * Stores a suite in a folder: its settings in retora-suite.json and each of its tests as a file in tests/.
+   * The folder must not hold a suite already. The suite's tests leave the data folder once they're written.
+   */
+  storeSuiteInFolder(suiteId: string, folder: string): Promise<TestSuite> {
+    return this.serial(async () => {
+      folder = checkFolder(folder)
+      const entries = await this.readEntries()
+      const i = entries.findIndex((e) => e.id === suiteId)
+      if (i === -1) throw new Error('That suite no longer exists.')
+      const suite = entries[i]
+      if (isFolderEntry(suite)) throw new Error(`“${suite.name}” is already stored in ${suite.folder}.`)
+      if (entries.some((e) => isFolderEntry(e) && samePath(e.folder, folder))) throw new Error('Another suite is stored in that folder.')
+      if (await exists(join(folder, SUITE_FILE))) throw new Error('That folder already holds a suite. Pick an empty folder, or open it as a suite instead.')
+
+      const groupIds = new Set(suite.groups.map((g) => g.id))
+      const tests = (await this.allTests()).filter(
+        ({ folder: f, test }) => !f && (test.suiteId === suite.id || (test.suiteId === undefined && !!test.groupId && groupIds.has(test.groupId)))
+      )
+      // Write everything to the folder before removing anything, so a failure leaves copies rather than gaps.
+      await mkdir(folder, { recursive: true })
+      await writeWhole(join(folder, SUITE_FILE), suiteFileText(suite))
+      for (const { test } of tests) await this.writeFolderTest(folder, { ...test, suiteId: suite.id }, undefined)
+      entries[i] = { id: suite.id, name: suite.name, folder }
+      await this.writeEntries(entries)
+      await Promise.all(tests.map(({ path }) => rm(path, { force: true })))
+      await this.syncWatchers()
+      return readFolderSuite(entries[i] as FolderEntry)
+    })
+  }
+
+  /** Adds the suite stored in a folder, such as one cloned from git. */
+  openSuiteFolder(folder: string): Promise<TestSuite> {
+    return this.serial(async () => {
+      folder = checkFolder(folder)
+      const file = await readJson<Partial<TestSuite>>(join(folder, SUITE_FILE))
+      if (!file) throw new Error(`That folder doesn’t hold a suite: it has no ${SUITE_FILE}.`)
+      if (typeof file.id !== 'string' || !/^[\w-]+$/.test(file.id) || typeof file.name !== 'string') throw new Error(`${SUITE_FILE} in that folder isn’t a suite.`)
+      const entries = await this.readEntries()
+      const same = entries.find((e) => e.id === file.id)
+      if (same) throw new Error(isFolderEntry(same) && samePath(same.folder, folder) ? `“${same.name}” is already open.` : `That folder holds “${same.name}”, which is already in Retora.`)
+      if (entries.some((e) => e.name.toLowerCase() === file.name!.trim().toLowerCase())) throw new Error(`A suite is already called “${file.name}”.`)
+      const entry: FolderEntry = { id: file.id, name: file.name, folder }
+      await this.writeEntries([...entries, entry])
+      await this.syncWatchers()
+      return readFolderSuite(entry)
+    })
+  }
+
+  private async writeEntries(entries: SuiteEntry[]): Promise<void> {
+    await mkdir(this.root, { recursive: true })
+    await writeWhole(this.suitesFile, JSON.stringify(entries, null, 2))
+  }
+
+  /** Watches each suite folder and its tests/ folder (not recursively: a repo can be large). */
+  private async syncWatchers(): Promise<void> {
+    if (!this.onExternal) return
+    const dirs = new Set(
+      (await this.readEntries().catch(() => [] as SuiteEntry[])).filter(isFolderEntry).flatMap((e) => [e.folder, join(e.folder, 'tests')])
+    )
+    for (const [dir, w] of this.watchers) {
+      if (!dirs.has(dir)) {
+        w.close()
+        this.watchers.delete(dir)
+      }
+    }
+    for (const dir of dirs) {
+      if (this.watchers.has(dir)) continue
+      try {
+        const w = watch(dir, () => this.externalChange())
+        w.on('error', () => {
+          w.close()
+          this.watchers.delete(dir)
+        })
+        this.watchers.set(dir, w)
+      } catch {
+        // Not there (yet): a change to the suite folder syncs again.
+      }
+    }
+  }
+
+  private externalChange(): void {
+    clearTimeout(this.changedTimer)
+    // Watch tests/ if it just appeared, then report, so files written with it are read.
+    this.changedTimer = setTimeout(() => void this.syncWatchers().then(() => this.onExternal?.()), 200)
   }
 
   /** Throws unless the suite, and the group in it, exist. Queued, so it answers after suite changes already under way. */
@@ -115,14 +344,25 @@ export class Store {
     })
   }
 
-  /** Deletes an empty suite. One with tests in its groups stays, so tests aren't lost by accident. */
+  /**
+   * Deletes an empty suite. One with tests in its groups stays, so tests aren't lost by accident.
+   * A suite stored in a folder loses its retora-suite.json; other files there stay.
+   */
   deleteSuite(id: string): Promise<void> {
-    return this.changeSuites(async (suites) => {
-      const i = suites.findIndex((s) => s.id === id)
+    return this.serial(async () => {
+      const entries = await this.readEntries()
+      const i = entries.findIndex((s) => s.id === id)
       if (i === -1) return
-      const groupIds = new Set(suites[i].groups.map((g) => g.id))
-      await this.requireNoTests((t) => t.suiteId === id || (!!t.groupId && groupIds.has(t.groupId)), `“${suites[i].name}” has tests. Move or delete them first.`)
-      suites.splice(i, 1)
+      const [suite] = await this.listSuites().then((all) => all.filter((s) => s.id === id))
+      const groupIds = new Set(suite.groups.map((g) => g.id))
+      await this.requireNoTests((t) => t.suiteId === id || (!!t.groupId && groupIds.has(t.groupId)), `“${suite.name}” has tests. Move or delete them first.`)
+      const removed = entries.splice(i, 1)[0]
+      await this.writeEntries(entries)
+      if (isFolderEntry(removed)) {
+        await rm(join(removed.folder, SUITE_FILE), { force: true })
+        await rmdir(join(removed.folder, 'tests')).catch(() => undefined) // only if empty
+        await this.syncWatchers()
+      }
     })
   }
 
@@ -196,12 +436,17 @@ export class Store {
     })
   }
 
+  /** Changes suites and writes back what changed: suites.json, and the retora-suite.json of each changed folder suite. */
   private changeSuites<T>(change: (suites: TestSuite[]) => T | Promise<T>): Promise<T> {
     return this.serial(async () => {
       const suites = await this.listSuites()
+      const before = new Map(suites.map((s) => [s.id, suiteFileText(s)]))
       const result = await change(suites)
-      await mkdir(this.root, { recursive: true })
-      await writeWhole(this.suitesFile, JSON.stringify(suites, null, 2))
+      const changed = suites.filter((s) => s.folder && before.get(s.id) !== suiteFileText(s))
+      const missing = changed.find((s) => s.folderMissing)
+      if (missing) throw new Error(`Can’t find the folder of “${missing.name}”: ${missing.folder}`)
+      for (const s of changed) await writeWhole(join(s.folder!, SUITE_FILE), suiteFileText(s))
+      await this.writeEntries(suites.map((s): SuiteEntry => (s.folder ? { id: s.id, name: s.name, folder: s.folder } : s)))
       return result
     })
   }
@@ -251,6 +496,129 @@ export class Store {
     await rm(join(this.reportsDir, safeId(id)), { recursive: true, force: true })
   }
 }
+
+/** A suite in suites.json: kept there in full, or a pointer to its folder (with its name, for when the folder is gone). */
+type SuiteEntry = TestSuite | FolderEntry
+interface FolderEntry {
+  id: string
+  name: string
+  folder: string
+}
+const isFolderEntry = (e: SuiteEntry): e is FolderEntry => typeof (e as FolderEntry).folder === 'string'
+
+/** A test and the file it's in; `folder` is its suite's folder, unless it's in the data folder. */
+interface StoredTest {
+  path: string
+  folder?: string
+  test: TestCase
+}
+
+/** What a folder test keeps on this computer only. */
+interface LocalPart {
+  lastReplay?: LastReplay
+  /** Values typed into password fields, in step order. */
+  secrets?: { selector: string; value: string }[]
+  connectionString?: string
+}
+
+/** The folder of the suite a test is in, if that suite is stored in one. */
+function folderOf(entries: SuiteEntry[], test: Pick<TestCase, 'suiteId' | 'groupId'>): string | undefined {
+  // A test saved before suite-only tests existed has a group id only.
+  const entry = entries.find((e) =>
+    test.suiteId !== undefined ? e.id === test.suiteId : !isFolderEntry(e) && e.groups.some((g) => g.id === test.groupId)
+  )
+  return entry && isFolderEntry(entry) ? entry.folder : undefined
+}
+
+/** A test as written to its suite's folder, and what stays on this computer. */
+export function splitLocal(test: TestCase): { shared: Omit<TestCase, 'suiteId' | 'lastReplay'>; local: LocalPart } {
+  const { suiteId: _suite, lastReplay, ...rest } = test
+  const secrets: LocalPart['secrets'] = []
+  const steps = rest.steps.map((s): Step => {
+    if (s.type !== 'fill' || !s.secret) return s
+    if (s.value) secrets.push({ selector: s.selector, value: s.value })
+    return { ...s, value: '' }
+  })
+  const db = rest.capture.database
+  const local: LocalPart = {
+    ...(lastReplay ? { lastReplay } : {}),
+    ...(secrets.length ? { secrets } : {}),
+    ...(db?.connectionString ? { connectionString: db.connectionString } : {})
+  }
+  return { shared: { ...rest, steps, capture: { ...rest.capture, database: db ? { ...db, connectionString: '' } : db } }, local }
+}
+
+/** Puts this computer's passwords, connection string and last replay back into a test read from a folder. */
+export function joinLocal(test: TestCase, local: LocalPart | undefined): TestCase {
+  if (!local) return test
+  const secrets = [...(local.secrets ?? [])]
+  const steps = test.steps.map((s): Step => {
+    if (s.type !== 'fill' || !s.secret) return s
+    // Matched by selector in order, so steps added or moved by someone else don't get the wrong password.
+    const i = secrets.findIndex((x) => x.selector === s.selector)
+    return i === -1 ? s : { ...s, value: secrets.splice(i, 1)[0].value }
+  })
+  const db = test.capture?.database
+  return {
+    ...test,
+    steps,
+    ...(db && local.connectionString ? { capture: { ...test.capture, database: { ...db, connectionString: local.connectionString } } } : {}),
+    ...(local.lastReplay ? { lastReplay: local.lastReplay } : {})
+  }
+}
+
+/** retora-suite.json's text for a suite. */
+function suiteFileText(s: TestSuite): string {
+  return JSON.stringify({ id: s.id, name: s.name, groups: s.groups, environments: s.environments ?? [] }, null, 2) + '\n'
+}
+
+/** A folder suite as read from its retora-suite.json, or marked missing if that can't be read. */
+async function readFolderSuite(e: FolderEntry): Promise<TestSuite> {
+  const file = await readJson<Partial<TestSuite>>(join(e.folder, SUITE_FILE)).catch(() => undefined)
+  if (!file) return { id: e.id, name: e.name, groups: [], environments: [], folder: e.folder, folderMissing: true }
+  return {
+    id: e.id,
+    name: typeof file.name === 'string' && file.name.trim() ? file.name : e.name,
+    groups: Array.isArray(file.groups) ? file.groups : [],
+    environments: Array.isArray(file.environments) ? file.environments : [],
+    folder: e.folder
+  }
+}
+
+/** A file name for a test, from its name: "Add an egg!" → "add-an-egg". */
+export function slugify(name: string): string {
+  const slug = name
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+    .replace(/-+$/, '')
+  return slug || 'test'
+}
+
+async function readJson<T>(path: string): Promise<T | undefined> {
+  const text = await readFile(path, 'utf8').catch((err) => {
+    if (err.code === 'ENOENT') return undefined
+    throw err
+  })
+  return text === undefined ? undefined : JSON.parse(text)
+}
+
+async function exists(path: string): Promise<boolean> {
+  return stat(path).then(
+    () => true,
+    () => false
+  )
+}
+
+function checkFolder(folder: string): string {
+  if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('Pick a folder.')
+  return resolve(folder)
+}
+
+const samePath = (a: string, b: string): boolean => (process.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase())
 
 /** report.json: a report without its frames, which live only in report.html. `video` is missing in reports saved before it was stored. */
 type StoredReport = Omit<Report, 'frames'> & { video?: boolean }

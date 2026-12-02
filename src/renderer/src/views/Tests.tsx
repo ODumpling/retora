@@ -361,7 +361,7 @@ export function TestsView(props: {
           sub={
             group
               ? `A group in ${suite.name} · ${plural(groupTests.length, 'test')}`
-              : `${plural(all.length, 'test')}${suite.groups.length ? ` across ${plural(suite.groups.length, 'group')}` : ''} · Replays run headless; watch one to see the browser.`
+              : `${plural(all.length, 'test')}${suite.groups.length ? ` across ${plural(suite.groups.length, 'group')}` : ''}${suite.folder ? ` · Stored in ${suite.folder}` : ''} · Replays run headless; watch one to see the browser.`
           }
         >
           {group ? (
@@ -372,6 +372,20 @@ export function TestsView(props: {
                 <Plus />
                 New group
               </Button>
+              {suite.folder ? (
+                <Button variant="ghost" size="sm" disabled={suite.folderMissing} onClick={() => act(() => api.invoke('suites:show-folder', suite.id))}>
+                  Show folder
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  title="Save the suite and its tests as files in a folder, to commit to git"
+                  onClick={() => act(() => api.invoke('suites:store-in-folder', suite.id))}
+                >
+                  Store in folder…
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="sm"
@@ -386,6 +400,11 @@ export function TestsView(props: {
           )}
         </PageHead>
         <ErrorText>{error}</ErrorText>
+        {suite.folderMissing && (
+          <ErrorText>
+            Can’t find {suite.folder}, or the retora-suite.json in it. Put the folder back, or delete the suite to forget it.
+          </ErrorText>
+        )}
         <SuiteRunBar
           suite={suite}
           testCount={group ? groupTests.length : all.length}

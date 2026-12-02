@@ -81,6 +81,10 @@ export interface TestSuite {
   groups: TestGroup[]
   /** Sites the suite's tests can run against. Missing in suites saved before environments existed. */
   environments?: TestEnvironment[]
+  /** The folder the suite is stored in, as files to commit to git; missing when it's in Retora's data folder. */
+  folder?: string
+  /** The folder, or its retora-suite.json, can't be read (moved, deleted, or not checked out). */
+  folderMissing?: boolean
 }
 
 /**

@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
@@ -563,4 +563,41 @@ it('shows each test’s last replay after a restart', async () => {
   await ui.getByRole('button', { name: 'Save changes' }).click()
   await row('Order as Ada').locator('[title="Not replayed yet"]').waitFor()
   await expect(row('Order as Ada').locator('.error').count()).resolves.toBe(0)
+})
+
+it('stores a suite in a folder as files, and shows changes made outside the app', async () => {
+  const repo = await mkdtemp(join(tmpdir(), 'retora-e2e-repo-'))
+  try {
+    const folder = join(repo, 'barn-tests')
+    await app.evaluate(({ dialog }, folder) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+    }, folder)
+    await ui.getByRole('button', { name: 'New suite' }).click()
+    await ui.getByLabel('Suite name').fill('Barn')
+    await ui.getByRole('button', { name: 'Create suite' }).click()
+    await tree('All tests').click()
+    await testMenu('Buy mug', 'Move to')
+    await ui.getByRole('menuitemradio', { name: 'Barn', exact: true }).click()
+    await tree('Barn').click()
+    const barn = ui.getByRole('region', { name: 'Barn' })
+    await barn.getByRole('button', { name: 'Store in folder…' }).click()
+    await barn.getByText(`Stored in ${folder}`).waitFor()
+    await barn.getByRole('button', { name: 'Show folder' }).waitFor()
+    expect(await readdir(folder)).toEqual(['retora-suite.json', 'tests'])
+    expect(await readdir(join(folder, 'tests'))).toEqual(['buy-mug.json'])
+    if (shots) await ui.screenshot({ path: join(shots, '16-suite-in-folder.png') })
+
+    // An edit made outside the app, as a git pull would, shows up.
+    const file = join(folder, 'tests', 'buy-mug.json')
+    const test = JSON.parse(await readFile(file, 'utf8'))
+    await writeFile(file, JSON.stringify({ ...test, name: 'Buy a mug' }, null, 2))
+    const row = barn.locator('.list li', { hasText: 'Buy a mug' })
+    await row.waitFor()
+    await row.getByRole('button', { name: 'Replay', exact: true }).click()
+    await row.locator('.ok:has-text("Passed")').waitFor()
+    // The replay result stays on this computer, out of the folder.
+    expect(JSON.parse(await readFile(file, 'utf8'))).not.toHaveProperty('lastReplay')
+  } finally {
+    await rm(repo, { recursive: true, force: true })
+  }
 })

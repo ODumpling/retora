@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { CircleDot, FileText, Folder, List, Plus } from 'lucide-react'
 import icon from '../icon.svg'
 import type { RecordStartRequest, ReportSummary, Step, TestCase, TestSuite } from '../../shared/types'
-import { api, findPlace, type FoundPlace } from '@/lib/app'
+import { api, errorText, findPlace, type FoundPlace } from '@/lib/app'
 import { cn } from '@/lib/utils'
-import { FormDialog, Field } from '@/components/common'
+import { ErrorText, FormDialog, Field } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NewRecordingDialog } from '@/views/NewRecording'
@@ -24,6 +24,7 @@ export function App() {
   const [suites, setSuites] = useState<TestSuite[]>([])
   const [newRecording, setNewRecording] = useState(false)
   const [newSuite, setNewSuite] = useState<string | null>(null)
+  const [openFolderError, setOpenFolderError] = useState('')
 
   /** The recording under way, if any, and what it has recorded so far. */
   const [session, setSession] = useState<RecordStartRequest | null>(null)
@@ -40,6 +41,8 @@ export function App() {
     return s
   }, [])
   useEffect(() => void refresh(), [refresh])
+  // Files in a suite folder changed outside Retora, such as after a git pull.
+  useEffect(() => api.on('store:changed', () => void refresh()), [refresh])
 
   useEffect(() => {
     const offStep = api.on('record:step', (s: Step) => setSteps((prev) => [...prev, s]))
@@ -194,7 +197,11 @@ export function App() {
       <NewRecordingDialog open={newRecording} onOpenChange={setNewRecording} suites={suites} scope={scope} onStart={startRecording} />
       <FormDialog
         open={newSuite !== null}
-        onOpenChange={(o) => !o && setNewSuite(null)}
+        onOpenChange={(o) => {
+          if (o) return
+          setNewSuite(null)
+          setOpenFolderError('')
+        }}
         title="New suite"
         description="A suite holds tests for one site, such as “Farm House”. Add groups to it to sort its tests."
         submit="Create suite"
@@ -209,6 +216,29 @@ export function App() {
         <Field label="Suite name">
           <Input autoFocus required value={newSuite ?? ''} onChange={(e) => setNewSuite(e.target.value)} placeholder="Farm House" />
         </Field>
+        <p className="text-muted-foreground">
+          Or open a suite stored in a folder, such as a git clone.{' '}
+          <Button
+            type="button"
+            variant="link"
+            className="h-auto p-0"
+            onClick={async () => {
+              setOpenFolderError('')
+              try {
+                const opened = await api.invoke<TestSuite | null>('suites:open-folder')
+                if (!opened) return
+                setNewSuite(null)
+                await refresh()
+                showTests({ kind: 'suite', suiteId: opened.id })
+              } catch (err) {
+                setOpenFolderError(errorText(err))
+              }
+            }}
+          >
+            Open suite folder…
+          </Button>
+        </p>
+        <ErrorText>{openFolderError}</ErrorText>
       </FormDialog>
     </div>
   )
