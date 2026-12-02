@@ -588,8 +588,11 @@ export interface DataRow {
 export interface RowResult extends Omit<ReplayResult, 'rows'> {
   /** Its number, from 1 for the first row under the header. */
   row: number
-  /** Its values by column. */
-  values: Record<string, string>
+  /**
+   * Its values by column. Missing in the replays a test keeps, as the test's data has them: an edit to the data
+   * clears those replays.
+   */
+  values?: Record<string, string>
   /** How long its replay took. */
   ms: number
 }

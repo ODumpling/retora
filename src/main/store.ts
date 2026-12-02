@@ -28,7 +28,7 @@ import { selectorUpdates } from '../shared/locators'
 import { formatBytes, MAX_UPLOAD_BYTES, safeFileName } from '../shared/uploads'
 import { oneLine } from '../shared/steps'
 import { addReplay } from '../shared/replays'
-import { MAX_DATA_BYTES, parseCsv } from '../shared/data'
+import { keptReplay, MAX_DATA_BYTES, parseCsv } from '../shared/data'
 import { renderReportHtml, requestsByStep } from './report'
 import { normalizeSlackWebhook } from './slack'
 import { account, hasPlainSecrets, joinSecrets, keepUnresolved, KeychainError, slotsOf, splitSecrets, type SecretVault, type StoredTest } from './secrets'
@@ -306,7 +306,7 @@ export class Store {
     return this.serial(async () => {
       const test = await this.loadTest(id).catch(() => undefined)
       if (!test || !sameRun(test, ran)) return
-      await this.writeTest({ ...test, replays: addReplay(test.replays, replay) })
+      await this.writeTest({ ...test, replays: addReplay(test.replays, keptReplay(replay)) })
     })
   }
 

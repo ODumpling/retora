@@ -5,7 +5,7 @@ import { findPlace, placePath, type FoundPlace } from '../shared/places'
 import { passedOnRetry, stepList } from '../shared/steps'
 import { suiteRunResult, suiteTests } from '../shared/suiteRun'
 import type { ReplayResult, RowResult, SuiteRunDone, TestCase, TestEnvironment, TestSuite } from '../shared/types'
-import { rowList, rowsOutcome, rowSummary } from '../shared/data'
+import { rowList, rowsOutcome, rowSummary, valuesOf } from '../shared/data'
 import { maskTypedPasswords } from './controller'
 
 /** Options of `run`, each given as `--name value` or `--name=value`. */
@@ -287,7 +287,7 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     }
     // Each row of the test's data, with its values, then how the rows went.
     const rows = result.rows?.map((row): RowRun => {
-      const message = `Row ${row.row} of ${result.rows!.length} (${rowSummary(row.values)}): ${describeResult(row, test)}`
+      const message = `Row ${row.row} of ${result.rows!.length} (${rowSummary(valuesOf(row, test.data))}): ${describeResult(row, test)}`
       const report = row.reportId ? deps.reportPath(row.reportId) : undefined
       deps.out(message)
       if (row.generated?.length) deps.out(`  Generated ${generatedSummary(row.generated)}.`)
@@ -391,7 +391,7 @@ export function jsonResults({ scope, env, startedAt, ms, runs }: RunResults): un
         ? {
             rows: r.rows.map((row) => ({
               row: row.result.row,
-              values: row.result.values,
+              values: valuesOf(row.result, r.test.data),
               status: row.result.ok ? 'passed' : 'failed',
               durationMs: row.result.ms,
               message: row.message,

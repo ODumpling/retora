@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { flakiness, HISTORY_LIMIT, isFlaky } from '../../../shared/replays'
 import { stepList } from '../../../shared/steps'
-import { rowsOutcome, rowSummary } from '../../../shared/data'
+import { rowsOutcome, rowSummary, valuesOf } from '../../../shared/data'
 import type { PastReplay, ReportSummary, TestCase } from '../../../shared/types'
 import { api, formatDate, plural } from '@/lib/app'
 import { cn } from '@/lib/utils'
@@ -118,7 +118,7 @@ export function TestHistory(props: { test: TestCase; reports: ReportSummary[]; o
                     ?.filter((row) => !row.ok)
                     .map((row) => (
                       <div key={row.row} className="text-[12.5px] break-words text-muted-foreground">
-                        Row {row.row} ({rowSummary(row.values)}){row.failedStepIndex !== undefined ? ` at step ${row.failedStepIndex + 1}` : ''}: {row.error}
+                        Row {row.row} ({rowSummary(valuesOf(row, test.data))}){row.failedStepIndex !== undefined ? ` at step ${row.failedStepIndex + 1}` : ''}: {row.error}
                         {row.reportId && props.reports.some((p) => p.id === row.reportId) && (
                           <Button
                             variant="link"

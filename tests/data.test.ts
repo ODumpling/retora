@@ -8,7 +8,7 @@ import { exportScript } from '../src/main/exportScript'
 import { acceptanceCriteria, renderReportHtml } from '../src/main/report'
 import { MemoryVault } from '../src/main/secrets'
 import { readDataFile, Store } from '../src/main/store'
-import { cleanData, MAX_DATA_BYTES, MAX_DATA_ROWS, parseCsv, rowList, rowsResult, rowSummary, rowValues } from '../src/shared/data'
+import { cleanData, keptReplay, MAX_DATA_BYTES, MAX_DATA_ROWS, parseCsv, rowList, rowsResult, rowSummary, rowValues, valuesOf } from '../src/shared/data'
 import { generatedForRun } from '../src/shared/queries'
 import type { Report, ReplayResult, RowResult, Step, TestCase, TestData, TestEdit } from '../src/shared/types'
 
@@ -45,6 +45,22 @@ describe('reading a CSV file', () => {
     expect(parseCsv('a\n""\nb\n').rows).toEqual([[''], ['b']])
     // a quote inside an unquoted value is text, as spreadsheets write it
     expect(parseCsv('a\n5" tall\n').rows).toEqual([['5" tall']])
+    // a line of spaces is blank too
+    expect(parseCsv('a,b\n1,2\n   \n\t\n').rows).toEqual([['1', '2']])
+  })
+
+  it('drops the empty last column a comma at the end of each line makes', () => {
+    expect(parseCsv('a,b,\n1,2,\n3,4,\n')).toEqual({ columns: ['a', 'b'], rows: [['1', '2'], ['3', '4']] })
+    // not when that column has a value, or a name
+    expect(() => parseCsv('a,b,\n1,2,x\n')).toThrow('Column 3 of the header row (line 1) has no name.')
+    expect(parseCsv('a,b,c\n1,2,\n').rows).toEqual([['1', '2', '']])
+  })
+
+  it('reads semicolons as spreadsheets save them where the comma is the decimal mark', () => {
+    expect(parseCsv('name;price\r\n"Ada; Lovelace";1,50\r\n')).toEqual({ columns: ['name', 'price'], rows: [['Ada; Lovelace', '1,50']] })
+    // a header with commas is read with commas, whatever its values hold
+    expect(parseCsv('name,note\nAda,a;b\n').rows).toEqual([['Ada', 'a;b']])
+    expect(() => parseCsv('name;price\n"Ada" x;1\n')).toThrow('Line 2: a quoted value must end at a semicolon or the end of the line.')
   })
 
   it('says what’s wrong, naming the line', () => {
@@ -93,7 +109,9 @@ describe('reading a CSV file', () => {
       { ...people, rows: [] },
       { ...people, rows: [['Ada']] },
       { ...people, rows: [['Ada', 1]] },
-      { ...people, file: 3 }
+      { ...people, file: 3 },
+      // more than a file read in could hold
+      { ...people, rows: [['Ada', 'x'.repeat(MAX_DATA_BYTES)]] }
     ]) {
       expect(() => cleanData(bad)).toThrow('The attached data isn’t a CSV file’s rows. Attach the CSV file again.')
     }
@@ -124,6 +142,16 @@ describe('rows', () => {
     // backups any row found its element by, except at a step a row failed at, for Update selectors
     expect(failed.foundBy?.map((f) => f.stepIndex)).toEqual([2, 3])
     expect(failed.failedStepIndex).toBeUndefined()
+    expect(rowsResult([row(1, { ok: false })]).error).toBe('1 of 1 row failed: row 1.')
+  })
+
+  it('are kept with a test’s replays without their values, which the test’s data gives back', () => {
+    const replay: ReplayResult = { ok: true, rows: [{ row: 2, values: rowValues(people, 1), ok: true, ms: 1 }] }
+    const kept = keptReplay(replay)
+    expect(kept.rows).toEqual([{ row: 2, ok: true, ms: 1 }])
+    expect(valuesOf(kept.rows![0], people)).toEqual({ name: 'Grace', email: 'grace@farm.example' })
+    expect(valuesOf(replay.rows![0], undefined)).toEqual({ name: 'Grace', email: 'grace@farm.example' })
+    expect(keptReplay({ ok: true })).toEqual({ ok: true })
   })
 
   it('are names typed text and checks can use, and win over a generated value of the same name', () => {
@@ -173,11 +201,13 @@ describe('a test with data', () => {
       const test = { ...base(), data: people }
       await store.saveTest(test)
       expect((await store.getTest(test.id)).data).toEqual(people)
-      const last = { ok: true, at: 1, rows: [] }
+      const ran = { ok: true, at: 1, rows: [{ row: 1, values: rowValues(people, 0), ok: true, ms: 5 }] }
+      const last = { ...ran, rows: [{ row: 1, ok: true, ms: 5 }] }
       // a replay of other data isn't kept
-      await store.saveReplay(test.id, { ...test, data: { ...people, rows: [['Bea', 'bea@farm.example']] } }, last)
+      await store.saveReplay(test.id, { ...test, data: { ...people, rows: [['Bea', 'bea@farm.example']] } }, ran)
       expect((await store.getTest(test.id)).replays).toBeUndefined()
-      await store.saveReplay(test.id, test, last)
+      // one of this data is kept without its rows' values, which the data has
+      await store.saveReplay(test.id, test, ran)
       expect((await store.getTest(test.id)).replays).toEqual([last])
       // an edit that keeps the data keeps the history (a rename, say)
       expect((await store.editTest(test.id, { ...test, name: 'Order as each' })).replays).toEqual([last])

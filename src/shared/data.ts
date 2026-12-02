@@ -19,13 +19,24 @@ export const MAX_DATA_COLUMNS = 100
 
 /**
  * Reads CSV text as RFC 4180 has it: values separated by commas, one row per line, a value in double quotes able to
- * hold commas, line breaks and "" for a quote. The first row names the columns. Blank lines are skipped. Values are
+ * hold commas, line breaks and "" for a quote. The first row names the columns. A file whose first line has semicolons
+ * and no commas, as spreadsheets save CSV where the comma is the decimal mark, is read with semicolons. Blank lines
+ * (spaces only, too) are skipped, and so is an empty last column, as a comma at the end of each line makes. Values are
  * kept as written (spaces included); column names are trimmed. Throws, naming the line, for text that isn't such CSV.
  */
 export function parseCsv(text: string): Pick<TestData, 'columns' | 'rows'> {
-  const records = csvRecords(text.replace(/^﻿/, ''))
+  const csv = text.replace(/^\uFEFF/, '')
+  const firstLine = csv.split(/\r\n|\n|\r/, 1)[0]
+  const delimiter = firstLine.includes(';') && !firstLine.includes(',') ? ';' : ','
+  const records = csvRecords(csv, delimiter)
   if (!records.length) throw new Error('The CSV file is empty. Its first row names the columns, as in: email,name')
   const [header, ...body] = records
+  // A delimiter at the end of every line: an empty column with no name and no values.
+  const width = header.values.length
+  if (width > 1 && !header.values[width - 1].trim() && body.every((r) => r.values.length === width && r.values[width - 1] === '')) {
+    header.values.pop()
+    for (const r of body) r.values.pop()
+  }
   const columns = header.values.map((c) => c.trim())
   columns.forEach((c, i) => {
     if (!c) throw new Error(`Column ${i + 1} of the header row (line ${header.line}) has no name. The first row names the columns, as in: email,name`)
@@ -48,7 +59,7 @@ export function parseCsv(text: string): Pick<TestData, 'columns' | 'rows'> {
 }
 
 /** The records of CSV text, each with the line it starts on; blank lines are left out. */
-function csvRecords(text: string): { line: number; values: string[] }[] {
+function csvRecords(text: string, delimiter: ',' | ';'): { line: number; values: string[] }[] {
   const out: { line: number; values: string[] }[] = []
   let values: string[] = []
   let value = ''
@@ -59,7 +70,7 @@ function csvRecords(text: string): { line: number; values: string[] }[] {
   let i = 0
   const endRecord = (): void => {
     values.push(value)
-    if (values.length > 1 || values[0] !== '' || quotedAny) out.push({ line: start, values })
+    if (values.length > 1 || values[0].trim() !== '' || quotedAny) out.push({ line: start, values })
     values = []
     value = ''
     quotedAny = false
@@ -88,12 +99,12 @@ function csvRecords(text: string): { line: number; values: string[] }[] {
         i++
       }
       const next = text[i]
-      if (next !== undefined && next !== ',' && next !== '\n' && next !== '\r') {
-        throw new Error(`Line ${line}: a quoted value must end at a comma or the end of the line. Write a quote inside one as "".`)
+      if (next !== undefined && next !== delimiter && next !== '\n' && next !== '\r') {
+        throw new Error(`Line ${line}: a quoted value must end at a ${delimiter === ',' ? 'comma' : 'semicolon'} or the end of the line. Write a quote inside one as "".`)
       }
       continue
     }
-    if (c === ',') {
+    if (c === delimiter) {
       values.push(value)
       value = ''
       i++
@@ -125,12 +136,27 @@ export function cleanData(raw: unknown): TestData | undefined {
   if (!columns.length || columns.length > MAX_DATA_COLUMNS || !rows.length || rows.length > MAX_DATA_ROWS) return bad()
   if (columns.some((c, i) => typeof c !== 'string' || !isValidName(c) || columns.indexOf(c) !== i)) return bad()
   for (const r of rows) if (!Array.isArray(r) || r.length !== columns.length || r.some((v) => typeof v !== 'string')) bad()
+  // No more than a file read in could hold.
+  if ((rows as string[][]).reduce((n, r) => r.reduce((m, v) => m + v.length, n), 0) > MAX_DATA_BYTES) bad()
   return { file: file ? safeFileName(file) : 'data.csv', columns: [...columns] as string[], rows: (rows as string[][]).map((r) => [...r]) }
 }
 
 /** Row `index` (from 0) as values by column name. */
 export const rowValues = (data: TestData, index: number): Record<string, string> =>
   Object.fromEntries(data.columns.map((c, j) => [c, data.rows[index]?.[j] ?? '']))
+
+/** A row's values: from its result, or from the test's data for a replay the test kept (see keptReplay). */
+export const valuesOf = (row: Pick<RowResult, 'row' | 'values'>, data: TestData | undefined): Record<string, string> =>
+  row.values ?? (data ? rowValues(data, row.row - 1) : {})
+
+/**
+ * A replay as a test keeps it in its history: without each row's values, which the test's data holds, so 50 kept
+ * replays of 100 rows don't each copy the data.
+ */
+export function keptReplay<R extends ReplayResult>(replay: R): R {
+  if (!replay.rows) return replay
+  return { ...replay, rows: replay.rows.map(({ values: _values, ...row }) => row) }
+}
 
 /** A row's values for a line of text: `email = “ada@farm.example”, plan = “pro”`, long values and many columns cut short. */
 export function rowSummary(values: Record<string, string>, maxColumns = 3): string {
@@ -168,7 +194,7 @@ export function rowsResult(rows: RowResult[]): ReplayResult {
   for (const r of rows) for (const f of r.foundBy ?? []) if (!foundBy.has(f.stepIndex) && !failedAt.has(f.stepIndex)) foundBy.set(f.stepIndex, f)
   return {
     ok: failed.length === 0,
-    ...(failed.length ? { error: `${failed.length} of ${rows.length} rows failed: ${rowList(failed)}.` } : {}),
+    ...(failed.length ? { error: `${failed.length} of ${rows.length} ${rows.length === 1 ? 'row' : 'rows'} failed: ${rowList(failed)}.` } : {}),
     ...(foundBy.size ? { foundBy: [...foundBy.values()].sort((a, b) => a.stepIndex - b.stepIndex) } : {}),
     rows
   }

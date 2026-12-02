@@ -698,12 +698,16 @@ it('replays a test once per row of a CSV file attached in the editor, with a res
   const before = site.orders.length
   await row.getByRole('button', { name: 'Replay', exact: true }).click()
   await row.locator('.error', { hasText: /^Failed in 1 of 2 rows/ }).waitFor({ timeout: 60_000 })
-  const rows = row.getByRole('list', { name: 'Rows of Order per customer' })
-  await rows.locator('.ok', { hasText: 'Row 1 (customer = “Ada”, expected = “Ada”): Passed · 1 of 1 checks met' }).waitFor()
-  await rows
+  // failed rows are listed; passed ones fold under a line
+  await row
+    .getByRole('list', { name: 'Failed rows of Order per customer' })
     .locator('.error', { hasText: 'Row 2 (customer = “Grace”, expected = “Hopper”): Failed at step 4: ' })
     .getByRole('button', { name: 'Open report' })
     .waitFor()
+  const passedRows = row.getByRole('list', { name: 'Passed rows of Order per customer' })
+  expect(await passedRows.isVisible()).toBe(false)
+  await row.getByText('1 row passed', { exact: true }).click()
+  await passedRows.locator('.ok', { hasText: 'Row 1 (customer = “Ada”, expected = “Ada”): Passed · 1 of 1 checks met' }).waitFor()
   // row 1 ordered; row 2 stopped at its check
   expect(site.orders.slice(before)).toEqual(['customer=Ada&pin=&size=s'])
   if (shots) await ui.screenshot({ path: join(shots, '26-data-rows.png'), fullPage: true })
@@ -728,7 +732,7 @@ it('replays a test once per row of a CSV file attached in the editor, with a res
   await row.waitFor()
   await row.getByRole('button', { name: 'Replay', exact: true }).click()
   await row.locator('.ok:has-text("Passed · 1 of 1 checks met")').waitFor({ timeout: 60_000 })
-  expect(await row.getByRole('list', { name: 'Rows of Order per customer' }).count()).toBe(0)
+  expect(await row.getByRole('list', { name: /rows of Order per customer$/ }).count()).toBe(0)
   expect(site.orders.at(-1)).toBe('customer=Grace&pin=&size=s')
 })
 

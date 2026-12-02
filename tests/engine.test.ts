@@ -2744,8 +2744,14 @@ describe('record → judge → replay in Chrome', () => {
     const html = renderReportHtml(report)
     expect(html).toContain('<tr><th><code>{{customer}}</code></th><td>Grace</td></tr><tr><th><code>{{expected}}</code></th><td>Hopper</td></tr>')
     expect(html).toContain('<code>{{expected}}</code> = “Hopper”, from row 2 of the data')
-    // shown with the test's last replay
-    expect((await store.getTest(test.id)).replays?.at(-1)?.rows).toEqual(r.rows)
+    // kept with the test's replays, without the values its data holds
+    expect((await store.getTest(test.id)).replays?.at(-1)?.rows).toEqual(r.rows!.map(({ values: _v, ...row }) => row))
+
+    // a missing saved state fails the replay once, not once per row
+    await store.saveTest({ ...test, startState: 'Nobody' })
+    const ordersNow = site.orders.length
+    await expect(c.replayTest(test.id)).rejects.toThrow(/^No state called “Nobody” is saved for /)
+    expect(site.orders.length).toBe(ordersNow)
 
     // without data, replay is as before: once, with the suite's value
     const { data: _data, ...plain } = test

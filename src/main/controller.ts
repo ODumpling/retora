@@ -814,6 +814,8 @@ export class Controller {
       let result: ReplayResult
       if (!test.data) result = await this.runReplay(test, environment, visible, retry, vars)
       else {
+        // A missing saved state fails every row the same way, so it fails the replay once, before any row.
+        if (test.startState) await this.requireState(test.startState, test.startUrl, environment)
         // Once per row, each in a fresh browser, every row run even after one fails. A row's value wins over a suite variable.
         const rows: RowResult[] = []
         for (const [i] of test.data.rows.entries()) {

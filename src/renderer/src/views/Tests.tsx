@@ -5,7 +5,7 @@ import { generatedSummary } from '../../../shared/generated'
 import { dayName, describeSchedule, WEEK } from '../../../shared/schedule'
 import { parallelOf, type PoolProgress, runPool, SCHEDULED_RUN_BUSY, suiteRunResult, suiteTests } from '../../../shared/suiteRun'
 import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type RowResult, type SuiteRunState, type SuiteRunTestResult, type SuiteSchedule, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
-import { rowsOutcome, rowSummary } from '../../../shared/data'
+import { rowsOutcome, rowSummary, valuesOf } from '../../../shared/data'
 import { foundBySummary, selectorUpdates } from '../../../shared/locators'
 import {
   allPlaces,
@@ -80,6 +80,41 @@ interface SuiteRun extends PoolProgress {
 const ANY_TAG = ','
 /** Starts the id of a run by tag, which no suite or group id does. */
 const TAG_RUN = 'tag:'
+
+/** Each row of a replay of a test with data: the failed ones listed, the passed ones folded under a line. */
+function RowResults(props: { name: string; rows: RowResult[]; data: TestCase['data']; reports: ReportSummary[] }) {
+  const line = (row: RowResult) => (
+    <li key={row.row} className={cn('text-[12.5px]', row.ok ? 'ok text-success' : 'error text-destructive')}>
+      Row {row.row} ({rowSummary(valuesOf(row, props.data))}): {row.ok ? 'Passed' : 'Failed'}
+      {outcomeDetail(row)}
+      {row.generated?.length ? ` · Generated ${generatedSummary(row.generated)}.` : ''}
+      {row.reportId && props.reports.some((p) => p.id === row.reportId) && (
+        <Button variant="link" size="xs" className="h-auto py-0" onClick={() => api.invoke('reports:open', row.reportId)}>
+          Open report
+        </Button>
+      )}
+    </li>
+  )
+  const failed = props.rows.filter((row) => !row.ok)
+  const passed = props.rows.filter((row) => row.ok)
+  return (
+    <>
+      {failed.length > 0 && (
+        <ul aria-label={`Failed rows of ${props.name}`} className="flex flex-col gap-0.5">
+          {failed.map(line)}
+        </ul>
+      )}
+      {passed.length > 0 && (
+        <details className="text-[12.5px]">
+          <summary className="cursor-pointer text-muted-foreground">{passed.length === 1 ? '1 row passed' : `${passed.length} rows passed`}</summary>
+          <ul aria-label={`Passed rows of ${props.name}`} className="flex flex-col gap-0.5">
+            {passed.map(line)}
+          </ul>
+        </details>
+      )}
+    </>
+  )
+}
 
 export function TestsView(props: {
   suites: TestSuite[]
@@ -411,20 +446,8 @@ export function TestsView(props: {
             </div>
           )}
           {r && !running.has(t.id) && 'rows' in r && r.rows && (
-            <ul aria-label={`Rows of ${t.name}`} className="flex flex-col gap-0.5">
-              {r.rows.map((row) => (
-                <li key={row.row} className={cn('text-[12.5px]', row.ok ? 'ok text-success' : 'error text-destructive')}>
-                  Row {row.row} ({rowSummary(row.values)}): {row.ok ? 'Passed' : 'Failed'}
-                  {outcomeDetail(row)}
-                  {row.generated?.length ? ` · Generated ${generatedSummary(row.generated)}.` : ''}
-                  {row.reportId && props.reports.some((p) => p.id === row.reportId) && (
-                    <Button variant="link" size="xs" className="h-auto py-0" onClick={() => api.invoke('reports:open', row.reportId)}>
-                      Open report
-                    </Button>
-                  )}
-                </li>
-              ))}
-            </ul>
+            // Failed rows show; passed ones fold away, so a test with many rows doesn't fill the list.
+            <RowResults name={t.name} rows={r.rows} data={t.data} reports={props.reports} />
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
