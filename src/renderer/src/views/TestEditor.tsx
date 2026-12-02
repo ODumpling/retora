@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
-import { isStateMatch, PAGE, PAGE_URL } from '../../../shared/checks'
+import { isStateMatch, PAGE, PAGE_URL, unknownRandomText } from '../../../shared/checks'
+import { GENERATED_NAMES, generatedKind, isUnknownRandom } from '../../../shared/generated'
 import { namesUsed } from '../../../shared/queries'
 import { frameName, runsInTab, stepWaitMs, usesTabs } from '../../../shared/steps'
 import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit, TestSuite, TextMatch, UploadFile } from '../../../shared/types'
@@ -80,12 +81,17 @@ export function TestEditor(props: {
     onState({ dirty, saving: saving || copying > 0 })
   }, [dirty, saving, copying, onState])
 
-  /** For each typed text, check and database check, the names it uses that are neither suite variables nor captured by an earlier step. */
+  /**
+   * For each typed text, check and database check, the names it uses that are neither suite variables, captured by
+   * an earlier step, nor generated; `random` lists `{{random.…}}` names Retora doesn't generate.
+   */
   const captured = new Set<string>(variables)
-  const uncaptured = steps.map((s) => {
+  const unknown = steps.map((s) => {
     if (s.type === 'capture') captured.add(s.name)
-    return namesUsed(s, test.capture.database?.kind).filter((n) => !captured.has(n))
+    const names = namesUsed(s, test.capture.database?.kind).filter((n) => !captured.has(n) && !generatedKind(n))
+    return { random: names.filter(isUnknownRandom), uncaptured: names.filter((n) => !isUnknownRandom(n)) }
   })
+  const uncaptured = unknown.map((u) => u.uncaptured)
 
   // Backup locators describe the element the recorded selector found; a new selector may mean another element.
   // By key, so a change that arrives late (files being copied) still goes to its step if the steps moved, and none if it went.
@@ -211,7 +217,7 @@ export function TestEditor(props: {
               Steps <span className="font-medium text-muted-foreground">({rows.length})</span>
             </>
           }
-          aside={variables.length ? 'Typed text and checks can use suite variables and earlier captures as {{name}}' : 'Checks must come after the captures they use'}
+          aside={`Typed text and checks can use ${variables.length ? 'suite variables, ' : ''}earlier captures and generated values (${GENERATED_NAMES.map((n) => `{{${n}}}`).join(', ')}) as {{name}}. Checks come after the captures they use.`}
         >
           <ol className="steps">
             {rows.map(({ key, step: s }, i) => (
@@ -228,6 +234,12 @@ export function TestEditor(props: {
                       {uncaptured[i].map((n) => `{{${n}}}`).join(', ')}{' '}
                       {uncaptured[i].length === 1 ? 'isn’t a suite variable, and no earlier step captures it' : 'aren’t suite variables, and no earlier step captures them'}.
                       {s.type === 'fill' && ` To type it as it is, write \\{{${uncaptured[i][0]}}}.`}
+                    </p>
+                  )}
+                  {unknown[i].random.length > 0 && (
+                    <p className="text-[12.5px] text-destructive" role="status">
+                      {unknownRandomText(unknown[i].random)}
+                      {s.type === 'fill' && ` To type it as it is, write \\{{${unknown[i].random[0]}}}.`}
                     </p>
                   )}
                 </div>

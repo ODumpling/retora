@@ -132,14 +132,17 @@ function criterionResult(s: Step): string | undefined {
   return undefined
 }
 
-/** Each check and network check with its outcome, and the captured values it refers to. */
+/**
+ * Each check and network check with its outcome, and the captured and generated values it refers to: `index` is
+ * the step that captured one, missing for a value the replay generated.
+ */
 export function acceptanceCriteria(r: Report): {
   index: number
   step: Criterion
   status: 'met' | 'unmet' | 'unchecked'
-  uses: { name: string; value: string; index: number }[]
+  uses: { name: string; value: string; index?: number }[]
 }[] {
-  const captures = new Map<string, { value: string; index: number }>()
+  const captures = new Map<string, { value: string; index?: number }>((r.generated ?? []).map((g) => [g.name, { value: g.value }]))
   const out: ReturnType<typeof acceptanceCriteria> = []
   r.steps.forEach((step, index) => {
     if (step.type === 'capture') captures.set(step.name, { value: step.value, index })
@@ -169,7 +172,7 @@ function criteriaHtml(r: Report): string {
           ? `The query <code class="sql">${esc(step.query)}</code> ${esc(queryVerb(step.match))} “${esc(step.expected)}”`
           : esc(describeRequest(step))
     const linked = uses.length
-      ? `<div class="muted">${uses.map((u) => `<code>{{${esc(u.name)}}}</code> = “${esc(u.value)}”, captured at step ${u.index + 1}`).join('<br>')}</div>`
+      ? `<div class="muted">${uses.map((u) => `<code>{{${esc(u.name)}}}</code> = “${esc(u.value)}”, ${u.index === undefined ? 'generated for this run' : `captured at step ${u.index + 1}`}`).join('<br>')}</div>`
       : ''
     return `<li class="ac ${status}"><span class="mk" aria-hidden="true">${mark}</span><div>
   <div><span class="sr">${label}: </span>${what} <span class="muted">(step ${index + 1})</span></div>
@@ -177,6 +180,13 @@ function criteriaHtml(r: Report): string {
 </div></li>`
   })
   return `<h2>Acceptance criteria (${met} of ${list.length} met)</h2><ul class="criteria">${items.join('')}</ul>`
+}
+
+/** The values the replay generated, such as `{{random.email}}`, so the run can be followed up (say, the account it made). */
+function generatedHtml(r: Report): string {
+  if (!r.generated?.length) return ''
+  const rows = r.generated.map((g) => `<tr><th><code>{{${esc(g.name)}}}</code></th><td>${esc(g.value)}</td></tr>`).join('')
+  return `<h2>Generated values</h2><p class="muted">Made for this run, and used wherever a step uses the name (a capture called now replaces {{now}} from then on).</p><table class="kv">${rows}</table>`
 }
 
 /** The errors the page logged, each with the step it was logged during. */
@@ -414,6 +424,7 @@ ${r.passed ? '<span class="badge warn">PASSED AFTER A RETRY</span>' : '<span cla
 <h1>${esc(r.testName)}</h1>
 <div class="meta">${esc(when)} · ${esc(browser)} · ${r.source === 'replay' ? 'Automated replay' : 'Manual recording'}${r.environment ? ` · ${esc(r.environment.name)} environment` : ''} · ${esc(r.startUrl)}</div>
 <h2>QA note</h2><div class="note${r.passed ? ' warn' : ''}">${esc(r.qaNote) || '<span class="muted">No note.</span>'}</div>
+${generatedHtml(r)}
 ${criteriaHtml(r)}
 ${consoleHtml(r)}
 <div class="tabs" role="tablist" aria-label="Report view">

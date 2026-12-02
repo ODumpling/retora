@@ -4,6 +4,7 @@
  * `{{name}}`. On replay the values are read again, so checks follow the data the run sees.
  */
 
+import { GENERATED_NAMES, generatedKind, isUnknownRandom } from './generated'
 import type { CheckMatch, StateMatch, SuiteVariable, TextMatch } from './types'
 
 export type Vars = Record<string, string>
@@ -19,13 +20,22 @@ export function suiteValues(variables: SuiteVariable[] | undefined, envId?: stri
 export const normalizeText = (v: string): string => v.replace(/\s+/g, ' ').trim()
 
 /**
- * A suite variable or captured value in a template: `{{name}}`, unless escaped as `\{{name}}`, that is, after an
- * odd number of backslashes. See templatePieces.
+ * A name in a template: a suite variable or captured value, or a generated value such as `random.email`. Only the
+ * `random.` namespace has dots, so text like `{{user.name}}`, meant for a page's own templates, stays text.
  */
-export const TOKEN = /(?<=(?:^|[^\\])(?:\\\\)*)\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
+const NAME = String.raw`random(?:\.[\w-]+)+|[A-Za-z_][\w-]*`
+
+/**
+ * A suite variable, captured or generated value in a template: `{{name}}`, unless escaped as `\{{name}}`, that is,
+ * after an odd number of backslashes. See templatePieces.
+ */
+export const TOKEN = new RegExp(String.raw`(?<=(?:^|[^\\])(?:\\\\)*)\{\{\s*(${NAME})\s*\}\}`, 'g')
 
 /** `{{name}}` with the backslashes right before it (group 1) and its name (group 2). */
-const TOKEN_AFTER_BACKSLASHES = /(\\*)\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
+const TOKEN_AFTER_BACKSLASHES = new RegExp(String.raw`(\\*)\{\{\s*(${NAME})\s*\}\}`, 'g')
+
+/** A string literal in SQL that is just one name, '{{name}}' (group 1). */
+export const WHOLE_LITERAL = new RegExp(String.raw`^'\{\{\s*(${NAME})\s*\}\}'$`)
 
 /** A piece of a template: literal text, or a `{{name}}` to fill in. */
 export type TemplatePiece = { text: string } | { name: string }
@@ -67,8 +77,28 @@ export const variableEnvName = (name: string): string => `RETORA_VAR_${name.repl
  */
 export function unknownNamesText(names: string[]): string {
   const unique = [...new Set(names)]
-  const what = unique.length === 1 ? 'isn’t a suite variable or a value' : 'aren’t suite variables or values'
-  return `${unique.map((n) => `{{${n}}}`).join(', ')} ${what} captured before this step.`
+  const list = (ns: string[]): string => ns.map((n) => `{{${n}}}`).join(', ')
+  // Only a replay generates values; while recording, nothing typed was one.
+  const generated = unique.filter((n) => generatedKind(n))
+  const others = unique.filter((n) => !isUnknownRandom(n) && !generatedKind(n))
+  const what = others.length === 1 ? 'isn’t a suite variable or a value' : 'aren’t suite variables or values'
+  return [
+    others.length ? `${list(others)} ${what} captured before this step.` : '',
+    generated.length
+      ? `${list(generated)} ${generated.length === 1 ? 'is' : 'are'} generated when the test replays: check the text the page shows now, then change it to ${generated.length === 1 ? 'that name' : 'those names'} in the test editor.`
+      : '',
+    unknownRandomText(unique.filter(isUnknownRandom))
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+/** Why `{{random.…}}` names aren't generated values, naming the ones that are; empty for none. */
+export function unknownRandomText(names: string[]): string {
+  if (!names.length) return ''
+  const list = names.map((n) => `{{${n}}}`).join(', ')
+  const known = GENERATED_NAMES.map((n) => `{{${n}}}`).join(', ')
+  return `${list} ${names.length === 1 ? 'isn’t a value' : 'aren’t values'} Retora generates: use ${known}. One label can follow random ones, as in {{random.email.seller}}.`
 }
 
 /** Names referenced by typed text or a check's expected text. */
@@ -98,6 +128,13 @@ export function fillTemplate(template: string, vars: Vars): { text: string; miss
  * added. For what the user typed while recording, and page text a check is made from.
  */
 export const escapeTemplate = (text: string): string => text.replace(TOKEN_AFTER_BACKSLASHES, (whole, slashes: string) => `${slashes}\\${whole}`)
+
+/**
+ * Escapes only `{{random.…}}` as escapeTemplate does: for steps saved before generated values, when such text wasn't
+ * a name and backslashes before it were text.
+ */
+export const escapeRandomNames = (text: string): string =>
+  text.replace(/(\\*)\{\{\s*random(?:\.[\w-]+)+\s*\}\}/g, (whole, slashes: string) => `${slashes}\\${whole}`)
 
 /** Selector of a check on the whole page rather than one element. */
 export const PAGE = 'body'

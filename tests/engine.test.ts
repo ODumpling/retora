@@ -2612,6 +2612,71 @@ describe('record → judge → replay in Chrome', () => {
     }
   })
 
+  it('types values generated for each replay, which later checks and the report use', async () => {
+    const c = controller()
+    const suite = await store.createSuite('Sign-ups')
+    const typed = 'Ada {{random.email}} #{{random.number}} #{{random.number.other}} at {{now}}'
+    const steps = (done: string): Step[] => [
+      { type: 'navigate', url: site.url, at: 0 },
+      { type: 'fill', selector: 'input[name=customer]', value: typed, at: 0 },
+      { type: 'check', selector: 'input[name=customer]', expected: typed, match: 'equals', at: 0 },
+      { type: 'click', selector: 'button[type=submit]', at: 0 },
+      { type: 'check', selector: '#done', expected: done, match: 'equals', at: 0 }
+    ]
+    const test = {
+      id: Store.newId(),
+      name: 'Sign up',
+      suiteId: suite.id,
+      startUrl: site.url,
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: steps('Thanks')
+    }
+    await store.saveTest(test)
+    const customer = (): string | null => new URLSearchParams(site.orders.at(-1)).get('customer')
+    const byName = (r: { generated?: { name: string; value: string }[] }): Record<string, string> => Object.fromEntries((r.generated ?? []).map((g) => [g.name, g.value]))
+
+    // the later check sees what was typed: it passes
+    const first = await c.replayTest(test.id)
+    expect(first).toMatchObject({ ok: true, checks: { passed: 2, total: 2 } })
+    expect(first.generated?.map((g) => g.name)).toEqual(['random.email', 'random.number', 'random.number.other', 'now'])
+    const a = byName(first)
+    expect(a['random.email']).toMatch(/^retora-[a-z0-9]{10}@example\.com$/)
+    expect(a['random.number']).toMatch(/^[1-9]\d{7}$/)
+    expect(a['random.number.other']).not.toBe(a['random.number'])
+    expect(a.now).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)
+    expect(customer()).toBe(`Ada ${a['random.email']} #${a['random.number']} #${a['random.number.other']} at ${a.now}`)
+    // shown with the test's last replay
+    expect((await store.getTest(test.id)).lastReplay?.generated).toEqual(first.generated)
+
+    // new values on the next replay
+    const second = await c.replayTest(test.id)
+    expect(second.ok).toBe(true)
+    expect(byName(second)['random.email']).not.toBe(a['random.email'])
+    expect(customer()).toContain(byName(second)['random.email'])
+
+    // a failed replay's report lists them, and the values its checks used
+    await store.saveTest({ ...test, steps: steps('Thanks {{random.email}}') })
+    const failed = await c.replayTest(test.id)
+    expect(failed).toMatchObject({ ok: false, failedStepIndex: 4 })
+    const email = byName(failed)['random.email']
+    expect(failed.error).toContain(`“Thanks ${email}”`)
+    const report = JSON.parse(await readFile(join(dir, 'reports', failed.reportId!, 'report.json'), 'utf8'))
+    expect(report.generated).toEqual(failed.generated)
+    const html = renderReportHtml(report)
+    expect(html).toContain(`<tr><th><code>{{random.email}}</code></th><td>${email}</td></tr>`)
+    expect(html).toContain(`<code>{{random.email}}</code> = “${email}”, generated for this run`)
+
+    // a suite variable called now is that value, not the time
+    await store.createVariable(suite.id, { name: 'now', value: 'yesterday' })
+    await store.saveTest(test)
+    const named = await c.replayTest(test.id)
+    expect(named.ok).toBe(true)
+    expect(named.generated?.map((g) => g.name)).toEqual(['random.email', 'random.number', 'random.number.other'])
+    expect(customer()).toMatch(/ at yesterday$/)
+  })
+
   it('lets checks added while recording use the suite’s variables, as they stand', async () => {
     site.price = '£100.00'
     site.checkoutTotal = undefined

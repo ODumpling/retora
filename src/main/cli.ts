@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { foundBySummary } from '../shared/locators'
+import { generatedSummary } from '../shared/generated'
 import { findPlace, placePath, type FoundPlace } from '../shared/places'
 import { passedOnRetry, stepList } from '../shared/steps'
 import type { ReplayResult, TestCase, TestEnvironment, TestSuite } from '../shared/types'
@@ -275,6 +276,8 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     deps.out(message)
     // Which steps' selectors missed, so they can be updated.
     if (result.foundBy?.length) deps.out(`${foundBySummary(result.foundBy)}.`)
+    // So a run's account can be found, or a failure followed up.
+    if (result.generated?.length) deps.out(`Generated ${generatedSummary(result.generated)}.`)
     if (report) deps.out(`Report: ${report}`)
     else if (!result.ok) deps.err('Its report could not be saved.')
     run({ result, message, ...(report ? { report } : {}) })
@@ -338,6 +341,7 @@ export function jsonResults({ scope, env, startedAt, ms, runs }: RunResults): un
       ...(r.result?.checks ? { checks: r.result.checks } : {}),
       ...(r.result?.failedStepIndex !== undefined ? { failedStep: r.result.failedStepIndex + 1 } : {}),
       ...(r.result?.retried?.length ? { retriedSteps: r.result.retried.map((i) => i + 1) } : {}),
+      ...(r.result?.generated?.length ? { generated: Object.fromEntries(r.result.generated.map((g) => [g.name, g.value])) } : {}),
       report: r.report ?? null
     }))
   }
@@ -354,7 +358,8 @@ function xml(text: string, attribute = false): string {
 /**
  * The results as JUnit XML, as CI servers read it: one <testsuite> named after the suite or group run (or the test),
  * a <testcase> per test with its suite and group as class name, <failure> for a failed test and <error> for one that
- * couldn't be replayed. Report paths are in the failure text, or in <system-out> for a pass that needed a retry.
+ * couldn't be replayed. Report paths are in the failure text, or in <system-out> for a pass that needed a retry;
+ * generated values are listed there too, for a pass as well.
  */
 export function junitXml({ scope, env, startedAt, ms, runs }: RunResults): string {
   const seconds = (n: number): string => (n / 1000).toFixed(3)
@@ -380,9 +385,11 @@ export function junitXml({ scope, env, startedAt, ms, runs }: RunResults): strin
   for (const r of runs) {
     const name = shared.has(key(r)) ? `${r.test.name} (${r.test.id})` : r.test.name
     const open = `    <testcase name="${xml(name, true)}" classname="${xml(classname(r), true)}" time="${seconds(r.ms)}"`
-    const body = r.report ? `${r.message}\nReport: ${r.report}` : r.message
+    // The values a run made up, so CI that keeps only this file can find, say, the account a signup test made.
+    const generated = r.result?.generated?.length ? `Generated ${generatedSummary(r.result.generated)}.` : ''
+    const body = [r.message, generated, r.report ? `Report: ${r.report}` : ''].filter(Boolean).join('\n')
     const s = status(r)
-    if (s === 'passed' && !r.report) lines.push(`${open}/>`)
+    if (s === 'passed' && !r.report && !generated) lines.push(`${open}/>`)
     else if (s === 'passed') lines.push(`${open}>`, `      <system-out>${xml(body)}</system-out>`, '    </testcase>')
     else {
       const tag = s === 'failed' ? 'failure' : 'error'

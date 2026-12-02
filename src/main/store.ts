@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { escapeTemplate, isValidName, variableEnvName } from '../shared/checks'
+import { escapeRandomNames, isValidName, variableEnvName } from '../shared/checks'
 import { isUnmet } from '../shared/requests'
 import {
   MAX_PARALLEL,
@@ -108,7 +108,7 @@ export class Store {
         written.push(slot)
       }
       await mkdir(this.testsDir, { recursive: true })
-      await writeWhole(this.testFile(test.id), JSON.stringify({ ...stored, templates: TEMPLATES }, null, 2))
+      await writeWhole(this.testFile(test.id), JSON.stringify({ ...stored, templates: Math.max(test.templates ?? 0, TEMPLATES) }, null, 2))
     } catch (err) {
       await Promise.all(written.map((slot) => this.vault.delete(account(test.id, slot)).catch(() => undefined)))
       throw err
@@ -714,19 +714,30 @@ function findSuite(suites: TestSuite[], id: string): TestSuite {
   return suite
 }
 
-/** How saved steps read `{{name}}`: 2 since suite variables, when typed text is filled in and backslashes before a name pair up. */
-const TEMPLATES = 2
+/**
+ * How saved steps read `{{name}}`: 2 since suite variables, when typed text is filled in and backslashes before a
+ * name pair up; 3 since generated values, when `{{random.email}}` and the like are names too.
+ */
+const TEMPLATES = 3
+
+/** A name as templates read it before generated values: no dots. */
+const PLAIN_NAME = String.raw`\{\{\s*[A-Za-z_][\w-]*\s*\}\}`
 
 /**
- * A test saved before suite variables, read so it replays as it did: its typed text was typed as it was, so it's
- * escaped; a backslash before a value in a check was text, so it's doubled.
+ * A test saved before the current templates, read so it replays as it did. Saved before suite variables: its typed
+ * text was typed as it was, so it's escaped; a backslash before a value in a check was text, so it's doubled. Saved
+ * before generated values: a `{{random.…}}` in typed text or a check's expected value was text, so it's escaped.
+ * (A database check's query is left as it is: SQL has no escape for `{{name}}`, and outside a quoted string `{{random.…}}` was
+ * SQL the database couldn't read. A quoted '{{random.…}}', once literal text, is now the generated value.)
  */
 export function currentTemplates(test: TestCase): TestCase {
-  if (test.templates === TEMPLATES) return test
-  const literalBackslashes = (t: string): string => t.replace(/(\\+)(?=\{\{\s*[A-Za-z_][\w-]*\s*\}\})/g, (s) => s + s)
+  if ((test.templates ?? 1) >= TEMPLATES) return test
+  const before = test.templates ?? 1
+  const escapePlain = (t: string): string => t.replace(new RegExp(String.raw`(\\*)${PLAIN_NAME}`, 'g'), (whole, slashes: string) => `${slashes}\\${whole}`)
+  const literalBackslashes = (t: string): string => t.replace(new RegExp(String.raw`(\\+)(?=${PLAIN_NAME})`, 'g'), (s) => s + s)
   const steps = test.steps.map((s): Step => {
-    if (s.type === 'fill' && !s.secret) return { ...s, value: escapeTemplate(s.value) }
-    if (s.type === 'check' || s.type === 'query') return { ...s, expected: literalBackslashes(s.expected) }
+    if (s.type === 'fill' && !s.secret) return { ...s, value: escapeRandomNames(before < 2 ? escapePlain(s.value) : s.value) }
+    if (s.type === 'check' || s.type === 'query') return { ...s, expected: escapeRandomNames(before < 2 ? literalBackslashes(s.expected) : s.expected) }
     return s
   })
   return { ...test, steps, templates: TEMPLATES }

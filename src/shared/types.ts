@@ -1,3 +1,7 @@
+import type { GeneratedValue } from './generated'
+
+export type { GeneratedValue }
+
 export type BrowserKind = 'chrome' | 'msedge' | 'inapp'
 
 /** A language a test can be exported to, as a script to run from the command line. */
@@ -48,7 +52,10 @@ export interface Located {
 export type Step = (
   | { type: 'navigate'; url: string; at: number }
   | { type: 'click'; selector: string; text?: string; at: number }
-  /** `value` may use suite variables and captured values as `{{name}}`, filled in on replay (not in secret fills). */
+  /**
+   * `value` may use suite variables, captured and generated values (such as `{{random.email}}`) as `{{name}}`,
+   * filled in on replay (not in secret fills).
+   */
   | { type: 'fill'; selector: string; value: string; secret?: boolean; at: number }
   | { type: 'select'; selector: string; value: string; at: number }
   | { type: 'press'; selector: string; key: 'Enter'; at: number }
@@ -314,7 +321,7 @@ export interface TestCase {
   noConsoleErrors?: boolean
   /** How the last replay went. Dropped when the steps are edited. */
   lastReplay?: LastReplay
-  /** How the steps read `{{name}}`; set when saved. Missing: saved before suite variables, and read as then. */
+  /** How the steps read `{{name}}`; set when saved. Missing: saved before suite variables, and read as then (see store.ts). */
   templates?: number
 }
 
@@ -377,6 +384,8 @@ export interface Report {
   passed?: boolean
   /** The environment a replay ran against; missing when it used the recorded site. */
   environment?: { name: string; baseUrl: string }
+  /** Values a replay generated for `{{random.email}}`, `{{now}}` and the like; missing when it used none. */
+  generated?: GeneratedValue[]
   screenshot?: string // base64 PNG
   /** Screencast of the run; written to report.html only. Unreached replay steps have `at: 0`. */
   frames?: Frame[]
@@ -477,6 +486,8 @@ export interface ReplayResult {
   reportId?: string
   /** Steps whose selector matched nothing, and the backup locator that found their element. */
   foundBy?: FoundBy[]
+  /** Values the replay generated for `{{random.email}}`, `{{now}}` and the like; missing when it used none. */
+  generated?: GeneratedValue[]
 }
 
 /** A cookie as the browser reports it. `expires` is missing for a cookie that lasts until the browser closes. */
