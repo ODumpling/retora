@@ -90,6 +90,55 @@ document.addEventListener('click', (e) => {
 });
 </script>`
 
+// Hover menus of other shapes: a plain box that renders its menu into the page, a panel shown by CSS on its group's
+// hover, a drawer collapsed to no height, a menu parked off the page until hovered, and a menu that scrolls.
+const MENUS = `<!doctype html><style>
+body{margin:0;font:14px sans-serif}
+#shop{position:absolute;left:20px;top:20px;height:20px;padding:8px;background:#ddd}
+#pop{position:absolute;left:20px;top:56px;background:#eee}
+#pop div{padding:6px}
+.group{position:absolute;left:200px;top:20px;padding:8px;background:#ddd}
+.group .panel{display:none;position:absolute;left:0;top:100%;padding:20px;background:#eee}
+.group:hover .panel{display:block}
+#more{position:absolute;left:400px;top:20px;padding:8px;background:#ddd}
+#more .drawer{max-height:0;overflow:hidden}
+#more:hover .drawer{max-height:200px}
+#parked{position:absolute;left:600px;top:20px;padding:8px;background:#ddd}
+#parked .fly{position:absolute;top:100%;left:0;transform:translateX(-100vw);background:#eee}
+#parked:hover .fly{transform:none}
+#long{position:absolute;left:800px;top:20px;padding:8px;background:#ddd}
+#long .list{display:none;position:absolute;top:100%;left:0;height:90px;overflow:auto;background:#eee;width:140px}
+#long:hover .list{display:block}
+#long .list a{display:block;height:30px}
+</style>
+<div id="shop">Shop</div>
+<div class="group"><span>Team</span><div class="panel"><a href="#" data-pick="Alice">Alice</a></div></div>
+<div id="more">More<div class="drawer"><a href="#" data-pick="Settings">Settings</a></div></div>
+<div id="parked">Parked<div class="fly"><a href="#" data-pick="Flown">Flown</a></div></div>
+<div id="long">Long<div class="list">${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<a href="#" data-pick="Item ${n}">Item ${n}</a>`).join('')}</div></div>
+<input id="q" style="position:absolute;left:20px;top:400px">
+<script>
+const shop = document.getElementById('shop');
+shop.addEventListener('mouseenter', () => {
+  if (document.getElementById('pop')) return;
+  const pop = document.createElement('div');
+  pop.id = 'pop';
+  pop.innerHTML = '<div>Apples</div><div>Pears</div>';
+  pop.querySelectorAll('div').forEach((o) => o.addEventListener('click', () => fetch('/api/picked?' + o.textContent)));
+  document.body.append(pop);
+});
+document.addEventListener('pointerover', (e) => {
+  const pop = document.getElementById('pop');
+  if (pop && !shop.contains(e.target) && !pop.contains(e.target)) pop.remove();
+});
+document.addEventListener('click', (e) => {
+  const item = e.target.closest('[data-pick]');
+  if (!item) return;
+  e.preventDefault();
+  fetch('/api/picked?' + encodeURIComponent(item.dataset.pick));
+});
+</script>`
+
 // An infinite list in a panel: scrolling to its end loads 20 more items. Items past 20 exist only after scrolling.
 // The page itself also scrolls; #log is a chat whose Send button scrolls it to its end.
 // #side is a short panel with a scrollbar to drag; #notes scrolls on Page Down from the field in it; #closed is a
@@ -741,9 +790,9 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(req.url === '/slow' ? SLOW : req.url === '/hover' ? HOVER : FEED)
     }
-    if (req.url === '/menu') {
+    if (req.url === '/menu' || req.url === '/menus') {
       res.writeHead(200, { 'content-type': 'text/html' })
-      return res.end(MENU)
+      return res.end(req.url === '/menu' ? MENU : MENUS)
     }
     if (req.url?.startsWith('/api/picked?')) {
       picks.push(decodeURIComponent(req.url.slice('/api/picked?'.length)))
