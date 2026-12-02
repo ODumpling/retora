@@ -358,7 +358,8 @@ function xml(text: string, attribute = false): string {
 /**
  * The results as JUnit XML, as CI servers read it: one <testsuite> named after the suite or group run (or the test),
  * a <testcase> per test with its suite and group as class name, <failure> for a failed test and <error> for one that
- * couldn't be replayed. Report paths are in the failure text, or in <system-out> for a pass that needed a retry.
+ * couldn't be replayed. Report paths are in the failure text, or in <system-out> for a pass that needed a retry;
+ * generated values are listed there too, for a pass as well.
  */
 export function junitXml({ scope, env, startedAt, ms, runs }: RunResults): string {
   const seconds = (n: number): string => (n / 1000).toFixed(3)

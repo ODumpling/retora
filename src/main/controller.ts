@@ -1004,7 +1004,7 @@ const DIALOG_KINDS = ['alert', 'confirm', 'prompt'] as const
 
 /**
  * Checks an edited test and keeps only the fields each step type has. The first step opens the start URL;
- * typed text and checks use only the suite's `variables` and values captured before them.
+ * typed text and checks use only the suite's `variables`, values captured before them and generated values.
  */
 export function validateEdit(
   edit: TestEdit,

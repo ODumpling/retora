@@ -186,7 +186,7 @@ function criteriaHtml(r: Report): string {
 function generatedHtml(r: Report): string {
   if (!r.generated?.length) return ''
   const rows = r.generated.map((g) => `<tr><th><code>{{${esc(g.name)}}}</code></th><td>${esc(g.value)}</td></tr>`).join('')
-  return `<h2>Generated values</h2><p class="muted">Made for this run, and used wherever a step uses the name (a capture of the same name replaces it from then on).</p><table class="kv">${rows}</table>`
+  return `<h2>Generated values</h2><p class="muted">Made for this run, and used wherever a step uses the name (a capture called now replaces {{now}} from then on).</p><table class="kv">${rows}</table>`
 }
 
 /** The errors the page logged, each with the step it was logged during. */
