@@ -80,8 +80,11 @@ type Op =
   | { kind: 'check_state'; selector: string; match: string; attribute: string; expected: Part[] }
   /** `onSite`: `url` is a path on the site under test, so --base-url moves it. */
   | { kind: 'request'; method: string; url: string; onSite: boolean; status: number }
-  /** A database check: the script doesn't connect to the database, so it leaves the check out. */
-  | { kind: 'skip' }
+  /**
+   * A check the script leaves out: a database check, as the script doesn't connect to the database, or a screenshot
+   * check, whose baseline picture is kept in Retora.
+   */
+  | { kind: 'skip'; what: 'database' | 'screenshot' }
   | { kind: 'dialog'; n: number }
 
 interface Plan {
@@ -100,10 +103,10 @@ interface Plan {
   readsOnly: number[]
   /** Environment variables holding typed passwords, with what each is typed into. */
   secrets: { env: string; field: string }[]
-  /** Checks the script runs; database checks are left out. */
+  /** Checks the script runs; database and screenshot checks are left out. */
   checks: number
-  /** Numbers of the database checks left out. */
-  skipped: number[]
+  /** Numbers of the database and screenshot checks left out. */
+  skipped: { n: number; what: 'database' | 'screenshot' }[]
   suite?: ExportContext['suite']
   /**
    * `{{name}}`s the steps use other than values the test captures: the suite's variables, with their value on
@@ -227,7 +230,9 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
         return { kind: 'request', method: step.method, url: onSite ? step.url.slice(site.length) : step.url, onSite, status: step.status }
       }
       case 'query':
-        return { kind: 'skip' }
+        return { kind: 'skip', what: 'database' }
+      case 'screenshot':
+        return { kind: 'skip', what: 'screenshot' }
       case 'dialog':
         return { kind: 'dialog', n }
     }
@@ -273,8 +278,8 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     dialogs,
     readsOnly: test.steps.flatMap((s, i) => (readsOnly(s) ? [i + 1] : [])),
     secrets,
-    checks: test.steps.filter((s) => isCriterion(s) && s.type !== 'query').length,
-    skipped: steps.filter((s) => s.op.kind === 'skip').map((s) => s.n),
+    checks: test.steps.filter((s) => isCriterion(s) && s.type !== 'query' && s.type !== 'screenshot').length,
+    skipped: steps.flatMap((s) => (s.op.kind === 'skip' ? [{ n: s.n, what: s.op.what }] : [])),
     suite: ctx.suite,
     vars,
     ...(test.startState ? { startState: test.startState } : {}),
@@ -398,9 +403,12 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
       'so they aren’t exported: the script starts in an empty browser, signed out.'
     )
   }
-  if (p.skipped.length) {
-    const which = stepList(p.skipped.map((n) => n - 1))
-    lines.push('', `Database checks aren’t exported: the script doesn’t connect to the database, so it skips ${which}.`)
+  const skipped = (what: 'database' | 'screenshot'): string => stepList(p.skipped.filter((s) => s.what === what).map((s) => s.n - 1))
+  if (p.skipped.some((s) => s.what === 'database')) {
+    lines.push('', `Database checks aren’t exported: the script doesn’t connect to the database, so it skips ${skipped('database')}.`)
+  }
+  if (p.skipped.some((s) => s.what === 'screenshot')) {
+    lines.push('', `Screenshot checks aren’t exported: their baseline pictures are kept in Retora, so the script skips ${skipped('screenshot')}.`)
   }
   if (p.secrets.length) {
     const width = Math.max(...p.secrets.map((s) => s.env.length))
@@ -458,7 +466,8 @@ const comment = (lines: string[], prefix: string): string =>
 const TEXT_OF = TEXT_OF_SOURCE
 
 export function exportScript(test: TestCase, lang: ScriptLanguage, ctx: ExportContext = {}): string {
-  const framed = test.steps.findIndex((s) => s.frame?.length)
+  // A screenshot check is skipped wherever it is, so its iframe doesn't matter.
+  const framed = test.steps.findIndex((s) => s.frame?.length && s.type !== 'screenshot')
   if (framed !== -1) throw new Error(`Step ${framed + 1} is inside an iframe, and steps in iframes can’t be exported as a script yet.`)
   const p = plan(test, lang, ctx)
   const recordedIn = RECORDED_IN[test.browser]
@@ -527,7 +536,7 @@ function body(
   return p.steps
     .map((s) =>
       s.op.kind === 'skip'
-        ? comment([`Step ${s.n} is a database check, which isn’t exported: ${s.title}`], l.comment)
+        ? comment([`Step ${s.n} is a ${s.op.what} check, which isn’t exported: ${s.title}`], l.comment)
         : `${l.fn('step')}(${s.n}, ${lit(s.title)}${s.wait === undefined ? '' : `, ${l.wait(s.wait)}`})${l.end}\n${call(s.op)}${l.end}`
     )
     .join('\n\n')

@@ -43,6 +43,17 @@ describe('test search', () => {
     expect(searchTest(t, 'contains')).toBeNull()
   })
 
+  it('finds a screenshot check by its element, or as a screenshot', () => {
+    const viewport = { width: 1280, height: 800, scale: 1 }
+    const t = testOf([
+      { type: 'screenshot', selector: '#badge', baseline: 'b1', viewport, threshold: 0.01, at: 0 },
+      { type: 'screenshot', selector: 'body', baseline: 'b2', viewport, threshold: 0.01, at: 1 }
+    ])
+    expect(searchTest(t, '#badge')?.steps).toEqual([{ index: 0, text: 'Check #badge looks like its baseline screenshot (up to 1% different)' }])
+    expect(searchTest(t, 'screenshot')?.steps.map((s) => s.index)).toEqual([0, 1])
+    expect(searchTest(t, 'body')).toBeNull()
+  })
+
   it('doesn’t match the step list’s own wording', () => {
     expect(searchTest(test, 'go to')).toBeNull()
     expect(searchTest(test, 'click')).toBeNull()

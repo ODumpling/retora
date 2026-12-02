@@ -178,7 +178,7 @@ const OWNER = `function () {
  * The iframe an iframe path's selector finds, through shadow roots (see SHADOW), or null. Throws if a selector matches
  * more than one element: the recorded iframe can't be told from another one now.
  */
-const FIND_IFRAME = `(selector) => {
+export const FIND_IFRAME = `(selector) => {
   const parts = selector.split(${JSON.stringify(SHADOW)});
   let root = document, el = null;
   for (let i = 0; i < parts.length; i++) {
@@ -303,6 +303,13 @@ export class FrameTracker {
 
   isTop(frameId: string): boolean {
     return frameId === this.mainFrame
+  }
+
+  /** Every frame known now, the top page's included, with the session that reaches it. */
+  frames(): { frameId: string; session: CdpSession }[] {
+    const out = [...this.contexts.entries()].map(([frameId, c]) => ({ frameId, session: c.session }))
+    if (this.mainFrame && !this.contexts.has(this.mainFrame)) out.unshift({ frameId: this.mainFrame, session: this.top })
+    return out
   }
 
   /** The default context of every frame known now, the top page's included. */

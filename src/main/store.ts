@@ -33,6 +33,8 @@ import { renderReportHtml, requestsByStep } from './report'
 import { normalizeSlackWebhook } from './slack'
 import { account, hasPlainSecrets, joinSecrets, keepUnresolved, KeychainError, slotsOf, splitSecrets, type SecretVault, type StoredTest } from './secrets'
 import { normalizeBaseUrl } from './urls'
+import { baselineIds, isBaselineId } from '../shared/screenshots'
+import { readPng } from './screenshot'
 
 /**
  * JSON-on-disk storage for tests and failure reports.
@@ -68,6 +70,85 @@ export class Store {
    */
   private uploadsDir(testId: string): string {
     return join(this.root, 'files', safeId(testId))
+  }
+  /** Baseline pictures of a test's screenshot checks: baselines/<test id>/<baseline id>.png. */
+  private baselinesDir(testId: string): string {
+    return join(this.root, 'baselines', safeId(testId))
+  }
+  private baselineFile(testId: string, id: string): string {
+    return join(this.baselinesDir(testId), `${safeId(id)}.png`)
+  }
+
+  /** Saves a picture as a baseline of one of the test's screenshot checks, replacing the one it had. */
+  async saveBaseline(testId: string, id: string, png: Buffer): Promise<void> {
+    await mkdir(this.baselinesDir(testId), { recursive: true })
+    await writeWhole(this.baselineFile(testId, id), png)
+  }
+
+  /**
+   * A baseline picture, with its version: its content and when it was saved, so a baseline accepted again after
+   * another (the same picture back) is a new version.
+   */
+  async readBaseline(testId: string, id: string): Promise<{ png: Buffer; version: string }> {
+    const path = this.baselineFile(testId, id)
+    for (;;) {
+      const before = (await stat(path)).mtimeMs
+      const png = await readFile(path)
+      const after = (await stat(path)).mtimeMs
+      // Read again if it was replaced as it was read.
+      if (before === after) return { png, version: `${sha256(png)}:${after}` }
+    }
+  }
+
+  /** Removes baselines the test's steps no longer use. */
+  private async pruneBaselines(test: TestCase): Promise<void> {
+    const used = new Set(baselineIds(test.steps).map((id) => `${id}.png`))
+    const dir = this.baselinesDir(test.id)
+    for (const name of await readdir(dir).catch(() => [] as string[])) if (!used.has(name)) await rm(join(dir, name), { force: true })
+  }
+
+  /**
+   * Makes the picture a replay took for a failed screenshot check the test's new baseline. `index` is the check's
+   * step in the report. Each picture can be accepted once, so an older one can't replace a newer baseline by accident.
+   */
+  acceptBaseline(reportId: string, index: number): Promise<void> {
+    return this.serial(async () => {
+      const dir = join(this.reportsDir, safeId(reportId))
+      const report: StoredReport = JSON.parse(await readFile(join(dir, 'report.json'), 'utf8'))
+      const offered = stepIndexes(report.newBaselines)
+      const step = Number.isSafeInteger(index) && Array.isArray(report.steps) ? report.steps[index] : undefined
+      if (step?.type !== 'screenshot' || !isBaselineId(step.baseline) || !offered.includes(index) || typeof report.testId !== 'string') {
+        throw new Error('This report has no new picture for that step.')
+      }
+      const test = await this.loadTest(report.testId).catch(() => undefined)
+      if (!test) throw new Error('The test was deleted.')
+      // The same check, of the same element: an edit may have pointed it at another since.
+      const same = (s: Step): boolean =>
+        s.type === 'screenshot' && s.baseline === step.baseline && s.selector === step.selector && JSON.stringify(s.frame ?? []) === JSON.stringify(step.frame ?? [])
+      if (!test.steps.some(same)) {
+        const moved = test.steps.some((s) => s.type === 'screenshot' && s.baseline === step.baseline)
+        throw new Error(
+          moved
+            ? 'The check now looks for its element another way (its selector or iframe changed), so this picture may not be of it. Replay the test, and accept the picture from its report.'
+            : 'The test no longer has this screenshot check.'
+        )
+      }
+      // A picture from an older replay mustn't undo a baseline accepted since, from another report.
+      const now = await this.readBaseline(test.id, step.baseline).catch(() => undefined)
+      const compared = report.comparedWith?.[index]
+      if (!now || typeof compared !== 'string' || now.version !== compared) {
+        throw new Error('The baseline changed since this replay. Replay the test, and accept the picture from its report.')
+      }
+      const png = await readFile(join(dir, shotFile(index)))
+      try {
+        readPng(png)
+      } catch {
+        throw new Error('This report’s picture can’t be read, so it can’t become the baseline.')
+      }
+      await this.saveBaseline(test.id, step.baseline, png)
+      const newBaselines = offered.filter((i) => i !== index)
+      await writeWhole(join(dir, 'report.json'), JSON.stringify({ ...report, newBaselines }, null, 2))
+    })
   }
 
   static newId(): string {
@@ -232,11 +313,23 @@ export class Store {
         const was = sameTime.length === 1 ? sameTime[0] : inPlace?.type === 'fill' && inPlace.secret && inPlace.selector === s.selector ? inPlace : undefined
         if (was) keepUnresolved(was, s)
       })
+      // A screenshot check keeps the baseline, page size and scroll position it was recorded with, as saved now: an edit
+      // made meanwhile may have removed the check, and its picture with it.
+      const shots = new Map(saved.steps.flatMap((s) => (s.type === 'screenshot' ? [[s.baseline, s] as const] : [])))
+      fields.steps.forEach((s, i) => {
+        if (s.type !== 'screenshot') return
+        const was = shots.get(s.baseline)
+        if (!was) throw new Error(`Step ${i + 1}: this test has no such baseline picture.`)
+        s.viewport = was.viewport
+        if (was.scroll) s.scroll = was.scroll
+        else delete s.scroll
+      })
       const edited: TestCase = { ...test, ...fields, id: test.id }
       // A rename in the editor keeps the history.
       if (replays && sameRun(saved, edited)) edited.replays = replays
       await this.writeTest(edited)
       await this.pruneUploads(edited).catch(() => undefined)
+      await this.pruneBaselines(edited).catch(() => undefined)
       return edited
     })
   }
@@ -349,6 +442,7 @@ export class Store {
       const stored = await this.readStored(id).catch(() => undefined)
       await rm(this.testFile(id), { force: true })
       await rm(this.uploadsDir(id), { recursive: true, force: true })
+      await rm(this.baselinesDir(id), { recursive: true, force: true })
       if (stored) await Promise.all(slotsOf(stored).map((slot) => this.vault.delete(account(id, slot)).catch(() => undefined)))
     })
   }
@@ -617,9 +711,17 @@ export class Store {
   async saveReport(report: Report): Promise<string> {
     const dir = join(this.reportsDir, safeId(report.id))
     await mkdir(dir, { recursive: true })
-    // Frames live only in the HTML; listing reports parses every report.json.
-    const { frames: _frames, ...meta } = report
-    const stored: StoredReport = { ...meta, video: hasVideo(report) }
+    // Frames and pictures live only in the HTML; listing reports parses every report.json.
+    const { frames: _frames, shots, ...meta } = report
+    // A failed screenshot check's picture is kept apart too, so it can become the test's baseline.
+    const newBaselines = replacements(report)
+    const { comparedWith: _versions, ...rest } = meta
+    const comparedWith: Record<number, string> = {}
+    for (const i of newBaselines) {
+      await writeFile(join(dir, shotFile(i)), Buffer.from(shots![i].actual!, 'base64'))
+      comparedWith[i] = report.comparedWith![i]
+    }
+    const stored: StoredReport = { ...rest, video: hasVideo(report), ...(newBaselines.length ? { newBaselines, comparedWith } : {}) }
     // The HTML first, then the listing's report.json in one piece, so a report listed while others save opens whole.
     const html = join(dir, 'report.html')
     await writeFile(html, renderReportHtml(report))
@@ -660,8 +762,25 @@ export class Store {
   }
 }
 
-/** report.json: a report without its frames, which live only in report.html. `video` is missing in reports saved before it was stored. */
-type StoredReport = Omit<Report, 'frames'> & { video?: boolean }
+/**
+ * report.json: a report without its frames and pictures, which live only in report.html. `video` is missing in reports
+ * saved before it was stored. `newBaselines`: screenshot checks (step indexes) whose picture is kept to become a baseline.
+ */
+type StoredReport = Omit<Report, 'frames' | 'shots'> & { video?: boolean; newBaselines?: number[] }
+
+/** Step indexes, if `raw` is a list of them (report.json may have been changed by hand). */
+const stepIndexes = (raw: unknown): number[] => (Array.isArray(raw) ? raw.filter((i): i is number => Number.isSafeInteger(i) && i >= 0) : [])
+
+const sha256 = (data: Buffer): string => createHash('sha256').update(data).digest('hex')
+
+/** The file in a report's folder holding the picture a replay took for the screenshot check at step `index`. */
+const shotFile = (index: number): string => `shot-${index}.png`
+
+/** A replay's failed screenshot checks with a picture that can replace the test's baseline. */
+function replacements(r: Report): number[] {
+  if (r.source !== 'replay' || !r.testId) return []
+  return r.steps.flatMap((s, i) => (s.type === 'screenshot' && s.result?.ok === false && r.shots?.[i]?.actual && r.comparedWith?.[i] ? [i] : []))
+}
 
 /**
  * A CSV file chosen in the editor, read as a test's data (see parseCsv). It must be UTF-8 text, as spreadsheet apps
@@ -691,7 +810,7 @@ export function hasVideo(r: Report): boolean {
 }
 
 /** A report's list entry. `video`: whether report.html has a video. */
-export function reportSummary(r: Omit<Report, 'frames'>, video: boolean): ReportSummary {
+export function reportSummary(r: Omit<Report, 'frames' | 'shots'> & { newBaselines?: number[] }, video: boolean): ReportSummary {
   return {
     id: r.id,
     testName: r.testName,
@@ -703,6 +822,7 @@ export function reportSummary(r: Omit<Report, 'frames'>, video: boolean): Report
     unmetChecks: r.steps.filter(isUnmet).length,
     ...(r.steps.some((s) => s.retried !== undefined) ? { retried: r.steps.filter((s) => s.retried !== undefined).length } : {}),
     ...(r.passed ? { passed: true } : {}),
+    ...(stepIndexes(r.newBaselines).length ? { newBaselines: stepIndexes(r.newBaselines) } : {}),
     video,
     // The requests report.html lists; it leaves out those no action caused.
     ...(r.network ? { requests: requestsByStep(r).groups.reduce((n, g) => n + g.requests.length, 0) } : {}),

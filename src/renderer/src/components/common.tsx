@@ -153,7 +153,7 @@ export function StepTag({ step }: { step: Step }) {
         : 'muted'
   return (
     <Badge variant={variant} className="tag w-[76px] justify-center rounded-md font-mono text-[10.5px] font-semibold tracking-wide uppercase">
-      {step.type}
+      {step.type === 'screenshot' ? 'shot' : step.type}
     </Badge>
   )
 }

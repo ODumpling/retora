@@ -116,6 +116,21 @@ export type Step = (
    */
   | { type: 'query'; query: string; expected: string; match: TextMatch; at: number; result?: QueryResult }
   /**
+   * Acceptance criterion: the element (or, for `body`, the visible page) must look like the baseline picture.
+   * `baseline` names the picture in the data folder; `threshold` is the share of pixels (0–1) that may differ.
+   */
+  | {
+      type: 'screenshot'
+      selector: string
+      baseline: string
+      viewport: ShotViewport
+      /** For the page: where it was scrolled to, so the replay pictures the same part of it. */
+      scroll?: { x: number; y: number }
+      threshold: number
+      at: number
+      result?: ScreenshotResult
+    }
+  /**
    * An alert, confirm or prompt the page showed, and how it was answered: accepted (OK) or dismissed (Cancel),
    * with the text typed into a prompt. Replay answers it the same way.
    */
@@ -136,6 +151,33 @@ export type Step = (
    */
   tab?: number
 } & Located
+
+/** The page's size and pixel ratio when a baseline was taken. Replays show the page at this size, so the pictures line up. */
+export interface ShotViewport {
+  width: number
+  height: number
+  scale: number
+}
+
+/**
+ * How a screenshot check went in one run. Pixel differences are measured by colour, ignoring anti-aliasing; the check
+ * fails when more than its threshold of pixels differ, or when the picture's size changed.
+ */
+export interface ScreenshotResult {
+  ok: boolean
+  /** Share of pixels that differed from the baseline (0–1). Missing when no picture could be taken. */
+  diff?: number
+  /** Why the check failed other than by its pixels, such as a missing element or a changed size. */
+  note?: string
+}
+
+/** Pictures of a screenshot check, as base64 PNGs, for a report. */
+export interface ShotImages {
+  baseline?: string
+  actual?: string
+  /** The differing pixels in red over a faded baseline. */
+  diff?: string
+}
 
 /** A point in an element's box, as fractions of its width and height from its top left: { x: 0.5, y: 0.5 } is its centre. */
 export interface BoxPoint {
@@ -246,6 +288,20 @@ export type NewCheckStep =
   | { type: 'request'; method: string; url: string; status: number }
   /** Run straight away on the recording's database, to show how it goes. */
   | { type: 'query'; query: string; expected: string; match: TextMatch }
+  /**
+   * `shot` is the id of a picture taken with `record:screenshot`, which becomes the baseline; the element (and its
+   * iframe, backups and tab) is the one the picture was taken of.
+   */
+  | { type: 'screenshot'; shot: string; threshold: number }
+
+/** A picture of an element or the page taken while recording, to become a screenshot check's baseline. */
+export interface ShotPreview {
+  shot: string
+  /** Base64 PNG. */
+  image: string
+  width: number
+  height: number
+}
 
 /** A screencast frame: base64 JPEG and when it was received. */
 export interface Frame {
@@ -485,6 +541,13 @@ export interface Report {
   /** The screen size or device the run used; for a test without one, the size the browser had. Missing in older reports. */
   screen?: ScreenSize
   screenshot?: string // base64 PNG
+  /** Baseline, actual and diff pictures of screenshot checks, by step index. Written to report.html only. */
+  shots?: Record<number, ShotImages>
+  /**
+   * The version (see Store.readBaseline) of the baseline each of a replay's screenshot checks compared with, by step,
+   * so a new picture is accepted only over the baseline it was compared with.
+   */
+  comparedWith?: Record<number, string>
   /** Screencast of the run; written to report.html only. Unreached replay steps have `at: 0`. */
   frames?: Frame[]
   network?: NetworkEntry[]
@@ -511,6 +574,8 @@ export interface ReportSummary {
   retried?: number
   /** A replay that passed only after retrying steps. */
   passed?: boolean
+  /** Failed screenshot checks (step indexes) whose picture from this run can become the test's new baseline. */
+  newBaselines?: number[]
   /** Whether report.html has a video of the run. False for reports saved before this was stored. */
   video: boolean
   /** Requests report.html lists by step; missing when network capture was off. */

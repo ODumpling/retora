@@ -154,6 +154,10 @@ export function stepContent(step: Step): string[] {
     case 'dialog':
       out.push(oneLine(step.message), step.text)
       break
+    case 'screenshot':
+      // The whole page's stand-in selector reads as "the page", as for a check; "screenshot" finds every one.
+      out.push(step.selector === PAGE ? undefined : step.selector, 'screenshot')
+      break
     default:
       // A new kind of step needs its content listed here.
       step satisfies never

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PNG } from 'pngjs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle, type BrowserTab } from '../src/main/browsers'
 import { captureState, loadState } from '../src/main/browserState'
@@ -11,9 +12,10 @@ import { Recorder } from '../src/main/recorder'
 import { consoleErrorsByStep, renderReportHtml, requestsByStep, videoTimeline } from '../src/main/report'
 import { replay, StepError, type QueryRunner } from '../src/main/replayer'
 import { Screencast } from '../src/main/screencast'
+import { compareShots } from '../src/main/screenshot'
 import { MemoryVault } from '../src/main/secrets'
-import { Store } from '../src/main/store'
-import { NOT_FOUND } from '../src/shared/checks'
+import { reportSummary, Store } from '../src/main/store'
+import { NOT_FOUND, PAGE } from '../src/shared/checks'
 import { keptReplay } from '../src/shared/data'
 import { bindQuery } from '../src/shared/queries'
 import { describeStep } from '../src/shared/steps'
@@ -3228,6 +3230,7 @@ describe('record → judge → replay in Chrome', () => {
     expect(() => validateEdit({ ...edit, startState: 'Ada' })).toThrow('A test that opens a file can’t save or start from a state.')
     expect(validateEdit(edit).startState).toBeUndefined()
   })
+
   const sizeCheck = (expected: string): Step => ({ type: 'check', selector: '#size', expected, match: 'equals', at: 0 })
 
   it('records and replays at the test’s device', async () => {
@@ -3339,5 +3342,369 @@ describe('record → judge → replay in Chrome', () => {
     const r3 = await report(unsized.reportId!)
     expect(r3.json.screen).toEqual({ width: 1280, height: 800 })
     expect(r3.html).toContain('1280 × 800 screen')
+  }, 120_000)
+
+  /** Every pixel of a PNG, as #rrggbb, with how many there are of each. */
+  const colours = (png: Buffer | string): Map<string, number> => {
+    const img = PNG.sync.read(typeof png === 'string' ? Buffer.from(png, 'base64') : png)
+    const out = new Map<string, number>()
+    for (let i = 0; i < img.data.length; i += 4) {
+      const hex = '#' + [0, 1, 2].map((k) => img.data[i + k].toString(16).padStart(2, '0')).join('')
+      out.set(hex, (out.get(hex) ?? 0) + 1)
+    }
+    return out
+  }
+
+  it('checks how an element looks against its baseline, shows the difference and accepts a new baseline', async () => {
+    const c = controller()
+    Object.assign(site.look, { color: '#0891b2', width: 120 })
+    await c.startRecording({ name: 'Badge', startUrl: site.url + 'look', browser: 'chrome', capture: { network: false, database: null } })
+    await lastHandle!.page!.waitForSelector('#badge')
+    const shot = await c.screenshot({ selector: '#badge' })
+    expect(shot).toMatchObject({ width: 120, height: 40 })
+    // the picture is of the badge, and only the badge
+    expect([...colours(shot.image)]).toEqual([['#0891b2', 120 * 40]])
+    await expect(c.screenshot({ selector: '#nothing' })).rejects.toThrow('#nothing was not found, so no picture was taken.')
+    await expect(c.screenshot({ selector: '@url' })).rejects.toThrow('Pick an element, or the page')
+    expect(() => c.addStep({ type: 'screenshot', shot: shot.shot, threshold: 1.5 })).toThrow('between 0% and 100%')
+    expect(c.addStep({ type: 'screenshot', shot: shot.shot, threshold: 0.01 })).toMatchObject({
+      type: 'screenshot',
+      selector: '#badge',
+      baseline: shot.shot,
+      viewport: { width: 1280, height: 800, scale: 1 },
+      result: { ok: true, diff: 0 }
+    })
+    expect(() => c.addStep({ type: 'screenshot', shot: shot.shot, threshold: 0.01 })).toThrow('already a check')
+    expect(() => c.addStep({ type: 'screenshot', shot: 'made-up', threshold: 0.01 })).toThrow('Take the picture again')
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    const id = result.test.id
+    expect(result.test.steps[1]).not.toHaveProperty('result')
+    expect(describeStep(result.test.steps[1])).toBe('Check #badge looks like its baseline screenshot (up to 1% different)')
+    expect((await store.readBaseline(id, shot.shot)).png.toString('base64')).toBe(shot.image)
+
+    expect(await c.replayTest(id)).toMatchObject({ ok: true, checks: { passed: 1, total: 1 } })
+
+    // the badge changes colour: every pixel of it differs
+    site.look.color = '#b91c1c'
+    const failed = await c.replayTest(id)
+    expect(failed).toMatchObject({ ok: false, failedStepIndex: 1, checks: { passed: 0, total: 1 } })
+    expect(failed.error).toBe('Expected #badge to look like its baseline screenshot. 100% of pixels differ from the baseline, more than the 1% allowed.')
+    const reportDir = join(dir, 'reports', failed.reportId!)
+    const report = JSON.parse(await readFile(join(reportDir, 'report.json'), 'utf8'))
+    expect(report.shots).toBeUndefined() // pictures stay out of report.json
+    expect(report.newBaselines).toEqual([1])
+    expect(report.steps[1].result).toEqual({ ok: false, diff: 1 })
+    const html = await readFile(join(reportDir, 'report.html'), 'utf8')
+    for (const label of ['Baseline', 'Actual', 'Difference']) expect(html).toContain(`alt="${label} picture, step 2"`)
+    expect(html).toContain('Accept step 2 as new baseline')
+    const pictures = [...html.matchAll(/alt="(\w+) picture, step 2" src="data:image\/png;base64,([^"]+)"/g)].map((m) => [m[1], m[2]])
+    expect(pictures.map(([label]) => label)).toEqual(['Baseline', 'Actual', 'Difference'])
+    expect(colours(pictures[0][1]).get('#0891b2')).toBe(120 * 40)
+    expect(colours(pictures[1][1]).get('#b91c1c')).toBe(120 * 40)
+    expect(colours(pictures[2][1]).get('#ff0000')).toBe(120 * 40) // every pixel differs, in red
+    expect((await store.listReports()).find((r) => r.id === failed.reportId)).toMatchObject({ unmetChecks: 1, newBaselines: [1] })
+
+    // the badge changes again before anyone looks: a later replay fails with a green badge
+    site.look.color = '#15803d'
+    const later = await c.replayTest(id)
+    expect(later).toMatchObject({ ok: false, failedStepIndex: 1 })
+    await expect(c.acceptBaseline(failed.reportId!, 0)).rejects.toThrow('no new picture')
+    // a picture that can't be read isn't accepted, and stays on offer
+    const laterShot = join(dir, 'reports', later.reportId!, 'shot-1.png')
+    const whole = await readFile(laterShot)
+    await writeFile(laterShot, whole.subarray(0, 100))
+    await expect(c.acceptBaseline(later.reportId!, 1)).rejects.toThrow('can’t be read')
+    await writeFile(laterShot, whole)
+    // accepting the newer picture makes the replay pass
+    await c.acceptBaseline(later.reportId!, 1)
+    expect((await store.listReports()).find((r) => r.id === later.reportId)).not.toHaveProperty('newBaselines')
+    expect(await c.replayTest(id)).toMatchObject({ ok: true, checks: { passed: 1, total: 1 } })
+    await expect(c.acceptBaseline(later.reportId!, 1)).rejects.toThrow('no new picture') // accepted once
+    // the older report's picture can't undo it
+    await expect(c.acceptBaseline(failed.reportId!, 1)).rejects.toThrow('The baseline changed since this replay.')
+    expect((await store.readBaseline(id, shot.shot)).png.equals(whole)).toBe(true)
+    // back to blue, accepted from a report that compared with green: the first report, which compared with the
+    // earlier blue, still can't be accepted
+    site.look.color = '#0891b2'
+    const back = await c.replayTest(id)
+    expect(back).toMatchObject({ ok: false, failedStepIndex: 1 })
+    await c.acceptBaseline(back.reportId!, 1)
+    await expect(c.acceptBaseline(failed.reportId!, 1)).rejects.toThrow('The baseline changed since this replay.')
+    // a hidden badge isn't taken for the page behind it
+    site.look.hidden = true
+    expect((await c.replayTest(id)).error).toBe('Expected #badge to look like its baseline screenshot. #badge is hidden, so no picture was taken.')
+    site.look.hidden = false
+
+    // a few pixels differ: within the threshold it passes, beyond it fails
+    site.look.width = 121
+    const edit = (threshold: unknown, extra: object = {}) => ({
+      ...result.test,
+      steps: result.test.steps.map((s) => (s.type === 'screenshot' ? { ...s, threshold, ...extra } : s)) as Step[]
+    })
+    const resized = await c.replayTest(id)
+    expect(resized.error).toContain('The picture is 121×40 pixels, but the baseline is 120×40.')
+    // a change in size fails whatever the threshold
+    await c.updateTest(id, edit(1))
+    expect((await c.replayTest(id)).error).toContain('The picture is 121×40 pixels')
+
+    // an edit keeps the baseline and page size, and can't point at another picture or another page size
+    await c.updateTest(id, edit(0.5, { viewport: { width: 10, height: 10, scale: 1 } }))
+    const edited = await store.getTest(id)
+    expect(edited.steps[1]).toMatchObject({ baseline: shot.shot, viewport: { width: 1280, height: 800, scale: 1 }, threshold: 0.5 })
+    await expect(c.updateTest(id, edit(0.5, { baseline: 'other' }))).rejects.toThrow('no such baseline picture')
+    await expect(c.updateTest(id, edit(2))).rejects.toThrow('Step 2: Allow between 0% and 100% of pixels to differ.')
+    await expect(c.updateTest(id, edit('1.5'))).rejects.toThrow('between 0% and 100%')
+    await expect(c.updateTest(id, { ...edit(0.5), steps: [...edit(0.5).steps, edit(0.5).steps[1]] })).rejects.toThrow(
+      'Step 3 has the same baseline picture as step 2.'
+    )
+
+    // removing the check removes its picture, as does deleting the test
+    await c.updateTest(id, { ...edited, steps: edited.steps.slice(0, 1) })
+    await expect(store.readBaseline(id, shot.shot)).rejects.toThrow()
+    await expect(c.acceptBaseline(failed.reportId!, 1)).rejects.toThrow()
+    await store.deleteTest(id)
+    expect(existsSync(join(dir, 'baselines', id))).toBe(false)
+  }, 180_000)
+
+  it('pictures the page where it was scrolled to, with the pointer off the page', async () => {
+    const recorded: unknown[] = []
+    const c = new Controller(
+      store,
+      async () => (lastHandle = await launchExternal('chrome', { headless: true })),
+      (channel, step) => void (channel === 'record:step' && recorded.push(step))
+    )
+    Object.assign(site.look, { color: '#0891b2', width: 120 })
+    await c.startRecording({ name: 'Scrolled badge', startUrl: site.url + 'look', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.click('#badge')
+    // the user goes to Retora to add the check, so the badge isn't hovered
+    await page.mouse.move(600, 700)
+    await page.evaluate(() => scrollTo({ top: 10, behavior: 'instant' }))
+    const shot = await c.screenshot({ selector: PAGE })
+    expect(shot).toMatchObject({ width: 1280, height: 800 })
+    expect(c.addStep({ type: 'screenshot', shot: shot.shot, threshold: 0 })).toMatchObject({ selector: PAGE, scroll: { x: 0, y: 10 } })
+
+    // a picture taken before more steps were recorded can't be added after them
+    const stale = await c.screenshot({ selector: PAGE })
+    const before = recorded.length
+    await page.click('h1')
+    await expect.poll(() => recorded.length).toBeGreaterThan(before)
+    expect(() => c.addStep({ type: 'screenshot', shot: stale.shot, threshold: 0 })).toThrow('Take it again')
+
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(describeStep(result.test.steps[2])).toBe('Check the page looks like its baseline screenshot (up to 0% different)')
+    // the replay clicks the badge, leaving the pointer on it, and starts at the top of the page
+    expect(await c.replayTest(result.test.id)).toMatchObject({ ok: true, checks: { passed: 1, total: 1 } })
+  }, 180_000)
+
+  it('pictures an element inside a cross-site iframe where it shows on the page', async () => {
+    const c = controller()
+    Object.assign(site.look, { color: '#0891b2', width: 120 })
+    await c.startRecording({ name: 'Framed badge', startUrl: site.url + 'look-frame', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.frameLocator('#shop').locator('#badge').waitFor()
+    const picked = c.pickElement('check')
+    await page.frameLocator('#shop').locator('[data-retora-pick]').first().waitFor({ state: 'attached' })
+    await clickIn(page, ['#shop'], '#badge', false)
+    const badge = await picked
+    expect(badge).toMatchObject({ selector: '#badge', frame: ['#shop'] })
+    const shot = await c.screenshot(badge!)
+    expect(shot).toMatchObject({ width: 120, height: 40 })
+    expect([...colours(shot.image)]).toEqual([['#0891b2', 120 * 40]])
+    // the same selector on the top page finds nothing
+    await expect(c.screenshot({ selector: '#badge' })).rejects.toThrow('#badge was not found')
+    const shot2 = await c.screenshot(badge!)
+    expect(c.addStep({ type: 'screenshot', shot: shot2.shot, threshold: 0 })).toMatchObject({ selector: '#badge', frame: ['#shop'] })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(await c.replayTest(result.test.id)).toMatchObject({ ok: true, checks: { passed: 1, total: 1 } })
+    site.look.color = '#b91c1c'
+    const failed = await c.replayTest(result.test.id)
+    expect(failed.error).toBe('Expected #badge in iframe #shop to look like its baseline screenshot. 100% of pixels differ from the baseline, more than the 0% allowed.')
+    site.look.color = '#0891b2'
+  }, 180_000)
+
+  it('compares pictures by colour, ignoring anti-aliasing, over the larger size', () => {
+    const png = (w: number, h: number, paint: (x: number, y: number) => [number, number, number]): Buffer => {
+      const img = new PNG({ width: w, height: h })
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++) {
+          const [r, g, b] = paint(x, y)
+          img.data.set([r, g, b, 255], (y * w + x) * 4)
+        }
+      return PNG.sync.write(img)
+    }
+    const white = png(10, 10, () => [255, 255, 255])
+    expect(compareShots(white, white)).toEqual({ diff: 0 })
+    // a barely different white doesn't count
+    expect(compareShots(white, png(10, 10, () => [250, 250, 250])).diff).toBe(0)
+    // one black pixel in a hundred
+    expect(compareShots(white, png(10, 10, (x, y) => (x === 4 && y === 4 ? [0, 0, 0] : [255, 255, 255]))).diff).toBe(0.01)
+    // a wider picture: the extra column differs, over 11×10 pixels
+    expect(compareShots(white, png(11, 10, () => [255, 255, 255]))).toEqual({ diff: 10 / 110, resized: { from: '10×10', to: '11×10' } })
+    // turned on its side: the pixels only one has differ, not those neither has
+    expect(compareShots(png(40, 10, () => [255, 255, 255]), png(10, 40, () => [255, 255, 255])).diff).toBe(600 / 700)
+  }, 10_000)
+  it('pictures only what shows of an element a scrolling box clips, and hides scrollbars while it does', async () => {
+    const c = controller()
+    Object.assign(site.look, { color: '#0891b2', width: 120, below: '#ffffff' })
+    await c.startRecording({ name: 'Clipped', startUrl: site.url + 'look', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#tall')
+    const shot = await c.screenshot({ selector: '#tall' })
+    // the box's inside, without its border or scrollbar, not the whole 250px-tall element
+    expect(shot).toMatchObject({ width: 200, height: 100 })
+    expect(await page.evaluate(() => document.getElementById('__retora-no-scrollbars'))).toBeNull() // shown again after
+    c.addStep({ type: 'screenshot', shot: shot.shot, threshold: 0 })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    // what's under the box changes, not what shows of the element
+    site.look.below = '#b91c1c'
+    expect(await c.replayTest(result.test.id)).toMatchObject({ ok: true, checks: { passed: 1, total: 1 } })
+    site.look.below = '#ffffff'
+  }, 180_000)
+
+  it('pictures only what shows of an element in an iframe that a box on the page clips', async () => {
+    const c = controller()
+    Object.assign(site.look, { color: '#0891b2', width: 120, below: '#ffffff', hidden: false })
+    await c.startRecording({ name: 'Clipped frame', startUrl: site.url + 'look-clipped-frame', browser: 'chrome', capture: { network: false, database: null } })
+    await lastHandle!.page!.frameLocator('#shop').locator('#badge').waitFor()
+    const shot = await c.screenshot({ selector: '#badge', frame: ['#shop'] })
+    // the box is 100px wide: scrolled to show as much of the 120px badge as it can, it shows 100px of it
+    expect(shot).toMatchObject({ width: 100, height: 40 })
+    expect([...colours(shot.image)].map(([hex]) => hex)).toEqual(['#0891b2'])
+    await c.cancelRecording()
+  }, 60_000)
+
+  it('fails a page check with backup locators once its wait is over', async () => {
+    const c = controller()
+    const id = Store.newId()
+    const img = new PNG({ width: 10, height: 10 })
+    await store.saveBaseline(id, 'b1', PNG.sync.write(img))
+    await store.saveTest({
+      id,
+      name: 'Page with backups',
+      startUrl: site.url + 'look',
+      browser: 'chrome',
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate', url: site.url + 'look', at: 1 },
+        {
+          type: 'screenshot',
+          selector: PAGE,
+          fallbacks: [{ kind: 'role', role: 'main', name: 'Shop' }],
+          baseline: 'b1',
+          viewport: { width: 1280, height: 800, scale: 1 },
+          threshold: 0.01,
+          waitMs: 1000,
+          at: 2
+        }
+      ]
+    })
+    const started = Date.now()
+    const result = await c.replayTest(id)
+    expect(result).toMatchObject({ ok: false, failedStepIndex: 1 })
+    expect(result.error).toContain('The picture is 1280×800 pixels, but the baseline is 10×10.')
+    expect(Date.now() - started).toBeLessThan(30_000)
+  }, 60_000)
+
+  it('lists only well-formed new baselines of a report', () => {
+    const r = { id: 'r', testName: 'T', source: 'replay', qaNote: '', createdAt: 1, steps: [] } as unknown as Parameters<typeof reportSummary>[0]
+    expect(reportSummary({ ...r, newBaselines: '1' as unknown as number[] }, false)).not.toHaveProperty('newBaselines')
+    expect(reportSummary({ ...r, newBaselines: [1, -1, 1.5, 'x' as unknown as number] }, false)).toMatchObject({ newBaselines: [1] })
+  })
+  it('pictures a field being typed in the same each time, without its blinking caret', async () => {
+    const c = controller()
+    Object.assign(site.look, { color: '#0891b2', width: 120, below: '#ffffff' })
+    await c.startRecording({ name: 'Typed field', startUrl: site.url + 'look', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.click('#email')
+    await page.keyboard.type('ada@farm.example')
+    const shot = await c.screenshot({ selector: '#email' })
+    c.addStep({ type: 'screenshot', shot: shot.shot, threshold: 0 })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    // the replay types and leaves the field focused, its caret blinking
+    for (let i = 0; i < 3; i++) expect(await c.replayTest(result.test.id)).toMatchObject({ ok: true, checks: { passed: 1, total: 1 } })
+  }, 180_000)
+  it('pictures what shows of an element in a scaled box, and of a fixed one half off the page', async () => {
+    const c = controller()
+    Object.assign(site.look, { color: '#0891b2', width: 120, below: '#ffffff', hidden: false })
+    await c.startRecording({ name: 'Scaled and fixed', startUrl: site.url + 'look', browser: 'chrome', capture: { network: false, database: null } })
+    await lastHandle!.page!.waitForSelector('#scaled')
+    // the 50px box is drawn at 100px, so 100px of the element show, and all of them are its own
+    const scaled = await c.screenshot({ selector: '#scaled' })
+    expect(scaled).toMatchObject({ width: 100, height: 100 })
+    expect([...colours(scaled.image)].map(([hex]) => hex)).toEqual(['#15803d'])
+    // half of the fixed corner is off the page: only the half that shows
+    const corner = await c.screenshot({ selector: '#corner' })
+    expect(corner).toMatchObject({ width: 50, height: 40 })
+    expect([...colours(corner.image)].map(([hex]) => hex)).toEqual(['#b91c1c'])
+    await c.cancelRecording()
+  }, 60_000)
+  it('pictures a menu that shows outside the box it’s in, and leaves the page where the user had it', async () => {
+    const c = controller()
+    Object.assign(site.look, { color: '#0891b2', width: 120, below: '#ffffff', hidden: false })
+    await c.startRecording({ name: 'Menu', startUrl: site.url + 'look', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#menu')
+    // absolutely positioned against a box outside the overflow: hidden one, so all of it shows
+    const menu = await c.screenshot({ selector: '#menu' })
+    expect(menu).toMatchObject({ width: 80, height: 60 })
+    expect([...colours(menu.image)].map(([hex]) => hex)).toEqual(['#7c3aed'])
+    // the footer is scrolled into view for its picture, then the page goes back to the top
+    const footer = await c.screenshot({ selector: '#footer' })
+    expect(footer).toMatchObject({ height: 40 })
+    expect(await page.evaluate(() => scrollY)).toBe(0)
+    await c.cancelRecording()
+  }, 60_000)
+  it('pictures what a display: contents box and an overflow-clip-margin let show', async () => {
+    const c = controller()
+    Object.assign(site.look, { color: '#0891b2', width: 120, below: '#ffffff', hidden: false })
+    await c.startRecording({ name: 'Boxes', startUrl: site.url + 'look', browser: 'chrome', capture: { network: false, database: null } })
+    await lastHandle!.page!.waitForSelector('#spill')
+    // a box that isn't one doesn't clip
+    expect(await c.screenshot({ selector: '#contents' })).toMatchObject({ width: 60, height: 30 })
+    // the 130px element shows 30px past its 100px box, all 130px of it
+    const spill = await c.screenshot({ selector: '#spill' })
+    expect(spill).toMatchObject({ width: 130, height: 30 })
+    expect([...colours(spill.image)].map(([hex]) => hex)).toEqual(['#15803d'])
+    await c.cancelRecording()
+  }, 60_000)
+
+  it('leaves the page where it was after a replay pictures an element, as recording does', async () => {
+    const c = controller()
+    Object.assign(site.look, { color: '#0891b2', width: 120, below: '#ffffff', hidden: false })
+    await c.startRecording({ name: 'Footer', startUrl: site.url + 'look', browser: 'chrome', capture: { network: false, database: null } })
+    await lastHandle!.page!.waitForSelector('#footer')
+    const footer = await c.screenshot({ selector: '#footer' })
+    await c.cancelRecording()
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const steps: Step[] = [
+        { type: 'navigate', url: site.url + 'look', at: 1 },
+        { type: 'screenshot', selector: '#footer', baseline: 'f', viewport: { width: 1280, height: 800, scale: 1 }, threshold: 0, at: 2 }
+      ]
+      await replay(handle.session, steps, { baseline: async () => ({ png: Buffer.from(footer.image, 'base64') }) })
+      expect(await handle.page!.evaluate(() => scrollY)).toBe(0)
+    } finally {
+      await handle.close()
+    }
+  }, 60_000)
+  it('replays a screenshot check at the test’s device, as it was recorded', async () => {
+    const c = controller()
+    Object.assign(site.look, { color: '#0891b2', width: 120, below: '#ffffff', hidden: false })
+    const iphone = DEVICES.find((d) => d.device === 'iPhone 15')!
+    await c.startRecording({ name: 'Badge on a phone', startUrl: site.url + 'look', browser: 'chrome', screen: iphone, capture: { network: false, database: null } })
+    await lastHandle!.page!.waitForSelector('#badge')
+    const shot = await c.screenshot({ selector: '#badge' })
+    expect(c.addStep({ type: 'screenshot', shot: shot.shot, threshold: 0 })).toMatchObject({ viewport: { scale: 3 } })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    // the page stays a phone's (a mobile layout), rather than a 393px desktop window
+    expect(await c.replayTest(result.test.id)).toMatchObject({ ok: true, checks: { passed: 1, total: 1 } })
   }, 120_000)
 })

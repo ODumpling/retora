@@ -1,10 +1,11 @@
-import type { Frame, NetworkEntry, Report, Step, StepRect } from '../shared/types'
+import type { Frame, NetworkEntry, Report, ShotImages, Step, StepRect } from '../shared/types'
 import { screenLabel } from '../shared/screens'
 import { describeStep, usesTabs } from '../shared/steps'
 import { describeLocator } from '../shared/locators'
 import { checkSummary, resultText } from '../shared/checks'
 import { namesUsed, queryResultText, queryVerb } from '../shared/queries'
 import { describeRequest, isCriterion, isUnmet, requestResultText, type Criterion } from '../shared/requests'
+import { shotResultText, shotSummary } from '../shared/screenshots'
 
 /** Header values hidden in reports, since reports are meant to be shared. */
 const REDACTED_HEADERS = new Set(['authorization', 'cookie', 'set-cookie', 'proxy-authorization', 'x-api-key'])
@@ -130,6 +131,7 @@ function criterionResult(s: Step): string | undefined {
   if (s.type === 'check' && s.result) return resultText(s.match, s.result, s)
   if (s.type === 'request' && s.result) return requestResultText(s, s.result)
   if (s.type === 'query' && s.result) return queryResultText(s.match, s.result)
+  if (s.type === 'screenshot' && s.result) return shotResultText(s.result, s.threshold)
   return undefined
 }
 
@@ -174,16 +176,42 @@ function criteriaHtml(r: Report): string {
         ? esc(checkSummary(step))
         : step.type === 'query'
           ? `The query <code class="sql">${esc(step.query)}</code> ${esc(queryVerb(step.match))} “${esc(step.expected)}”`
-          : esc(describeRequest(step))
+          : step.type === 'screenshot'
+            ? esc(shotSummary(step))
+            : esc(describeRequest(step))
     const linked = uses.length
       ? `<div class="muted">${uses.map((u) => `<code>{{${esc(u.name)}}}</code> = “${esc(u.value)}”, ${u.index !== undefined ? `captured at step ${u.index + 1}` : u.row !== undefined ? `from row ${u.row} of the data` : 'generated for this run'}`).join('<br>')}</div>`
       : ''
     return `<li class="ac ${status}"><span class="mk" aria-hidden="true">${mark}</span><div>
   <div><span class="sr">${label}: </span>${what} <span class="muted">(step ${index + 1})</span></div>
-  <div class="${status === 'unmet' ? 'err' : 'muted'}">${detail}</div>${linked}
+  <div class="${status === 'unmet' ? 'err' : 'muted'}">${detail}</div>${linked}${shotsHtml(r, index)}
 </div></li>`
   })
   return `<h2>Acceptance criteria (${met} of ${list.length} met)</h2><ul class="criteria">${items.join('')}</ul>`
+}
+
+/**
+ * A screenshot check's baseline, actual and difference pictures side by side. A replay's failed check says how to
+ * make its picture the new baseline, which the report's entry in Retora offers.
+ */
+function shotsHtml(r: Report, index: number): string {
+  const shots: ShotImages | undefined = r.shots?.[index]
+  if (!shots) return ''
+  const pics = (
+    [
+      ['Baseline', shots.baseline],
+      ['Actual', shots.actual],
+      ['Difference', shots.diff]
+    ] as const
+  ).filter(([, data]) => data)
+  const step = r.steps[index]
+  const accept =
+    r.source === 'replay' && r.testId && step?.type === 'screenshot' && step.result?.ok === false && shots.actual
+      ? `<p class="muted">If the change is expected, use “Accept step ${index + 1} as new baseline” on this report in Retora’s Reports tab.</p>`
+      : ''
+  return `<div class="shots">${pics
+    .map(([label, data]) => `<figure><figcaption>${label}</figcaption><img loading="lazy" alt="${label} picture, step ${index + 1}" src="data:image/png;base64,${esc(data)}"></figure>`)
+    .join('')}</div>${accept}`
 }
 
 /** The row of the test's data the replay ran with, so a failed row can be told from the others and tried again. */
@@ -401,7 +429,11 @@ h4{margin:12px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;
 .ac.unmet{border-color:var(--bad)}.ac.unchecked{opacity:.7}
 .mk{flex:none;display:inline-grid;place-items:center;width:22px;height:22px;border-radius:999px;font-weight:700;background:var(--code)}
 .ac.met .mk{background:var(--ok);color:#fff}.ac.unmet .mk{background:var(--bad);color:#fff}
-.ac .err{margin-top:2px}code{font:12px ui-monospace,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:4px}code.sql{white-space:pre-wrap;overflow-wrap:anywhere}
+.ac .err{margin-top:2px}
+.shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-top:8px}
+.shots figure{margin:0}.shots figcaption{font-size:12px;color:var(--muted);margin-bottom:2px}
+.shots img{display:block;background:repeating-conic-gradient(var(--code) 0 25%,transparent 0 50%) 0 0/16px 16px}
+code{font:12px ui-monospace,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:4px}code.sql{white-space:pre-wrap;overflow-wrap:anywhere}
 .console{list-style:none;padding:0;margin:0;display:grid;gap:6px}.ce{border:1px solid var(--bad);border-radius:8px;padding:10px 12px;overflow-wrap:anywhere}.ce pre{margin:6px 0 0;white-space:pre-wrap}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 img{max-width:100%;border:1px solid var(--line);border-radius:6px}

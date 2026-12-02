@@ -113,10 +113,11 @@ export function windowStart(steps: Step[], index: number): number | undefined {
   return undefined
 }
 
-/** Steps that are acceptance criteria: checks on what the page shows, network checks and database checks. */
-export const isCriterion = (s: Step): s is Criterion => s.type === 'check' || s.type === 'request' || s.type === 'query'
+/** Steps that are acceptance criteria: checks on what the page shows, network, database and screenshot checks. */
+export const isCriterion = (s: Step): s is Criterion =>
+  s.type === 'check' || s.type === 'request' || s.type === 'query' || s.type === 'screenshot'
 
-export type Criterion = Extract<Step, { type: 'check' | 'request' | 'query' }>
+export type Criterion = Extract<Step, { type: 'check' | 'request' | 'query' | 'screenshot' }>
 
 /** A check, network check or database check that ran and wasn't met. */
 export const isUnmet = (s: Step): boolean => isCriterion(s) && s.result?.ok === false

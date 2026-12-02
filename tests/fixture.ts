@@ -619,9 +619,28 @@ card.addEventListener('pointerup', (e) => {
 </script>
 </body>`
 
+/** A #badge in `look`'s colour and width, black while hovered, some text, an #email field, #tall in a #window that scrolls, #scaled in a box drawn at twice its size, a fixed #corner half off the page, a #menu that shows outside the overflow: hidden box it's in, #contents in a display: contents box, #spill showing 30px past an overflow: clip box, over a tall #below, then a #footer. It scrolls smoothly. */
+const LOOK = (look: { color: string; width: number; below: string; hidden?: boolean }): string => `<!doctype html><body style="margin:0;background:#fff">
+<style>html{scroll-behavior:smooth}#badge:hover{background:#000!important}</style>
+<h1 style="font:20px sans-serif;margin:16px">Badge</h1>
+<div id="badge" style="margin:16px;width:${look.width}px;height:40px;background:${look.color};visibility:${look.hidden ? 'hidden' : 'visible'}"></div>
+<p style="font:16px sans-serif;margin:16px">Fresh eggs, collected every morning. <b>Free delivery</b> over £20.</p>
+<input id="email" style="display:block;margin:16px;font:16px sans-serif;width:200px">
+<div id="window" style="margin:16px;width:200px;height:100px;overflow:auto;border:2px solid #888"><div id="tall" style="height:250px;background:linear-gradient(#0891b2,#15803d)"></div></div>
+<div style="margin:16px;width:50px;height:50px;overflow:hidden;transform:scale(2);transform-origin:0 0"><div id="scaled" style="width:100px;height:100px;background:#15803d"></div></div>
+<div id="corner" style="position:fixed;right:-50px;bottom:0;width:100px;height:40px;background:#b91c1c"></div>
+<div style="height:60px"></div>
+<div style="position:relative;margin:16px"><div style="overflow:hidden;width:300px;height:20px"><div id="menu" style="position:absolute;top:20px;left:0;width:80px;height:60px;background:#7c3aed"></div></div></div>
+<div style="display:contents;overflow:hidden"><div id="contents" style="margin:16px;width:60px;height:30px;background:#0891b2"></div></div>
+<div style="margin:16px;width:100px;height:30px;overflow:clip;overflow-clip-margin:30px"><div id="spill" style="width:130px;height:30px;background:#15803d"></div></div>
+<div style="height:80px"></div>
+<div id="below" style="height:2000px;background:${look.below}"></div>
+<div id="footer" style="height:40px;background:#0891b2"></div></body>`
+
 /**
  * Small site for recording tests. Records each submitted order and each click of a /slow, /hover or /feed button.
  * /shop sells an item at `price`; /checkout shows `checkoutTotal`, or the price when it's unset.
+ * /look shows a #badge in `look`'s colour and width; /look-frame shows /look in a cross-site iframe, below a margin.
  */
 export async function startFixture(): Promise<{
   url: string
@@ -651,8 +670,11 @@ export async function startFixture(): Promise<{
   payments: string[]
   /** Every path requested, in order. */
   paths: string[]
+  /** How /look's badge looks. */
+  look: { color: string; width: number; below: string; hidden?: boolean }
   close(): Promise<void>
 }> {
+  const look = { color: '#0891b2', width: 120, below: '#ffffff' }
   const orders: string[] = []
   const picks: string[] = []
   const feedTops: number[] = []
@@ -681,6 +703,20 @@ export async function startFixture(): Promise<{
   const paths: string[] = []
   const server: Server = createServer((req, res) => {
     paths.push(req.url ?? '')
+    if (req.url === '/look-clipped-frame') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(
+        `<!doctype html><body style="margin:0"><div style="width:100px;height:100px;overflow:hidden"><iframe id="shop" src="http://localhost:${port}/look" style="display:block;width:400px;height:300px;border:0"></iframe></div></body>`
+      )
+    }
+    if (req.url === '/look' || req.url === '/look-frame') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(
+        req.url === '/look'
+          ? LOOK(look)
+          : `<!doctype html><body style="margin:0"><iframe id="shop" src="http://localhost:${port}/look" style="display:block;margin:30px 0 0 50px;width:400px;height:300px;border:3px solid #888"></iframe></body>`
+      )
+    }
     if (req.url === '/me') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(ME(/(^|;\s*)auth=yes(;|$)/.test(req.headers.cookie ?? '')))
@@ -895,6 +931,7 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
     uploads,
     drops,
     payments,
+    look,
     get clicks() {
       return state.clicks
     },

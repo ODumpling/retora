@@ -32,6 +32,7 @@ import {
   type Criterion
 } from '../../../shared/requests'
 import { announceStep, describeStep, frameName, usesTabs } from '../../../shared/steps'
+import { percent, SHOT_THRESHOLD, shotResultText } from '../../../shared/screenshots'
 import type {
   CheckMatch,
   NewCheckStep,
@@ -41,6 +42,7 @@ import type {
   RecordStartRequest,
   SeenRequest,
   SavedStateSummary,
+  ShotPreview,
   StateMatch,
   Step,
   SuiteVariable,
@@ -58,8 +60,8 @@ import { Textarea } from '@/components/ui/textarea'
 
 type CheckStep = Extract<Step, { type: 'check' }>
 
-/** What a check looks at, as picked in the form; visibility and enabled each cover two matches. */
-type CheckKind = 'text' | 'visibility' | 'enabled' | 'attribute' | 'count'
+/** What a check looks at, as picked in the form; visibility and enabled each cover two matches. A screenshot check compares a picture. */
+type CheckKind = 'text' | 'visibility' | 'enabled' | 'attribute' | 'count' | 'screenshot'
 
 const checkKind = (m: CheckMatch): CheckKind =>
   m === 'visible' || m === 'hidden' ? 'visibility' : m === 'enabled' || m === 'disabled' ? 'enabled' : m === 'attribute' || m === 'count' ? m : 'text'
@@ -398,6 +400,7 @@ function StepsCard(props: { title: string; steps: Step[]; note?: string; childre
 function criterionText(s: Criterion): string {
   if (!s.result) return ''
   if (s.type === 'check') return resultText(s.match, s.result, s)
+  if (s.type === 'screenshot') return s.result.ok && s.result.diff === 0 ? 'Baseline picture taken' : shotResultText(s.result, s.threshold)
   return s.type === 'query' ? queryResultText(s.match, s.result) : requestResultText(s, s.result)
 }
 
@@ -517,6 +520,13 @@ function CheckTools({
   /** How the state check stands on the page now; null while it's being read. */
   const [probe, setProbe] = useState<{ ok: boolean; actual: string } | null>(null)
   const [probeError, setProbeError] = useState('')
+  /** A screenshot check is being set up, with the picture taken for it, and the percentage of pixels it lets differ as typed. */
+  const [screenshot, setScreenshot] = useState(false)
+  const [shot, setShot] = useState<ShotPreview | null>(null)
+  const [shooting, setShooting] = useState(false)
+  /** Counts pictures asked for, so one that arrives after another element was picked is dropped. */
+  const shotRequest = useRef(0)
+  const [allowed, setAllowed] = useState(String(SHOT_THRESHOLD * 100))
   const [saving, setSaving] = useState(false)
   /** The network check being written, with the requests made since the last action to pick from. */
   const [requestForm, setRequestForm] = useState<RecentRequests | null>(null)
@@ -529,7 +539,7 @@ function CheckTools({
   const vars = useMemo(() => ({ ...suiteValues(variables), ...captured }), [variables, captured])
 
   // Reads a state check from the page as it's set up, so the form says whether it's met now.
-  const stateCheck = picked?.mode === 'check' && isStateMatch(match)
+  const stateCheck = picked?.mode === 'check' && !screenshot && isStateMatch(match)
   // Read in the tab, and the iframe, the element was picked in.
   const pickedTab = picked?.el.tab
   const pickedFrame = picked?.el.frame
@@ -564,8 +574,41 @@ function CheckTools({
     }
   }, [stateCheck, selector, match, attribute, expected, pickedTab, pickedFrame])
 
+  /** Forgets the screenshot check being set up, for a newly picked element. */
+  const resetShot = (): void => {
+    shotRequest.current++ // a picture still being taken is of the element picked before
+    setScreenshot(false)
+    setShot(null)
+    setShooting(false)
+    setAllowed(String(SHOT_THRESHOLD * 100))
+  }
+
+  /**
+   * Takes the picture a screenshot check compares with, the first time it's chosen for the picked element, or again
+   * with `retake` (say, once more steps were recorded).
+   */
+  const takeShot = async (el: PickedElement, retake = false): Promise<void> => {
+    if (shot && !retake) return
+    const request = ++shotRequest.current
+    onError('')
+    setShooting(true)
+    try {
+      const { selector, frame, fallbacks, rect, tab } = el
+      const taken = await api.invoke<ShotPreview>('record:screenshot', { selector, frame, fallbacks, rect, tab })
+      if (request === shotRequest.current) setShot(taken)
+    } catch (err) {
+      if (request !== shotRequest.current) return
+      onError(errorText(err))
+      if (!retake) setScreenshot(false)
+    } finally {
+      if (request === shotRequest.current) setShooting(false)
+    }
+  }
+
   const switchKind = (kind: CheckKind): void => {
     if (!picked) return
+    setScreenshot(kind === 'screenshot')
+    if (kind === 'screenshot') return void takeShot(picked.el)
     setSelector(picked.el.selector)
     if (kind === 'text') {
       setMatch('contains')
@@ -589,6 +632,7 @@ function CheckTools({
     try {
       const el = await api.invoke<PickedElement | null>('record:pick', mode)
       if (!el) return
+      resetShot()
       if (mode === 'capture') setName(nextName(Object.keys(vars)))
       else {
         setExpected(linkValues(el.text, captured))
@@ -606,10 +650,13 @@ function CheckTools({
   const save = async (): Promise<void> => {
     if (!picked) return
     const { text, rect, fallbacks, tab, frame } = picked.el
+    if (picked.mode === 'check' && screenshot && !shot) return
     const step: NewCheckStep =
       picked.mode === 'capture'
         ? { type: 'capture', selector: picked.el.selector, frame, name, value: text, rect, fallbacks, tab }
-        : isStateMatch(match)
+        : screenshot && shot
+          ? { type: 'screenshot', shot: shot.shot, threshold: Number(allowed) / 100 }
+          : isStateMatch(match)
           ? { type: 'check', selector, frame, expected, match, attribute: match === 'attribute' ? attribute.trim() : undefined, actual: probe?.actual ?? '', rect, fallbacks, tab }
           : { type: 'check', selector: picked.el.selector, frame, expected, match, actual: text, rect, fallbacks, tab }
     setSaving(true)
@@ -629,6 +676,7 @@ function CheckTools({
     onError('')
     try {
       const el = await api.invoke<PickedElement>('record:page-text')
+      resetShot()
       setExpected('')
       setMatch('excludes')
       setSelector(el.selector)
@@ -643,6 +691,7 @@ function CheckTools({
     onError('')
     try {
       const el = await api.invoke<PickedElement>('record:page-url')
+      resetShot()
       setExpected(linkValues(urlPath(el.text), captured))
       setMatch('contains')
       setSelector(el.selector)
@@ -747,14 +796,15 @@ function CheckTools({
     const names = Object.keys(vars)
     const whole = picked.el.selector === PAGE
     const url = picked.el.selector === PAGE_URL
-    const state = isStateMatch(match)
-    const kind = checkKind(match)
+    const state = !screenshot && isStateMatch(match)
+    const kind: CheckKind = screenshot ? 'screenshot' : checkKind(match)
+    const allowedOk = allowed.trim() !== '' && Number(allowed) >= 0 && Number(allowed) <= 100
     const matches = state
       ? probe?.ok === true
       : !filled.missing.length && expected.trim() !== '' && textMatches(url ? comparedUrl(picked.el.text, filled.text) : picked.el.text, filled.text, match as TextMatch)
     /** Why a check on the element's state can't be read yet, if it can't. */
     const unset = !state ? '' : !selector.trim() ? 'Enter a selector to count.' : match === 'attribute' && !attribute.trim() ? 'Name the attribute to check.' : ''
-    const ready = state ? !unset && probe !== null && !filled.missing.length && (match !== 'count' || /^\d+$/.test(expected.trim())) : !!expected.trim() && !filled.missing.length
+    const ready = screenshot ? !!shot && !shooting && allowedOk : state ? !unset && probe !== null && !filled.missing.length && (match !== 'count' || /^\d+$/.test(expected.trim())) : !!expected.trim() && !filled.missing.length
     const expectedInput = (label: string, placeholder?: string) => (
       <Field label={label}>
         <Input
@@ -788,30 +838,78 @@ function CheckTools({
     const attributes = Object.keys(picked.el.attributes ?? {})
     form = (
       <form className="flex flex-col gap-3 rounded-lg border bg-muted p-3" onSubmit={(e) => (e.preventDefault(), void save())}>
-        <p className="text-muted-foreground">
-          {whole ? (
-            <>Checks all text on the page, wherever it appears.</>
-          ) : url ? (
-            <>
-              The page is at <code className="font-mono text-xs [overflow-wrap:anywhere]">{picked.el.text}</code>. A path starting with / leaves out
-              the site’s address, so the check holds on any environment.
-            </>
-          ) : (
-            <>
-              <code className="font-mono text-xs">{picked.el.selector}</code>
-              <InFrame frame={picked.el.frame} /> shows “<strong className="text-foreground">{picked.el.text || '(empty)'}</strong>”.
-            </>
+        {!screenshot && (
+          <p className="text-muted-foreground">
+            {whole ? (
+              <>Checks all text on the page, wherever it appears.</>
+            ) : url ? (
+              <>
+                The page is at <code className="font-mono text-xs [overflow-wrap:anywhere]">{picked.el.text}</code>. A path starting with / leaves out
+                the site’s address, so the check holds on any environment.
+              </>
+            ) : (
+              <>
+                <code className="font-mono text-xs">{picked.el.selector}</code>
+                <InFrame frame={picked.el.frame} /> shows “<strong className="text-foreground">{picked.el.text || '(empty)'}</strong>”.
+              </>
+            )}
+          </p>
+        )}
+        {!url &&
+          select(
+            'check-kind',
+            'Check',
+            kind,
+            (v) => switchKind(v as CheckKind),
+            whole
+              ? [
+                  ['text', 'Text'],
+                  ['screenshot', 'Screenshot']
+                ]
+              : [
+                  ['text', 'Text'],
+                  ['visibility', 'Visibility'],
+                  ['enabled', 'Enabled'],
+                  ['attribute', 'Attribute'],
+                  ['count', 'Count'],
+                  ['screenshot', 'Screenshot']
+                ]
           )}
-        </p>
-        {!whole &&
-          !url &&
-          select('check-kind', 'Check', kind, (v) => switchKind(v as CheckKind), [
-            ['text', 'Text'],
-            ['visibility', 'Visibility'],
-            ['enabled', 'Enabled'],
-            ['attribute', 'Attribute'],
-            ['count', 'Count']
-          ])}
+        {kind === 'screenshot' && (
+          <>
+            <p className="text-muted-foreground">
+              Compares a picture of{' '}
+              {whole ? (
+                'the visible page'
+              ) : (
+                <>
+                  <code className="font-mono text-xs">{picked.el.selector}</code>
+                  <InFrame frame={picked.el.frame} />
+                </>
+              )}{' '}
+              with this one on every replay, at the same page size. A pixel counts as different when its colour changed noticeably; anti-aliasing doesn’t count.
+            </p>
+            {shooting ? (
+              <p className="text-muted-foreground" role="status">
+                Taking the picture…
+              </p>
+            ) : (
+              shot && (
+                <img
+                  src={`data:image/png;base64,${shot.image}`}
+                  alt={`Baseline picture of ${whole ? 'the page' : picked.el.selector}`}
+                  className="max-h-48 max-w-full self-start rounded border bg-card object-contain"
+                />
+              )
+            )}
+            <Button type="button" variant="outline" size="xs" className="self-start" disabled={shooting} onClick={() => void takeShot(picked.el, true)}>
+              Take the picture again
+            </Button>
+            <Field label="Pixels allowed to differ (%)" hint="More than this fails the check. A change in size always fails it.">
+              <Input type="number" min={0} max={100} step="any" required className="w-28 bg-card" value={allowed} onChange={(e) => setAllowed(e.target.value)} />
+            </Field>
+          </>
+        )}
         {kind === 'text' && (
           <>
             {expectedInput(
@@ -878,10 +976,10 @@ function CheckTools({
             {expectedInput('How many')}
           </>
         )}
-        {match === 'excludes' && (
+        {!screenshot && match === 'excludes' && (
           <p className="text-xs text-muted-foreground">On replay, the text must stay away for 1.5 seconds, so an error that arrives late still fails the check.</p>
         )}
-        {match === 'hidden' && (
+        {!screenshot && match === 'hidden' && (
           <p className="text-xs text-muted-foreground">On replay, the element must stay hidden for 1.5 seconds, so one that appears late still fails the check.</p>
         )}
         {(kind === 'text' || kind === 'attribute') && names.length > 0 && (
@@ -900,31 +998,33 @@ function CheckTools({
             ))}
           </div>
         )}
-        <p className={cn('text-[13px]', filled.missing.length || (ready && !matches) ? 'text-destructive' : ready ? 'text-success' : 'text-muted-foreground')} aria-live="polite">
-          {filled.missing.length
-            ? unknownNamesText(filled.missing)
-            : state
-              ? unset ||
-                probeText(
-                  match as StateMatch,
-                  probe,
-                  probeError,
-                  // a count as it's saved: 03 is 3
-                  match === 'count' && /^\d+$/.test(filled.text.trim()) ? String(Number(filled.text.trim())) : filled.text,
-                  attribute.trim()
-                )
-              : matches
-                ? `Matches the page now${filled.text !== expected.trim() ? ` (“${filled.text}”)` : ''}.`
-                : match === 'excludes'
-                  ? `The page shows this now. Add it anyway to record a failed criterion.`
-                  : `Doesn’t match the page now${filled.text !== expected.trim() ? ` (expects “${filled.text}”)` : ''}. Add it anyway to record a failed criterion.`}
-        </p>
+        {!screenshot && (
+          <p className={cn('text-[13px]', filled.missing.length || (ready && !matches) ? 'text-destructive' : ready ? 'text-success' : 'text-muted-foreground')} aria-live="polite">
+            {filled.missing.length
+              ? unknownNamesText(filled.missing)
+              : state
+                ? unset ||
+                  probeText(
+                    match as StateMatch,
+                    probe,
+                    probeError,
+                    // a count as it's saved: 03 is 3
+                    match === 'count' && /^\d+$/.test(filled.text.trim()) ? String(Number(filled.text.trim())) : filled.text,
+                    attribute.trim()
+                  )
+                : matches
+                  ? `Matches the page now${filled.text !== expected.trim() ? ` (“${filled.text}”)` : ''}.`
+                  : match === 'excludes'
+                    ? `The page shows this now. Add it anyway to record a failed criterion.`
+                    : `Doesn’t match the page now${filled.text !== expected.trim() ? ` (expects “${filled.text}”)` : ''}. Add it anyway to record a failed criterion.`}
+          </p>
+        )}
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={() => setPicked(null)}>
+          <Button type="button" variant="outline" size="sm" disabled={shooting} onClick={() => setPicked(null)}>
             Back
           </Button>
-          <Button type="submit" size="sm" disabled={saving || !ready}>
-            Add check
+          <Button type="submit" size="sm" disabled={saving || shooting || !ready}>
+            {screenshot ? 'Add screenshot check' : 'Add check'}
           </Button>
         </div>
       </form>
@@ -961,8 +1061,8 @@ function CheckTools({
       {!picked && !requestForm && !queryForm && (
         <div className="flex flex-col gap-2">
           {tool(<ScanLine />, 'Capture a value', 'Remember what an element shows, like a price', () => pick('capture'), true)}
-          {tool(<Check />, 'Add a check', 'What an element must or must not show', () => pick('check'))}
-          {tool(<FileText />, 'Check the whole page', 'Text that must or must not appear anywhere', checkPage)}
+          {tool(<Check />, 'Add a check', 'What an element must or must not show, or how it looks', () => pick('check'))}
+          {tool(<FileText />, 'Check the whole page', 'Text that must or must not appear anywhere, or how the page looks', checkPage)}
           {tool(<Link />, 'Check the URL', 'Where the page must be, like /orders/{{orderId}}', checkUrl)}
           {tool(<ArrowLeftRight />, 'Check a request', 'A request the page must make, like POST /api/order returning 201', openRequestForm)}
           {database &&
@@ -1284,44 +1384,48 @@ function Judge(props: {
                                   : s.selector}
                       </span>
                     </div>
-                    <dl className="grid grid-cols-[80px_1fr] gap-x-3 gap-y-1 font-mono text-[12.5px] [overflow-wrap:anywhere]">
-                      {s.type === 'query' && (
-                        <>
-                          <dt className="font-sans text-muted-foreground">Query</dt>
-                          <dd className="whitespace-pre-wrap">
-                            <Tokens text={s.query} />
-                          </dd>
-                        </>
-                      )}
-                      <dt className="font-sans text-muted-foreground">Expected</dt>
-                      {s.type === 'query' ? (
-                        <dd>
-                          {queryVerb(s.match).replace(/^./, (c) => c.toUpperCase())} “<Tokens text={s.expected} />”
-                          {s.result && s.result.expected !== s.expected && ` → “${s.result.expected}”`}
-                        </dd>
-                      ) : s.type === 'check' ? (
-                        <dd>
-                          {expectedLabel(s)} {(s.match === 'attribute' || !isStateMatch(s.match)) && <>“<Tokens text={s.expected} />”</>}
-                          {s.result && s.result.expected !== s.expected && ` → “${s.result.expected}”`}
-                        </dd>
-                      ) : (
-                        <dd>{describeRequest(s)}</dd>
-                      )}
-                      {s.result && (
-                        <>
-                          <dt className="font-sans text-muted-foreground">{s.type === 'query' ? 'Returned' : 'Observed'}</dt>
+                    {s.type === 'screenshot' ? (
+                      <p className="text-[12.5px]">Looks like the picture taken now, up to {percent(s.threshold)} of pixels different.</p>
+                    ) : (
+                      <dl className="grid grid-cols-[80px_1fr] gap-x-3 gap-y-1 font-mono text-[12.5px] [overflow-wrap:anywhere]">
+                        {s.type === 'query' && (
+                          <>
+                            <dt className="font-sans text-muted-foreground">Query</dt>
+                            <dd className="whitespace-pre-wrap">
+                              <Tokens text={s.query} />
+                            </dd>
+                          </>
+                        )}
+                        <dt className="font-sans text-muted-foreground">Expected</dt>
+                        {s.type === 'query' ? (
                           <dd>
-                            {s.type === 'check'
-                              ? observedLabel(s.match, s.result.actual)
-                              : s.type === 'query'
-                                ? s.result.noRows
-                                  ? 'No rows'
-                                  : `“${s.result.actual}”`
-                                : requestResultText(s, s.result)}
+                            {queryVerb(s.match).replace(/^./, (c) => c.toUpperCase())} “<Tokens text={s.expected} />”
+                            {s.result && s.result.expected !== s.expected && ` → “${s.result.expected}”`}
                           </dd>
-                        </>
-                      )}
-                    </dl>
+                        ) : s.type === 'check' ? (
+                          <dd>
+                            {expectedLabel(s)} {(s.match === 'attribute' || !isStateMatch(s.match)) && <>“<Tokens text={s.expected} />”</>}
+                            {s.result && s.result.expected !== s.expected && ` → “${s.result.expected}”`}
+                          </dd>
+                        ) : (
+                          <dd>{describeRequest(s)}</dd>
+                        )}
+                        {s.result && (
+                          <>
+                            <dt className="font-sans text-muted-foreground">{s.type === 'query' ? 'Returned' : 'Observed'}</dt>
+                            <dd>
+                              {s.type === 'check'
+                                ? observedLabel(s.match, s.result.actual)
+                                : s.type === 'query'
+                                  ? s.result.noRows
+                                    ? 'No rows'
+                                    : `“${s.result.actual}”`
+                                  : requestResultText(s, s.result)}
+                            </dd>
+                          </>
+                        )}
+                      </dl>
+                    )}
                   </li>
                 ))}
               </ul>
