@@ -88,6 +88,8 @@ describe('exported scripts', () => {
     expect(script).toMatch(/[cC]heck_?[rR]equest\("POST", [sS]ite\("\/api\/\*"\), 201\)/)
     expect(script).toMatch(/[cC]heck_?[rR]equest\("GET", "\/api\/cart", 200\)/)
     expect(script).toContain('2 checks.')
+    // methods compare without case, as a page may send a custom method such as purge in lowercase
+    expect(script).toMatch(/toUpperCase\(\) === method|\.method\.upper\(\) == method|OrdinalIgnoreCase/)
     // a network check waits as long as its step says, like other checks
     expect(script).not.toMatch(/\+ CHECK_TIMEOUT|>= CheckTimeout\)/)
     // the .NET script declares the type its request log uses

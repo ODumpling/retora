@@ -513,7 +513,7 @@ async function check(selector, match, expected) {
 async function checkRequest(method, url, status) {
   const deadline = Date.now() + checkTimeout
   for (;;) {
-    const matching = requests.filter((r) => r.at >= actionStartedAt && r.request.method() === method && urlMatches(url, r.request.url()))
+    const matching = requests.filter((r) => r.at >= actionStartedAt && r.request.method().toUpperCase() === method && urlMatches(url, r.request.url()))
     if (matching.some((r) => r.status === status)) return void checksMet++
     if (Date.now() >= deadline) {
       const last = matching.findLast((r) => r.status !== undefined || r.failed !== undefined) ?? matching.at(-1)
@@ -925,7 +925,7 @@ def check_request(method, url, status):
     deadline = time.monotonic() + check_timeout
     while True:
         matching = [
-            r for r in requests_seen if r["at"] >= action_started_at and r["request"].method == method and url_matches(url, r["request"].url)
+            r for r in requests_seen if r["at"] >= action_started_at and r["request"].method.upper() == method and url_matches(url, r["request"].url)
         ]
         if any(r["status"] == status for r in matching):
             checks_met += 1
@@ -1374,7 +1374,7 @@ async Task CheckRequest(string method, string url, int status)
         List<SeenRequest> matching;
         lock (requests) // copies, as the page's events update them on another thread
         {
-            matching = requests.Where(r => r.At >= actionStartedAt && r.Request.Method == method && UrlMatches(url, r.Request.Url)).Select(r => r.Copy()).ToList();
+            matching = requests.Where(r => r.At >= actionStartedAt && string.Equals(r.Request.Method, method, StringComparison.OrdinalIgnoreCase) && UrlMatches(url, r.Request.Url)).Select(r => r.Copy()).ToList();
         }
         if (matching.Any(r => r.Status == status))
         {

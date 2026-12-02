@@ -540,6 +540,23 @@ describe('record → judge → replay in Chrome', () => {
     await expect(c.addRequestCheck({ method: 'POST', url: '/x', status: 99 })).rejects.toThrow('status from 100 to 599')
     await expect(c.addRequestCheck({ method: 'POST', url: 'api/x', status: 200 })).rejects.toThrow('Start the URL with /')
     c.removeStep(c['active']!.recorder.steps.length - 1)
+    // a step recorded while the check waits for a request under way would move the check after it
+    const steps = c['active']!.recorder.steps.length
+    await page.evaluate(() => void fetch('/api/login', { method: 'POST' }))
+    const during = c.addRequestCheck({ method: 'POST', url: '/api/login', status: 201 })
+    await page.click('#welcome')
+    await expect(during).rejects.toThrow('A step was recorded while the check waited for its request.')
+    expect(c['active']!.recorder.steps).toHaveLength(steps + 1)
+    c.removeStep(steps)
+    // pausing, as judging does, lets a check waiting for its request finish first
+    site.loginBroken = true
+    await page.evaluate(() => void fetch('/api/login', { method: 'POST' }))
+    const waiting = c.addRequestCheck({ method: 'POST', url: '/api/login', status: 401 })
+    await c.pauseRecording()
+    site.loginBroken = false
+    expect(await waiting).toMatchObject({ type: 'request', result: { ok: true, request: { status: 401 } } })
+    await c.resumeRecording()
+    c.removeStep(steps)
     const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
     if (result.kind !== 'test') throw new Error('expected a test')
     expect(result.test.steps.at(-1)).toEqual({ type: 'request', method: 'POST', url: '/api/login', status: 200, at: expect.any(Number) })
@@ -1174,6 +1191,31 @@ describe('record → judge → replay in Chrome', () => {
     } finally {
       await handle.close()
     }
+  })
+
+  it('hides a typed password in the address of a request a network check names', async () => {
+    const c = controller()
+    const test = {
+      id: Store.newId(),
+      name: 'Password in a query',
+      startUrl: `${site.url}login`,
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate' as const, url: `${site.url}login`, at: 0 },
+        { type: 'fill' as const, selector: 'input[name=password]', value: 'hunter2', secret: true, at: 0 },
+        { type: 'navigate' as const, url: `${site.url}api/stock?pw=hunter2`, at: 0 },
+        { type: 'request' as const, method: 'GET', url: '/api/stock?pw=*', status: 201, at: 0 }
+      ]
+    }
+    await store.saveTest(test)
+    const r = await c.replayTest(test.id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 3, error: `Expected 201, but GET ${site.url}api/stock?pw=•••••• returned 200.` })
+    const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.steps[3].result.request.url).toBe(`${site.url}api/stock?pw=••••••`)
+    expect(report.error).not.toContain('hunter2')
+    expect(report.qaNote).not.toContain('hunter2')
   })
 
   it('retries failed steps in a suite that says to, and marks them in the result and report', async () => {

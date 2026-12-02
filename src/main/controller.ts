@@ -1,6 +1,6 @@
 import { comparedUrl, excerpt, fillTemplate, isValidName, normalizeText, PAGE, PAGE_URL, referencedNames, textMatches } from '../shared/checks'
 import { MAX_WAIT_MS, stepList } from '../shared/steps'
-import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, requestMatches, windowStart } from '../shared/requests'
+import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, requestMatches, windowStart } from '../shared/requests'
 import type {
   BrowserKind,
   CaptureOptions,
@@ -50,6 +50,8 @@ interface ActiveRecording {
   requests: RequestLog
   /** When recording was paused, so requests made meanwhile (which a replay won't repeat) don't count for a network check. */
   pauses: { from: number; to?: number }[]
+  /** A network check being added, which may wait for its request; pausing waits for it, so it isn't lost. */
+  adding?: Promise<unknown>
   screencast: Screencast
   closed: boolean
   /** Id of the test this recording saves as, kept so a retried save overwrites rather than duplicates it. */
@@ -209,8 +211,19 @@ export class Controller {
    */
   async addRequestCheck(input: { method: string; url: string; status: number }): Promise<Step> {
     const a = this.requireLiveRecording()
+    const adding = this.judgeRequestCheck(a, input)
+    a.adding = adding
+    try {
+      return await adding
+    } finally {
+      if (a.adding === adding) a.adding = undefined
+    }
+  }
+
+  private async judgeRequestCheck(a: ActiveRecording, input: { method: string; url: string; status: number }): Promise<Step> {
     const fields = requestFields(input)
     await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined)
+    const count = a.recorder.steps.length
     const deadline = Date.now() + REQUEST_WAIT_MS
     let requests = this.requestsForCheck(a)
     let result = judgeRequest(fields, requests)
@@ -221,6 +234,8 @@ export class Controller {
       result = judgeRequest(fields, requests)
     }
     if (this.requireLiveRecording() !== a) throw new Error('No recording in progress.')
+    // A step recorded meanwhile would put the check after it, judged against its requests instead.
+    if (a.recorder.steps.length !== count) throw new Error('A step was recorded while the check waited for its request. Add the check again.')
     const step: Step = { type: 'request', ...fields, at: Date.now(), result }
     a.recorder.add(step)
     return step
@@ -282,6 +297,7 @@ export class Controller {
   async pauseRecording(): Promise<void> {
     this.picks++ // pausing ends a pick, including one still being set up
     const a = this.requireOpenRecording()
+    await a.adding?.catch(() => undefined) // say, judging right after adding a check that waits for its request
     if (!a.recorder.paused && !a.recorder.pausing) a.pauses.push({ from: Date.now() })
     await a.recorder.pause()
   }
@@ -498,7 +514,9 @@ export class Controller {
     } catch (err) {
       logged = consoleErrors?.errors
       const failedStepIndex = err instanceof StepError ? err.stepIndex : undefined
-      const error = (err as Error).message
+      const message = (err as Error).message
+      // A network check's error names the request's address, which can carry a typed password.
+      const error = failedStepIndex !== undefined && test.steps[failedStepIndex]?.type === 'request' ? maskTypedPasswords(message, test.steps) : message
       const afterRetry = failedStepIndex !== undefined && retries.has(failedStepIndex) ? ' after a retry' : ''
       // A report that can't be saved doesn't hide the failure; the result then has no report.
       const reportId = await report({
@@ -586,7 +604,14 @@ export class Controller {
       startUrl: o.startUrl,
       ...(o.environment ? { environment: o.environment } : {}),
       qaNote: o.qaNote,
-      steps: o.steps.map((s) => (s.type === 'fill' && s.secret ? { ...s, value: '••••••' } : s)),
+      steps: o.steps.map((s) => {
+        if (s.type === 'fill' && s.secret) return { ...s, value: '••••••' }
+        // A request's address can carry a typed password, say in a GET form's query.
+        if (s.type === 'request' && s.result?.request) {
+          return { ...s, result: { ...s.result, request: { ...s.result.request, url: maskTypedPasswords(s.result.request.url, o.steps) } } }
+        }
+        return s
+      }),
       failedStepIndex: o.failedStepIndex,
       error: o.error,
       ...(o.passed ? { passed: true } : {}),
@@ -739,10 +764,7 @@ function located(raw: { fallbacks?: unknown }): { fallbacks?: Locator[] } {
 function requestFields(raw: { method?: unknown; url?: unknown; status?: unknown }): { method: string; url: string; status: number } {
   const method = normalizeMethod(String(raw.method ?? ''))
   if (!method) throw new Error('Enter the request’s method, such as POST.')
-  // Browsers report schemes and hosts in lowercase.
-  const url = String(raw.url ?? '')
-    .trim()
-    .replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, (origin) => origin.toLowerCase())
+  const url = normalizeUrlPattern(String(raw.url ?? ''))
   if (!url) throw new Error('Enter the request’s URL, such as /api/order.')
   if (!isValidUrlPattern(url)) throw new Error('Start the URL with / for a path on the site, or give a whole address, such as https://pay.example/charge.')
   const status = typeof raw.status === 'string' ? (/^\d+$/.test(raw.status.trim()) ? Number(raw.status) : NaN) : raw.status

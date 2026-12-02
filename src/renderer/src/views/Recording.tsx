@@ -10,6 +10,7 @@ import {
   judgeRequest,
   METHODS,
   normalizeMethod,
+  normalizeUrlPattern,
   patternFor,
   requestResultText
 } from '../../../shared/requests'
@@ -658,7 +659,7 @@ function RequestCheckForm(props: {
     setUrl(patternFor(r.url, recent.pageUrl))
     setStatus(r.status !== undefined ? String(r.status) : '')
   }
-  const fields = { method: normalizeMethod(method) ?? '', url: url.trim(), status: Number(status) }
+  const fields = { method: normalizeMethod(method) ?? '', url: normalizeUrlPattern(url), status: Number(status) }
   const complete = fields.method !== '' && isValidUrlPattern(fields.url) && /^\d+$/.test(status.trim()) && isValidStatus(fields.status)
   const result = complete ? judgeRequest(fields, recent.requests) : undefined
   const since = recent.afterStep ? `since step ${recent.afterStep}` : 'so far'

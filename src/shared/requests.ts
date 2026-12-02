@@ -9,14 +9,24 @@ export type RequestStep = Extract<Step, { type: 'request' }>
 /** Methods offered when writing a network check; any other token is accepted too. */
 export const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const
 
-/** A request method such as POST, uppercased; undefined if it isn't one. */
+/** A request method such as POST or M-SEARCH (an HTTP token), uppercased; undefined if it isn't one. */
 export function normalizeMethod(method: string): string | undefined {
   const m = method.trim().toUpperCase()
-  return /^[A-Z]+$/.test(m) ? m : undefined
+  return /^[!#$%&'*+\-.^_`|~0-9A-Z]+$/.test(m) ? m : undefined
 }
 
 /** Whether a URL pattern can match anything: a path (`/…`), an address (`https://…`) or a leading `*`. */
 export const isValidUrlPattern = (url: string): boolean => /^(\/|\*|[a-z][a-z\d+.-]*:\/\/)/i.test(url.trim())
+
+/**
+ * A URL pattern as checks compare it: trimmed, with an address's scheme and host in lowercase and a bare
+ * address given its root path, as browsers report them (https://shop.example is https://shop.example/).
+ */
+export const normalizeUrlPattern = (url: string): string =>
+  url
+    .trim()
+    .replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, (origin) => origin.toLowerCase())
+    .replace(/^(https?:\/\/[^/?#*]+)(?=[?#]|$)/, '$1/')
 
 export const isValidStatus = (status: number): boolean => Number.isInteger(status) && status >= 100 && status <= 599
 

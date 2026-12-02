@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { validateEdit } from '../src/main/controller'
-import { isValidUrlPattern, judgeRequest, patternFor, requestResultText, urlMatches, windowStart } from '../src/shared/requests'
+import { isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, patternFor, requestResultText, urlMatches, windowStart } from '../src/shared/requests'
 import type { Step } from '../src/shared/types'
 
 describe('network checks', () => {
@@ -39,6 +39,22 @@ describe('network checks', () => {
   it('accepts URLs that can match: a path, an address or a leading *', () => {
     expect(['/api/order', '*/order', 'https://pay.example/charge'].every(isValidUrlPattern)).toBe(true)
     expect(['api/order', 'shop.example/api/order'].some(isValidUrlPattern)).toBe(false)
+  })
+
+  it('compares an address’s scheme and host in lowercase, as browsers report them, and keeps its path', () => {
+    expect(normalizeUrlPattern(' HTTPS://Farm.Example/API/Order?X=1 ')).toBe('https://farm.example/API/Order?X=1')
+    expect(normalizeUrlPattern('/API/Order')).toBe('/API/Order')
+    // a bare address is the site's root page, as Chrome reports it
+    expect(normalizeUrlPattern('https://Shop.example')).toBe('https://shop.example/')
+    expect(normalizeUrlPattern('https://shop.example?x=1')).toBe('https://shop.example/?x=1')
+    expect(normalizeUrlPattern('https://shop.example*')).toBe('https://shop.example*')
+  })
+
+  it('accepts any HTTP method token, uppercased', () => {
+    expect(normalizeMethod(' m-search ')).toBe('M-SEARCH')
+    expect(normalizeMethod('purge')).toBe('PURGE')
+    expect(normalizeMethod('PO ST')).toBeUndefined()
+    expect(normalizeMethod('')).toBeUndefined()
   })
 
   it('saves an edited network check with its method uppercased and its status a number', () => {
