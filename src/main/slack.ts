@@ -121,10 +121,12 @@ export async function postToSlack(webhookUrl: string, message: { text: string },
   } catch (err) {
     // Network errors can name the address; keep only a code such as ENOTFOUND, or net::ERR_NAME_NOT_RESOLVED from net.fetch.
     const e = err as { name?: string; message?: unknown; cause?: { code?: unknown } }
-    const netCode = typeof e.message === 'string' ? /^net::(ERR_[A-Z_]+)$/.exec(e.message)?.[1] : undefined
-    const causeCode = typeof e.cause?.code === 'string' && /^[A-Z_]+$/.test(e.cause.code) ? e.cause.code : undefined
+    const netCode = typeof e.message === 'string' ? /^net::(ERR_[A-Z0-9_]+)$/.exec(e.message)?.[1] : undefined
+    const causeCode = typeof e.cause?.code === 'string' && /^[A-Z0-9_]+$/.test(e.cause.code) ? e.cause.code : undefined
     const code = causeCode ?? netCode ? ` (${causeCode ?? netCode})` : ''
-    // Node's fetch says TimeoutError; Electron's net.fetch says AbortError.
+    // Electron's net.fetch refuses to follow a redirect this way; a redirect isn't Slack taking the alert.
+    if (e.message === 'Redirect was cancelled') throw new Error('Slack answered with a redirect, so the alert wasn’t posted. Check the webhook URL.')
+    // A timeout rejects with TimeoutError; AbortError covers other aborts.
     throw new Error(e.name === 'TimeoutError' || e.name === 'AbortError' ? 'Slack didn’t answer in time.' : `Couldn’t reach Slack${code}.`)
   }
   // Read the answer either way, so the connection is freed.

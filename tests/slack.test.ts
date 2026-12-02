@@ -148,6 +148,14 @@ describe('posting', () => {
       throw new Error('net::ERR_NAME_NOT_RESOLVED')
     }
     await expect(postToSlack(HOOK, { text: 'hi' }, netFailing)).rejects.toThrow(/^Couldn’t reach Slack \(ERR_NAME_NOT_RESOLVED\)\.$/)
+    const http2: Fetch = async () => {
+      throw new Error('net::ERR_HTTP2_PROTOCOL_ERROR')
+    }
+    await expect(postToSlack(HOOK, { text: 'hi' }, http2)).rejects.toThrow(/^Couldn’t reach Slack \(ERR_HTTP2_PROTOCOL_ERROR\)\.$/)
+    const redirected: Fetch = async () => {
+      throw new Error('Redirect was cancelled')
+    }
+    await expect(postToSlack(HOOK, { text: 'hi' }, redirected)).rejects.toThrow(/^Slack answered with a redirect, so the alert wasn’t posted\. Check the webhook URL\.$/)
     const quoting: Fetch = async () => {
       throw new Error(`net::ERR_FAILED ${HOOK}`)
     }
