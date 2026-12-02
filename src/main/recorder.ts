@@ -1,3 +1,4 @@
+import { isCriterion } from '../shared/requests'
 import type { PickedElement, Step } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
 import { pageRecorderSource } from './pageRecorder'
@@ -162,7 +163,7 @@ export class Recorder {
 
   private push(step: Step): void {
     // Captures and checks only read the page, so they don't cause navigations.
-    if (step.type !== 'navigate' && step.type !== 'capture' && step.type !== 'check' && step.type !== 'request') this.lastActionAt = step.at
+    if (step.type !== 'navigate' && step.type !== 'capture' && !isCriterion(step)) this.lastActionAt = step.at
     this.steps.push(step)
     this.listeners.forEach((l) => l(step))
   }

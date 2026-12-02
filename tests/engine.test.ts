@@ -6,10 +6,11 @@ import { launchExternal, type BrowserHandle } from '../src/main/browsers'
 import { Controller, maskSecrets, normalizeUrl, validateEdit } from '../src/main/controller'
 import { Recorder } from '../src/main/recorder'
 import { consoleErrorsByStep, renderReportHtml, requestsByStep, videoTimeline } from '../src/main/report'
-import { replay, StepError } from '../src/main/replayer'
+import { replay, StepError, type QueryRunner } from '../src/main/replayer'
 import { Screencast } from '../src/main/screencast'
 import { Store } from '../src/main/store'
-import type { Step } from '../src/shared/types'
+import { bindQuery } from '../src/shared/queries'
+import type { DbConfig, Step } from '../src/shared/types'
 import { startFixture } from './fixture'
 
 /** Backup locators recorded for the order form's name field and its buttons. */
@@ -25,11 +26,12 @@ describe('record → judge → replay in Chrome', () => {
   let dir: string
   let store: Store
   let lastHandle: BrowserHandle | undefined
-  const controller = (): Controller =>
+  const controller = (queries?: (db: DbConfig) => QueryRunner): Controller =>
     new Controller(
       store,
       async () => (lastHandle = await launchExternal('chrome', { headless: true })),
-      () => undefined
+      () => undefined,
+      queries
     )
 
   beforeAll(async () => {
@@ -340,8 +342,8 @@ describe('record → judge → replay in Chrome', () => {
   }
 
   /** Records: open the shop, capture the price, buy, check the checkout total shows that price. */
-  async function recordPurchase(c: Controller, expected?: string) {
-    await c.startRecording({ name: 'Buy mug', startUrl: site.url + 'shop', browser: 'chrome', capture: { network: true, database: null } })
+  async function recordPurchase(c: Controller, expected?: string, database: DbConfig | null = null) {
+    await c.startRecording({ name: 'Buy mug', startUrl: site.url + 'shop', browser: 'chrome', capture: { network: true, database } })
     const page = lastHandle!.page!
     await page.waitForSelector('#price')
     const price = await pick(c, 'capture', '#price')
@@ -419,6 +421,181 @@ describe('record → judge → replay in Chrome', () => {
     const report = JSON.parse(await readFile(join(dir, 'reports', result.report.id, 'report.json'), 'utf8'))
     expect(report.testId).toBe(result.test!.id)
     expect(requestsByStep(report).groups.map((g) => g.index)).not.toContain(3)
+  })
+
+  /**
+   * A stand-in database with one table, orders(price, status), answering the queries these tests write through
+   * the real binding: it sees the SQL with parameters, as Postgres would. `gate` holds each query until it resolves.
+   */
+  function fakeDatabase() {
+    const orders = new Map<string, string>([
+      ['£100.00', 'paid'],
+      ['£120.00', 'paid']
+    ])
+    const seen: { sql: string; params: string[]; timeoutMs: number }[] = []
+    const fake = {
+      orders,
+      seen,
+      gate: undefined as Promise<void> | undefined,
+      queries: (db: DbConfig): QueryRunner => async (query, vars, timeoutMs) => {
+        const { sql, params, missing, quoted } = bindQuery(query, vars, db.kind)
+        if (missing.length || quoted.length) throw new Error(`unbound: ${[...missing, ...quoted].join()}`)
+        seen.push({ sql, params, timeoutMs })
+        await fake.gate
+        if (/^select status from orders where price = \$1$/.test(sql)) return orders.get(params[0]) ?? null
+        throw new Error(`The query failed: ${sql.match(/from (\w+)/)?.[1] ?? 'it'} does not exist`)
+      }
+    }
+    return fake
+  }
+  const DB: DbConfig = { kind: 'postgres', connectionString: 'postgres://stand-in', queries: [] }
+  const QUERY = 'select status from orders where price = {{price}}'
+
+  it('checks what a database query returns, with captured values bound, on every replay', async () => {
+    site.price = '£100.00'
+    site.checkoutTotal = undefined
+    const db = fakeDatabase()
+    const c = controller(db.queries)
+    await recordPurchase(c, undefined, DB)
+    // a query that fails isn't added; nor is one that uses a value not captured, or one inside quotes
+    await expect(c.addQueryCheck({ query: 'select status from nope', expected: 'paid', match: 'equals' })).rejects.toThrow('nope does not exist')
+    await expect(c.addQueryCheck({ query: `${QUERY} and id = {{orderId}}`, expected: 'paid', match: 'equals' })).rejects.toThrow(
+      'No value is captured as {{orderId}}.'
+    )
+    await expect(c.addQueryCheck({ query: "select status from orders where note like '%{{price}}%'", expected: 'paid', match: 'equals' })).rejects.toThrow(
+      'Put {{price}} outside quotes'
+    )
+    await expect(c.addQueryCheck({ query: 'COMMIT', expected: 'paid', match: 'equals' })).rejects.toThrow('not allowed')
+    const check = await c.addQueryCheck({ query: ` ${QUERY} `, expected: ' paid ', match: 'equals' })
+    expect(check).toMatchObject({ type: 'query', query: QUERY, expected: 'paid', match: 'equals', result: { ok: true, expected: 'paid', actual: 'paid' } })
+    expect(db.seen.at(-1)).toMatchObject({ sql: 'select status from orders where price = $1', params: ['£100.00'] })
+    c.removeStep(3) // the page check; the database check is enough here
+    expect(() => c.removeStep(1)).toThrow('Step 4 checks {{price}}') // the query uses the capture
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.at(-1)).toEqual({ type: 'query', query: QUERY, expected: 'paid', match: 'equals', at: expect.any(Number) })
+
+    // the price changed: the query follows the captured value
+    site.price = '£120.00'
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+    expect(db.seen.at(-1)!.params).toEqual(['£120.00'])
+
+    // the order isn't paid: the replay fails at the database check, and the report shows the query and both values
+    db.orders.set('£120.00', 'pending')
+    const r = await c.replayTest(result.test.id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 3, checks: { passed: 0, total: 1 } })
+    expect(r.error).toBe('Expected the query to return “paid”, but it returned “pending”.')
+    const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.steps[3]).toMatchObject({ type: 'query', query: QUERY, result: { ok: false, expected: 'paid', actual: 'pending' } })
+    const html = await readFile(join(dir, 'reports', r.reportId!, 'report.html'), 'utf8')
+    expect(html).toContain('Acceptance criteria (0 of 1 met)')
+    expect(html).toContain(`The query <code class="sql">${QUERY}</code> returns “paid”`)
+    expect(html).toContain('Expected the query to return “paid”, but it returned “pending”')
+    expect(html).toContain('<code>{{price}}</code> = “£120.00”, captured at step 2')
+    // retried for up to the check's wait, as the app may still be writing the value
+    expect(db.seen.filter((s) => s.params[0] === '£120.00').length).toBeGreaterThan(3)
+
+    // no row for the price
+    site.price = '£130.00'
+    expect(await c.replayTest(result.test.id)).toMatchObject({ ok: false, error: 'Expected the query to return “paid”, but it returned no rows.' })
+  })
+
+  it('shows what a met database check returned, and blocks a pass while one isn’t met', async () => {
+    site.price = '£100.00'
+    site.checkoutTotal = undefined
+    const db = fakeDatabase()
+    const c = controller(db.queries)
+    await recordPurchase(c, undefined, DB)
+    await c.addQueryCheck({ query: QUERY, expected: 'pai', match: 'contains' })
+    const unmet = await c.addQueryCheck({ query: QUERY, expected: 'refunded', match: 'equals' })
+    expect(unmet).toMatchObject({ result: { ok: false, actual: 'paid' } })
+    await expect(c.finishRecording({ verdict: 'pass', qaNote: '' })).rejects.toThrow('The database check at step 6 isn’t met.')
+    const result = await c.finishRecording({ verdict: 'fail', qaNote: 'Order not refunded' })
+    if (result.kind !== 'report') throw new Error('expected a report')
+    const html = await readFile(join(dir, 'reports', result.report.id, 'report.html'), 'utf8')
+    expect(html).toContain('Acceptance criteria (2 of 3 met)')
+    expect(html).toContain('returns a value containing “pai”')
+    expect(html).toContain('The query returned “paid”')
+    expect(html).toContain('Expected the query to return “refunded”, but it returned “paid”')
+  })
+
+  it('refuses a database check when a step is recorded while its query runs, and pausing waits for it', async () => {
+    site.price = '£100.00'
+    site.checkoutTotal = undefined
+    const db = fakeDatabase()
+    const c = controller(db.queries)
+    await recordPurchase(c, undefined, DB)
+    let release!: () => void
+    db.gate = new Promise((r) => (release = r))
+    const adding = c.addQueryCheck({ query: QUERY, expected: 'paid', match: 'equals' })
+    const settled = adding.catch((err: Error) => err)
+    await expect.poll(() => db.seen.length).toBe(1)
+    await lastHandle!.page!.click('#total') // recorded as a click while the query runs
+    await new Promise((r) => setTimeout(r, 300))
+    release()
+    expect(await settled).toMatchObject({ message: 'A step was recorded or removed while the query ran. Add the check again.' })
+
+    db.gate = new Promise((r) => (release = r))
+    const again = c.addQueryCheck({ query: QUERY, expected: 'paid', match: 'equals' })
+    await expect.poll(() => db.seen.length).toBe(2)
+    let paused = false
+    const pausing = c.pauseRecording().then(() => (paused = true))
+    await new Promise((r) => setTimeout(r, 200))
+    expect(paused).toBe(false)
+    release()
+    expect(await again).toMatchObject({ type: 'query', result: { ok: true } })
+    await pausing
+    await c.cancelRecording()
+  })
+
+  it('needs a database connection for a database check', async () => {
+    const c = controller()
+    await c.startRecording({ name: 'No db', startUrl: site.url + 'shop', browser: 'chrome', capture: { network: false, database: null } })
+    await expect(c.addQueryCheck({ query: 'select 1', expected: '1', match: 'equals' })).rejects.toThrow('This recording has no database connection.')
+    await c.cancelRecording()
+    // a saved test without one fails at the check rather than skipping it
+    const test = {
+      id: Store.newId(),
+      name: 'Db check',
+      startUrl: site.url + 'shop',
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate', url: site.url + 'shop', at: 1 },
+        { type: 'query', query: 'select 1', expected: '1', match: 'equals', at: 2 }
+      ] as Step[]
+    }
+    await store.saveTest(test)
+    expect(await c.replayTest(test.id)).toMatchObject({ ok: false, failedStepIndex: 1, error: 'This test has no database connection to run the query on.' })
+  })
+
+  it('edits a database check like any other check', () => {
+    const base = { name: 'Db', startUrl: site.url, browser: 'chrome' as const }
+    const steps = [
+      { type: 'navigate', url: site.url, at: 1 },
+      { type: 'capture', selector: '#id', name: 'orderId', value: '7', at: 2 },
+      { type: 'query', query: ' select status from orders where id = {{orderId}} ', expected: ' paid ', match: 'equals', at: 3, selector: '#x', waitMs: 8000 }
+    ] as unknown as Step[]
+    expect(validateEdit({ ...base, steps }).steps[2]).toEqual({
+      type: 'query',
+      query: 'select status from orders where id = {{orderId}}',
+      expected: 'paid',
+      match: 'equals',
+      at: 3,
+      waitMs: 8000
+    })
+    expect(() => validateEdit({ ...base, steps: [steps[0], steps[2], steps[1]] })).toThrow('Step 2 checks {{orderId}}, which isn’t captured before it.')
+    // a name only in a comment needs no capture; one inside quotes can't be sent
+    expect(validateEdit({ ...base, steps: [steps[0], { ...steps[2], query: 'select 1 -- {{orderId}}' } as Step] }).steps).toHaveLength(2)
+    expect(() => validateEdit({ ...base, steps: [steps[0], steps[1], { ...steps[2], query: "select '#{{orderId}}'" } as Step] })).toThrow(
+      'Step 3: Put {{orderId}} outside quotes'
+    )
+    // MySQL's # comment
+    expect(validateEdit({ ...base, steps: [steps[0], { ...steps[2], query: 'select 1 # {{orderId}}' } as Step] }, 'mysql').steps).toHaveLength(2)
+    expect(() => validateEdit({ ...base, steps: [steps[0], { ...steps[2], query: ' ' } as Step] })).toThrow('Step 2: Enter a query.')
+    expect(() => validateEdit({ ...base, steps: [steps[0], { ...steps[2], query: 'rollback' } as Step] })).toThrow('Step 2: Transaction control')
+    expect(() => validateEdit({ ...base, steps: [steps[0], { ...steps[2], match: 'near' } as unknown as Step] })).toThrow('Step 2: Pick how the value must match.')
   })
 
   it('rejects checks that refer to values not captured yet', async () => {

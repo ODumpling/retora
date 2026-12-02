@@ -115,7 +115,7 @@ export function NewRecordingDialog(props: {
             </Label>
             <Label className="font-normal">
               <Checkbox checked={useDb} onCheckedChange={(c) => setUseDb(c === true)} />
-              Database snapshot
+              Database snapshot, and checks on what queries return
             </Label>
             {useDb && (
               <div className="mt-1 flex flex-col gap-3 rounded-lg border bg-muted p-3">

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CdpSession } from '../src/main/cdp'
-import { replay } from '../src/main/replayer'
+import { EXCLUDES_QUIET_MS, MIN_QUERY_MS, QUERY_POLL_MS, replay, runQueryCheck } from '../src/main/replayer'
 
 /** A page that can't be read (as mid-navigation) until `readable`, then shows `text`. */
 function stubPage(text: string): CdpSession & { readable: boolean } {
@@ -186,5 +186,97 @@ describe('checks on an element’s state', () => {
     await expect(replay(page, [{ type: 'check', selector: '#save', match: 'visible', expected: '', waitMs: 300, at: 0 }])).rejects.toThrow(
       'Couldn’t check #save: the page didn’t settle, or the selector isn’t valid CSS.'
     )
+  })
+})
+
+describe('database checks', () => {
+  const step = (match: 'contains' | 'equals' | 'excludes', expected = 'paid', query = 'select status from orders where id = {{id}}') =>
+    ({ type: 'query', query, expected, match, at: 0 }) as const
+  /** A database whose query returns each of `values` in turn (null: no rows), then the last one. */
+  const db = (...values: (string | null)[]) => {
+    const calls: { query: string; vars: Record<string, string>; timeoutMs: number }[] = []
+    const run = async (query: string, vars: Record<string, string>, timeoutMs: number): Promise<string | null> => {
+      calls.push({ query, vars, timeoutMs })
+      return values[Math.min(calls.length - 1, values.length - 1)]
+    }
+    return { run, calls }
+  }
+
+  it('runs the query again until it returns the value, giving each run what’s left of the wait', async () => {
+    const { run, calls } = db('pending', null, '  paid ')
+    const started = Date.now()
+    expect(await runQueryCheck(step('equals'), { id: '7' }, run, 5000)).toEqual({ ok: true, expected: 'paid', actual: 'paid' })
+    expect(calls.map((c) => c.vars)).toEqual([{ id: '7' }, { id: '7' }, { id: '7' }])
+    expect(Date.now() - started).toBeGreaterThanOrEqual(2 * QUERY_POLL_MS - 50)
+    expect(calls[0].timeoutMs).toBeLessThanOrEqual(5000)
+    expect(calls[0].timeoutMs).toBeGreaterThan(4900)
+    expect(calls[2].timeoutMs).toBeLessThan(calls[0].timeoutMs - 2 * QUERY_POLL_MS + 50)
+  })
+
+  it('gives the last run at least a second, and fails with the last value when the wait runs out', async () => {
+    const { run, calls } = db('pending')
+    expect(await runQueryCheck(step('contains'), {}, run, 700)).toEqual({ ok: false, expected: 'paid', actual: 'pending' })
+    expect(calls.at(-1)!.timeoutMs).toBe(MIN_QUERY_MS)
+  })
+
+  it('fills captured values into the expected value, and says when the query returned no rows', async () => {
+    expect(await runQueryCheck(step('equals', '{{status}}'), { status: 'paid' }, db(null).run, 300)).toEqual({
+      ok: false,
+      expected: 'paid',
+      actual: '',
+      noRows: true
+    })
+  })
+
+  it('passes “doesn’t return” once the value has stayed away, counting no rows as away', async () => {
+    const started = Date.now()
+    expect(await runQueryCheck(step('excludes', 'refunded'), {}, db(null, 'paid').run, 5000)).toEqual({ ok: true, expected: 'refunded', actual: 'paid' })
+    expect(Date.now() - started).toBeGreaterThanOrEqual(EXCLUDES_QUIET_MS)
+    // a value that shows up late fails it, naming that value even if it went away again
+    const late = await runQueryCheck(step('excludes', 'refunded'), {}, db('paid', 'refunded', 'paid').run, 1000)
+    expect(late).toEqual({ ok: false, expected: 'refunded', actual: 'refunded' })
+  })
+
+  it('watches a “doesn’t return” value from the first read without it, so one slow query isn’t enough', async () => {
+    let calls = 0
+    const slow = async (): Promise<string | null> => {
+      calls++
+      if (calls === 1) await new Promise((r) => setTimeout(r, EXCLUDES_QUIET_MS + 200))
+      return 'paid'
+    }
+    expect(await runQueryCheck(step('excludes', 'refunded'), {}, slow, 5000)).toEqual({ ok: true, expected: 'refunded', actual: 'paid' })
+    expect(calls).toBeGreaterThan(1)
+    // a wait shorter than the quiet time passes if the value stayed away all along
+    expect(await runQueryCheck(step('excludes', 'refunded'), {}, db('paid').run, 300)).toEqual({ ok: true, expected: 'refunded', actual: 'paid' })
+  })
+
+  it('fails at once when the query fails, or there is no database or captured value', async () => {
+    const failing = async (): Promise<string | null> => {
+      throw new Error('The query failed: relation "orders" does not exist')
+    }
+    await expect(runQueryCheck(step('equals'), {}, failing, 5000)).rejects.toThrow('relation "orders" does not exist')
+    await expect(runQueryCheck(step('equals'), {}, undefined, 5000)).rejects.toThrow('This test has no database connection to run the query on.')
+    await expect(runQueryCheck(step('equals', '{{status}}'), {}, db('paid').run, 5000)).rejects.toThrow('No value was captured as {{status}} before this check.')
+  })
+
+  it('fails a replay at the check, with the query’s value, and retries it when asked', async () => {
+    const page = stubPage('')
+    page.readable = true
+    const outcomes: unknown[] = []
+    await expect(
+      replay(page, [{ type: 'navigate', url: 'about:blank', at: 0 }, step('equals')], { checkTimeoutMs: 200, query: db('pending').run, onOutcome: (_i, o) => outcomes.push(o) })
+    ).rejects.toMatchObject({ stepIndex: 1, message: 'Expected the query to return “paid”, but it returned “pending”.' })
+    expect(outcomes).toEqual([{ result: { ok: false, expected: 'paid', actual: 'pending' } }])
+
+    const retried: number[] = []
+    const { run } = db('pending', 'pending', 'pending', 'paid')
+    await replay(page, [step('equals', 'paid', 'select 1')], { checkTimeoutMs: 600, retryFailedSteps: true, query: run, onRetry: (i) => retried.push(i) })
+    expect(retried).toEqual([0])
+    // a value it mustn't return was really there, so a retry can't help
+    retried.length = 0
+    await expect(
+      replay(page, [step('excludes', 'refunded', 'select 1')], { checkTimeoutMs: 300, retryFailedSteps: true, query: db('refunded', null).run, onRetry: (i) => retried.push(i) })
+    ).rejects.toThrow('but it returned “refunded”')
+    expect(retried).toEqual([])
   })
 })

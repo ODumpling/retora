@@ -326,6 +326,63 @@ it('checks an element’s visibility, enabled state, attribute and count, and ed
   await row.locator('.error:has-text("Failed at step 5: Expected .item to match 4 elements, but it matched 3.")').waitFor()
 })
 
+it.skipIf(!process.env.RETORA_PG_URL)('checks what a database query returns, using a captured value, and edits the check', async () => {
+  await newRecording('Mug is paid', site.url + 'shop')
+  await ui.getByLabel('Database snapshot').check()
+  await ui.getByLabel('Connection string').fill(process.env.RETORA_PG_URL!)
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#price')
+  await ui.getByRole('button', { name: 'Capture a value' }).click()
+  await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+  await browserWin.click('#price')
+  await ui.getByLabel('Name').fill('price')
+  await ui.getByRole('button', { name: 'Capture as {{price}}' }).click()
+
+  await ui.getByRole('button', { name: 'Check the database' }).click()
+  // the field's name includes what's typed in it
+  const query = ui.getByRole('textbox', { name: /^Query/ })
+  await query.fill("SELECT 'paid' AS status WHERE ")
+  await ui.getByRole('button', { name: '{{price}}' }).click() // inserted at the cursor in the query
+  await query.press('End')
+  await query.pressSequentially(" = '£100.00'")
+  expect(await query.inputValue()).toBe("SELECT 'paid' AS status WHERE {{price}} = '£100.00'")
+  await ui.getByLabel('Must return').fill('paid')
+  if (shots) await ui.screenshot({ path: join(shots, '8e-db-check.png') })
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met:nth-child(3)')
+  expect(await ui.locator('.steps li:nth-child(3) .desc').textContent()).toBe(
+    "Check the query “SELECT 'paid' AS status WHERE {{price}} = '£100.00'” returns “paid”"
+  )
+  await ui.locator('.steps li:nth-child(3)').getByText('Met: The query returned “paid”').waitFor()
+
+  // a query that fails isn't added
+  await ui.getByRole('button', { name: 'Check the database' }).click()
+  await ui.getByRole('textbox', { name: /^Query/ }).fill('SELECT status FROM nowhere')
+  await ui.getByLabel('Must return').fill('paid')
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.getByText(/^The query failed: .*nowhere/).waitFor()
+  await ui.getByRole('button', { name: 'Back', exact: true }).click()
+  expect(await ui.locator('.steps li').count()).toBe(3)
+
+  await judge()
+  await ui.getByText('Step 3 · database').waitFor()
+  if (shots) await ui.screenshot({ path: join(shots, '8f-db-judge.png') })
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Mug is paid' })
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · 1 of 1 checks met")').waitFor()
+
+  // the editor changes the expected value; the replay then fails at the check, saying what the query returned
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const check = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') }).getByRole('group', { name: 'Step 3' })
+  expect(await check.getByRole('textbox', { name: /^Query/ }).inputValue()).toBe("SELECT 'paid' AS status WHERE {{price}} = '£100.00'")
+  await check.getByLabel('Expected value').fill('refunded')
+  if (shots) await ui.screenshot({ path: join(shots, '8g-db-edit.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.error:has-text("Failed at step 3: Expected the query to return “refunded”, but it returned “paid”.")').waitFor()
+})
+
 it('offers only failing verdicts when a check is not met, and can save the test anyway', async () => {
   await newRecording('Mug page has no errors', site.url + 'shop')
   const { page: browserWin } = await startRecording()

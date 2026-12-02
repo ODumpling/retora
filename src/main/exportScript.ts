@@ -1,6 +1,6 @@
 import { isStateMatch, PAGE_URL, STATE_PROBE, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
 import { isCriterion } from '../shared/requests'
-import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep } from '../shared/steps'
+import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, stepList } from '../shared/steps'
 import { startsWithOrigin } from './urls'
 import type { BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment } from '../shared/types'
 
@@ -64,6 +64,8 @@ type Op =
   | { kind: 'check_state'; selector: string; match: string; attribute: string; expected: Part[] }
   /** `onSite`: `url` is a path on the site under test, so --base-url moves it. */
   | { kind: 'request'; method: string; url: string; onSite: boolean; status: number }
+  /** A database check: the script doesn't connect to the database, so it leaves the check out. */
+  | { kind: 'skip' }
 
 interface Plan {
   name: string
@@ -75,7 +77,10 @@ interface Plan {
   steps: { n: number; title: string; op: Op; wait?: number }[]
   /** Environment variables holding typed passwords, with what each is typed into. */
   secrets: { env: string; field: string }[]
+  /** Checks the script runs; database checks are left out. */
   checks: number
+  /** Numbers of the database checks left out. */
+  skipped: number[]
   suite?: ExportContext['suite']
 }
 
@@ -153,16 +158,20 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
         const onSite = site !== null && startsWithOrigin(step.url, site)
         return { kind: 'request', method: step.method, url: onSite ? step.url.slice(site.length) : step.url, onSite, status: step.status }
       }
+      case 'query':
+        return { kind: 'skip' }
     }
   }
+  const steps = test.steps.map((s, i) => ({ n: i + 1, title: describeStep(s), op: op(s, i + 1), wait: s.waitMs }))
   return {
     name: test.name,
     file: scriptFileName(test.name, lang),
     site,
     browser: test.browser === 'msedge' ? 'msedge' : 'chrome',
-    steps: test.steps.map((s, i) => ({ n: i + 1, title: describeStep(s), op: op(s, i + 1), wait: s.waitMs })),
+    steps,
     secrets,
-    checks: test.steps.filter(isCriterion).length,
+    checks: test.steps.filter((s) => isCriterion(s) && s.type !== 'query').length,
+    skipped: steps.filter((s) => s.op.kind === 'skip').map((s) => s.n),
     suite: ctx.suite
   }
 }
@@ -230,6 +239,10 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
     const width = Math.max(...envs.map((e) => e.name.length))
     lines.push('', `Environments of the ${p.suite!.name} suite:`, ...envs.map((e) => `  ${e.name.padEnd(width)}  --base-url ${e.baseUrl}`))
   }
+  if (p.skipped.length) {
+    const which = stepList(p.skipped.map((n) => n - 1))
+    lines.push('', `Database checks aren’t exported: the script doesn’t connect to the database, so it skips ${which}.`)
+  }
   if (p.secrets.length) {
     const width = Math.max(...p.secrets.map((s) => s.env.length))
     lines.push(
@@ -280,6 +293,8 @@ function body(
   l: {
     await: string
     end: string
+    /** Starts a comment line. */
+    comment: string
     fn: (name: string) => string
     values: (name: string) => string
     secret: (env: string) => string
@@ -289,7 +304,7 @@ function body(
 ): string {
   const expr = (ps: Part[]): string =>
     ps.map((x) => ('text' in x ? lit(x.text) : 'site' in x ? `${l.fn('site')}(${lit(x.site)})` : l.values(x.value))).join(' + ')
-  const call = (op: Op): string => {
+  const call = (op: Exclude<Op, { kind: 'skip' }>): string => {
     switch (op.kind) {
       case 'goto':
         return `${l.await}${l.fn('goto')}(${op.onSite ? `${l.fn('site')}(${lit(op.url)})` : lit(op.url)})`
@@ -312,7 +327,11 @@ function body(
     }
   }
   return p.steps
-    .map((s) => `${l.fn('step')}(${s.n}, ${lit(s.title)}${s.wait === undefined ? '' : `, ${l.wait(s.wait)}`})${l.end}\n${call(s.op)}${l.end}`)
+    .map((s) =>
+      s.op.kind === 'skip'
+        ? comment([`Step ${s.n} is a database check, which isn’t exported: ${s.title}`], l.comment)
+        : `${l.fn('step')}(${s.n}, ${lit(s.title)}${s.wait === undefined ? '' : `, ${l.wait(s.wait)}`})${l.end}\n${call(s.op)}${l.end}`
+    )
     .join('\n\n')
 }
 
@@ -326,6 +345,7 @@ function nodeScript(p: Plan, recordedIn: string): string {
   const steps = body(p, {
     await: 'await ',
     end: '',
+    comment: '//',
     fn: camel,
     values: (n) => `values[${lit(n)}]`,
     secret: (e) => `secrets[${lit(e)}]`,
@@ -704,6 +724,7 @@ function pythonScript(p: Plan, recordedIn: string): string {
   const steps = body(p, {
     await: '',
     end: '',
+    comment: '#',
     fn: (n) => n,
     values: (n) => `values[${lit(n)}]`,
     secret: (e) => `secrets[${lit(e)}]`,
@@ -1113,6 +1134,7 @@ function dotnetScript(p: Plan, recordedIn: string): string {
   const steps = body(p, {
     await: 'await ',
     end: ';',
+    comment: '//',
     fn: pascal,
     values: (n) => `values[${lit(n)}]`,
     secret: (e) => `secrets[${lit(e)}]`,

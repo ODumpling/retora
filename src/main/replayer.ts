@@ -15,8 +15,9 @@ import {
   type Vars
 } from '../shared/checks'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS } from '../shared/steps'
+import { queryResultText, type QueryStep } from '../shared/queries'
 import { isCriterion, judgeRequest, requestResultText, type RequestStep } from '../shared/requests'
-import type { CheckResult, ConsoleError, Locator, RequestResult, Step, TextMatch } from '../shared/types'
+import type { CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
 import { consoleFailure } from './console'
 import { findExpression, type Control } from './locatorKit'
@@ -41,7 +42,15 @@ export interface ReplayOptions {
   onRetry?: (index: number, error: string) => void
   /** Called when a step's selector matched nothing and one of its backup locators found the element. */
   onFoundBy?: (index: number, locator: Locator) => void
+  /** Runs a database check's query on the test's database. Without it, a database check fails. */
+  query?: QueryRunner
 }
+
+/**
+ * Runs a database check's query read-only, with its `{{name}}`s sent as the captured values, taking at most
+ * `timeoutMs`. Resolves to its first value as text, or null when it returns no rows; rejects if the query fails.
+ */
+export type QueryRunner = (query: string, vars: Vars, timeoutMs: number) => Promise<string | null>
 
 export class StepError extends Error {
   constructor(
@@ -89,6 +98,14 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       const result = await runRequestCheck(requests!, step, actionStartedAt, step.waitMs ?? defaultCheckTimeoutMs)
       opts.onOutcome?.(i, { result })
       if (!result.ok) throw new Error(requestResultText(step, result) + '.')
+      return
+    }
+    if (step.type === 'query') {
+      const result = await runQueryCheck(step, vars, opts.query, step.waitMs ?? defaultCheckTimeoutMs)
+      opts.onOutcome?.(i, { result })
+      // As for a page check: a value the query mustn't return was really there.
+      const sawUnwanted = step.match === 'excludes' && !result.noRows && !textMatches(result.actual, result.expected, 'excludes')
+      if (!result.ok) throw sawUnwanted ? new Definite(queryResultText(step.match, result) + '.') : new Error(queryResultText(step.match, result) + '.')
       return
     }
     if (step.type === 'capture') {
@@ -396,6 +413,52 @@ export async function runRequestCheck(log: RequestLog, step: RequestStep, from: 
   }
 }
 
+/** How often a database check runs its query again while waiting for the expected value. */
+export const QUERY_POLL_MS = 500
+/** The least time one run of a database check's query gets, even when the check's wait is nearly over. */
+export const MIN_QUERY_MS = 1000
+
+/**
+ * Runs the query until its first value matches, for up to `timeoutMs`: the app may still be writing it. Each run gets
+ * what's left of the wait (at least MIN_QUERY_MS). An `excludes` check passes once the value has stayed away for
+ * EXCLUDES_QUIET_MS from the first read without it, or for the whole wait; no rows counts as not returning it.
+ * A query that fails stops the check.
+ */
+export async function runQueryCheck(step: QueryStep, vars: Vars, run: QueryRunner | undefined, timeoutMs: number): Promise<QueryResult> {
+  if (!run) throw new Definite('This test has no database connection to run the query on.')
+  const { text: expected, missing } = fillTemplate(step.expected, vars)
+  if (missing.length) throw new Definite(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
+  const result = (ok: boolean, value: string | null): QueryResult =>
+    value === null ? { ok, expected, actual: '', noRows: true } : { ok, expected, actual: excerpt(value, expected, step.match) }
+  const deadline = Date.now() + timeoutMs
+  let quietSince: number | undefined
+  let shown: string | null | undefined // for the result: the last value read, or for `excludes`, the last unwanted one
+  for (;;) {
+    const startedAt = Date.now()
+    const raw = await run(step.query, vars, Math.max(MIN_QUERY_MS, deadline - startedAt))
+    const value = raw === null ? null : normalizeText(raw)
+    if (step.match === 'excludes') {
+      if (value === null || textMatches(value, expected, 'excludes')) {
+        // From when the value was seen to be away, so one slow query doesn't count as watching it.
+        quietSince ??= Date.now()
+        if (Date.now() - quietSince >= EXCLUDES_QUIET_MS) return result(true, value)
+      } else {
+        quietSince = undefined
+        shown = value
+      }
+    } else {
+      shown = value
+      if (value !== null && textMatches(value, expected, step.match)) return result(true, value)
+    }
+    if (Date.now() >= deadline) {
+      // Away for the whole wait, though not yet for the quiet time.
+      if (step.match === 'excludes' && shown === undefined) return result(true, value)
+      return result(false, shown === undefined ? value : shown)
+    }
+    await sleep(Math.min(QUERY_POLL_MS, deadline - Date.now()))
+  }
+}
+
 export function checkFailure(step: CheckStep, r: CheckResult): string {
   const target = targetName(step.selector)
   if (step.selector === PAGE_URL) {
@@ -520,6 +583,7 @@ async function runStep(s: CdpSession, step: Step, timeoutMs: number, found: Foun
     case 'capture':
     case 'check':
     case 'request':
+    case 'query':
       return // handled by replay()
   }
 }

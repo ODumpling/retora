@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
-import { isStateMatch, PAGE, PAGE_URL, referencedNames } from '../../../shared/checks'
+import { isStateMatch, PAGE, PAGE_URL } from '../../../shared/checks'
+import { namesUsed } from '../../../shared/queries'
 import { stepWaitMs } from '../../../shared/steps'
-import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit } from '../../../shared/types'
+import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit, TextMatch } from '../../../shared/types'
 import { api, errorText } from '@/lib/app'
 import { endGroup, historyKey, record, redo, startHistory, undo } from '@/lib/history'
 import { ErrorText, Field, StepTag } from '@/components/common'
@@ -54,11 +55,11 @@ export function TestEditor(props: {
     onState({ dirty, saving })
   }, [dirty, saving, onState])
 
-  /** For each check, the names it uses that no earlier step captures. */
+  /** For each check and database check, the names it uses that no earlier step captures. */
   const captured = new Set<string>()
   const uncaptured = steps.map((s) => {
     if (s.type === 'capture') captured.add(s.name)
-    return s.type === 'check' ? referencedNames(s.expected).filter((n) => !captured.has(n)) : []
+    return namesUsed(s, test.capture.database?.kind).filter((n) => !captured.has(n))
   })
 
   // Backup locators describe the element the recorded selector found; a new selector may mean another element.
@@ -382,6 +383,37 @@ function StepFields({ first, step, onChange }: { first: boolean; step: Step; onC
         </>
       )
     }
+    case 'query':
+      return (
+        <div className="flex flex-col gap-3">
+          <Field label="Query (read-only; its first value is checked)">
+            <Textarea
+              spellCheck={false}
+              className="min-h-9 py-1.5 font-mono text-[12.5px]"
+              rows={Math.min(6, step.query.split('\n').length)}
+              value={step.query}
+              onChange={(e) => onChange({ query: e.target.value })}
+            />
+          </Field>
+          {row(
+            <>
+              <Field label="Match" htmlFor={matchId} className="flex-none">
+                <Select value={step.match} onValueChange={(v) => onChange({ match: v as TextMatch })}>
+                  <SelectTrigger id={matchId} className="w-40">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="equals">Is exactly</SelectItem>
+                    <SelectItem value="contains">Contains</SelectItem>
+                    <SelectItem value="excludes">Doesn’t contain</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              {field('Expected value', step.expected, 'expected')}
+            </>
+          )}
+        </div>
+      )
     case 'request':
       return (
         <div className="grid grid-cols-[110px_1fr_90px_auto] items-end gap-3">

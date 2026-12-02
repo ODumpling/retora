@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
-import { ArrowLeft, ArrowRight, ArrowLeftRight, Check, CircleAlert, FileText, Link, ScanLine, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ArrowLeftRight, Check, CircleAlert, Database, FileText, Link, ScanLine, X } from 'lucide-react'
 import { comparedUrl, fillTemplate, isStateMatch, linkValues, nextName, NO_ATTRIBUTE, NOT_FOUND, PAGE, PAGE_URL, resultText, textMatches } from '../../../shared/checks'
+import { queryResultText, queryVerb } from '../../../shared/queries'
 import {
   describeRequest,
   isCriterion,
@@ -12,7 +13,8 @@ import {
   normalizeMethod,
   normalizeUrlPattern,
   patternFor,
-  requestResultText
+  requestResultText,
+  type Criterion
 } from '../../../shared/requests'
 import { announceStep, describeStep } from '../../../shared/steps'
 import type {
@@ -37,7 +39,6 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 
-type Criterion = Extract<Step, { type: 'check' | 'request' }>
 type CheckStep = Extract<Step, { type: 'check' }>
 
 /** What a check looks at, as picked in the form; visibility and enabled each cover two matches. */
@@ -265,7 +266,7 @@ export function RecordingView(props: {
             </StepsCard>
             <div className="flex flex-col gap-4">
               <CapturedValues steps={steps} />
-              <CheckTools steps={steps} disabled={busy || browserClosed || paused} onError={setError} />
+              <CheckTools steps={steps} database={!!session.capture.database} disabled={busy || browserClosed || paused} onError={setError} />
             </div>
           </div>
         )}
@@ -358,10 +359,11 @@ function StepsCard(props: { title: string; steps: Step[]; note?: string; childre
   )
 }
 
-/** How a check or network check went, in one line. */
+/** How a check, network check or database check went, in one line. */
 function criterionText(s: Criterion): string {
   if (!s.result) return ''
-  return s.type === 'check' ? resultText(s.match, s.result, s) : requestResultText(s, s.result)
+  if (s.type === 'check') return resultText(s.match, s.result, s)
+  return s.type === 'query' ? queryResultText(s.match, s.result) : requestResultText(s, s.result)
 }
 
 function capturedVars(steps: Step[]): Record<string, string> {
@@ -401,8 +403,11 @@ function urlPath(href: string): string {
   }
 }
 
-/** Lets the user pick an element in the recorded page to capture as a value or check. */
-function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boolean; onError: (e: string) => void }) {
+/**
+ * Lets the user pick an element in the recorded page to capture as a value or check, or check the page's text,
+ * its URL, a request, or (with a database connection) what a query returns.
+ */
+function CheckTools({ steps, database, disabled, onError }: { steps: Step[]; database: boolean; disabled: boolean; onError: (e: string) => void }) {
   const [picking, setPicking] = useState<'capture' | 'check' | null>(null)
   const [picked, setPicked] = useState<{ mode: 'capture' | 'check'; el: PickedElement } | null>(null)
   const [name, setName] = useState('')
@@ -417,6 +422,8 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
   const [saving, setSaving] = useState(false)
   /** The network check being written, with the requests made since the last action to pick from. */
   const [requestForm, setRequestForm] = useState<RecentRequests | null>(null)
+  /** The database check form is open. */
+  const [queryForm, setQueryForm] = useState(false)
   const expectedRef = useRef<HTMLInputElement>(null)
   const vars = useMemo(() => capturedVars(steps), [steps])
 
@@ -562,7 +569,24 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
   }
 
   let form: ReactNode = null
-  if (requestForm) {
+  if (queryForm) {
+    form = (
+      <QueryCheckForm
+        vars={vars}
+        disabled={disabled}
+        onBack={() => setQueryForm(false)}
+        onAdd={async (fields) => {
+          onError('')
+          try {
+            await api.invoke('record:add-step', { type: 'query', ...fields } satisfies NewCheckStep)
+            setQueryForm(false)
+          } catch (err) {
+            onError(errorText(err))
+          }
+        }}
+      />
+    )
+  } else if (requestForm) {
     const opened = requestForm
     form = (
       <RequestCheckForm
@@ -804,7 +828,7 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
   const tool = (icon: ReactNode, title: string, sub: string, onClick: () => void, capture = false) => (
     <button
       className="flex items-center gap-3 rounded-lg border bg-muted px-3 py-2.5 text-left transition-colors hover:border-brand-border hover:bg-brand-soft disabled:pointer-events-none disabled:opacity-50"
-      disabled={disabled || picking !== null || requestForm !== null}
+      disabled={disabled || picking !== null || requestForm !== null || queryForm}
       onClick={onClick}
     >
       <span
@@ -825,16 +849,21 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
       <div>
         <h3 className="text-sm font-semibold">Acceptance criteria</h3>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          Pick an element in the browser, or check all text on the page, its URL or a request. Checks run on every replay.
+          Pick an element in the browser, or check all text on the page, its URL{database ? ', a request or the database' : ' or a request'}. Checks run on every replay.
         </p>
       </div>
-      {!picked && !requestForm && (
+      {!picked && !requestForm && !queryForm && (
         <div className="flex flex-col gap-2">
           {tool(<ScanLine />, 'Capture a value', 'Remember what an element shows, like a price', () => pick('capture'), true)}
           {tool(<Check />, 'Add a check', 'What an element must or must not show', () => pick('check'))}
           {tool(<FileText />, 'Check the whole page', 'Text that must or must not appear anywhere', checkPage)}
           {tool(<Link />, 'Check the URL', 'Where the page must be, like /orders/{{orderId}}', checkUrl)}
           {tool(<ArrowLeftRight />, 'Check a request', 'A request the page must make, like POST /api/order returning 201', openRequestForm)}
+          {database &&
+            tool(<Database />, 'Check the database', 'What a query must return, like an order’s status', () => {
+              onError('')
+              setQueryForm(true)
+            })}
         </div>
       )}
       {form}
@@ -965,6 +994,127 @@ function RequestCheckForm(props: {
   )
 }
 
+/**
+ * Writes a database check: a read-only query, and what its first value must be. Adding it runs the query, as a
+ * replay would, so the check shows how it goes; a query that fails isn't added.
+ */
+function QueryCheckForm(props: {
+  vars: Record<string, string>
+  /** Paused, or the browser was closed: the check can't be added now. */
+  disabled: boolean
+  onBack: () => void
+  onAdd: (fields: { query: string; expected: string; match: TextMatch }) => Promise<void>
+}) {
+  const [query, setQuery] = useState('')
+  const [expected, setExpected] = useState('')
+  const [match, setMatch] = useState<TextMatch>('equals')
+  const [saving, setSaving] = useState(false)
+  const queryRef = useRef<HTMLTextAreaElement>(null)
+  const expectedRef = useRef<HTMLInputElement>(null)
+  /** Where Insert puts a captured value: the field last focused. */
+  const insertInto = useRef<'query' | 'expected'>('query')
+  const names = Object.keys(props.vars)
+  const matchId = useId()
+
+  const insert = (token: string): void => {
+    const [input, value, set] = insertInto.current === 'query' ? [queryRef.current, query, setQuery] : [expectedRef.current, expected, setExpected]
+    const at = input?.selectionStart ?? value.length
+    const end = input?.selectionEnd ?? at
+    set(value.slice(0, at) + token + value.slice(end))
+    requestAnimationFrame(() => {
+      input?.focus()
+      input?.setSelectionRange(at + token.length, at + token.length)
+    })
+  }
+
+  return (
+    <form
+      className="flex flex-col gap-3 rounded-lg border bg-muted p-3"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        setSaving(true)
+        try {
+          await props.onAdd({ query, expected, match })
+        } finally {
+          setSaving(false)
+        }
+      }}
+    >
+      <p className="text-muted-foreground">
+        Runs read-only on the recording’s database; its first value (first column of the first row) is checked. Captured values are sent as parameters,
+        so write <code className="font-mono text-xs">{'where id = {{orderId}}'}</code> without quotes.
+      </p>
+      <Field label="Query">
+        <Textarea
+          ref={queryRef}
+          autoFocus
+          required
+          rows={3}
+          spellCheck={false}
+          className="bg-card font-mono text-[12.5px]"
+          value={query}
+          onFocus={() => (insertInto.current = 'query')}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={'select status from orders where id = {{orderId}}'}
+        />
+      </Field>
+      <Field label="Match" htmlFor={matchId}>
+        <Select value={match} onValueChange={(v) => setMatch(v as TextMatch)}>
+          <SelectTrigger id={matchId} className="w-full bg-card">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="equals">Is exactly</SelectItem>
+            <SelectItem value="contains">Contains</SelectItem>
+            <SelectItem value="excludes">Doesn’t contain</SelectItem>
+          </SelectContent>
+        </Select>
+      </Field>
+      <Field label={match === 'excludes' ? 'Must not return' : 'Must return'}>
+        <Input
+          ref={expectedRef}
+          required
+          className="bg-card font-mono"
+          value={expected}
+          onFocus={() => (insertInto.current = 'expected')}
+          onChange={(e) => setExpected(e.target.value)}
+          placeholder="paid"
+        />
+      </Field>
+      {names.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" aria-label="Insert a captured value">
+          <span className="text-xs text-muted-foreground">Insert:</span>
+          {names.map((n) => (
+            <button
+              key={n}
+              type="button"
+              className="rounded-full border border-capture-border bg-capture-soft px-2 py-px font-mono text-xs font-semibold text-capture"
+              // Keeps focus, and so the cursor, in the field the value goes into.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => insert(`{{${n}}}`)}
+              title={`Currently “${props.vars[n]}”`}
+            >
+              {`{{${n}}}`}
+            </button>
+          ))}
+        </div>
+      )}
+      <p className="text-xs text-muted-foreground">
+        A SQL NULL reads as NULL. Adding the check runs the query now; like a replay, it waits up to 5 seconds for the value
+        {match === 'excludes' ? ', which must stay away for 1.5 seconds' : ''}.
+      </p>
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" size="sm" disabled={saving} onClick={props.onBack}>
+          Back
+        </Button>
+        <Button type="submit" size="sm" disabled={saving || props.disabled || !query.trim() || !expected.trim()}>
+          {saving ? 'Running query…' : 'Add check'}
+        </Button>
+      </div>
+    </form>
+  )
+}
+
 /** Marks the run passed or failed, with the checks' outcomes beside the QA note. */
 function Judge(props: {
   session: RecordStartRequest
@@ -1014,12 +1164,26 @@ function Judge(props: {
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <Badge variant={!s.result ? 'muted' : s.result.ok ? 'success' : 'danger'}>{!s.result ? 'Not checked' : s.result.ok ? 'Met' : 'Not met'}</Badge>
                       <span className="truncate font-mono text-xs text-muted-foreground">
-                        Step {steps.indexOf(s) + 1} · {s.type === 'request' ? 'network' : s.selector === PAGE ? 'whole page' : s.selector === PAGE_URL ? 'URL' : s.selector}
+                        Step {steps.indexOf(s) + 1} ·{' '}
+                        {s.type === 'request' ? 'network' : s.type === 'query' ? 'database' : s.selector === PAGE ? 'whole page' : s.selector === PAGE_URL ? 'URL' : s.selector}
                       </span>
                     </div>
                     <dl className="grid grid-cols-[80px_1fr] gap-x-3 gap-y-1 font-mono text-[12.5px] [overflow-wrap:anywhere]">
+                      {s.type === 'query' && (
+                        <>
+                          <dt className="font-sans text-muted-foreground">Query</dt>
+                          <dd className="whitespace-pre-wrap">
+                            <Tokens text={s.query} />
+                          </dd>
+                        </>
+                      )}
                       <dt className="font-sans text-muted-foreground">Expected</dt>
-                      {s.type === 'check' ? (
+                      {s.type === 'query' ? (
+                        <dd>
+                          {queryVerb(s.match).replace(/^./, (c) => c.toUpperCase())} “<Tokens text={s.expected} />”
+                          {s.result && s.result.expected !== s.expected && ` → “${s.result.expected}”`}
+                        </dd>
+                      ) : s.type === 'check' ? (
                         <dd>
                           {expectedLabel(s)} {(s.match === 'attribute' || !isStateMatch(s.match)) && <>“<Tokens text={s.expected} />”</>}
                           {s.result && s.result.expected !== s.expected && ` → “${s.result.expected}”`}
@@ -1029,8 +1193,16 @@ function Judge(props: {
                       )}
                       {s.result && (
                         <>
-                          <dt className="font-sans text-muted-foreground">Observed</dt>
-                          <dd>{s.type === 'check' ? observedLabel(s.match, s.result.actual) : requestResultText(s, s.result)}</dd>
+                          <dt className="font-sans text-muted-foreground">{s.type === 'query' ? 'Returned' : 'Observed'}</dt>
+                          <dd>
+                            {s.type === 'check'
+                              ? observedLabel(s.match, s.result.actual)
+                              : s.type === 'query'
+                                ? s.result.noRows
+                                  ? 'No rows'
+                                  : `“${s.result.actual}”`
+                                : requestResultText(s, s.result)}
+                          </dd>
                         </>
                       )}
                     </dl>
