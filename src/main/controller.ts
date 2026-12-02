@@ -4,6 +4,7 @@ import type {
   BrowserKind,
   CaptureOptions,
   LastReplay,
+  Locator,
   NewCheckStep,
   PickedElement,
   RecordFinishRequest,
@@ -18,6 +19,7 @@ import type {
   TestPlace,
   TestSuite
 } from '../shared/types'
+import { cleanLocators } from '../shared/locators'
 import type { BrowserHandle, LaunchOptions } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
 import { snapshotDatabase } from './db'
@@ -179,7 +181,7 @@ export class Controller {
       if (!isValidName(name)) throw new Error('Name the value with letters, digits, _ or -, starting with a letter.')
       if (name in vars) throw new Error(`A value is already captured as {{${name}}}.`)
       if (!normalizeText(input.value)) throw new Error('That element shows no text to capture.')
-      step = { type: 'capture', selector: input.selector, name, value: normalizeText(input.value), at: Date.now(), rect: input.rect }
+      step = { type: 'capture', selector: input.selector, name, value: normalizeText(input.value), at: Date.now(), rect: input.rect, ...located(input) }
     } else {
       const expected = normalizeText(input.expected)
       if (!expected) throw new Error('Enter what the page must show.')
@@ -194,6 +196,7 @@ export class Controller {
         match: input.match,
         at: Date.now(),
         rect: input.rect,
+        ...located(input),
         result: { ok: textMatches(actual, text, input.match), expected: text, actual: excerpt(actual, text, input.match) }
       }
     }
@@ -353,6 +356,12 @@ export class Controller {
     const outcomes: StepOutcome[] = []
     /** Why each retried step's first try failed, and when its retry began, by step index. */
     const retries = new Map<number, { error: string; at: number }>()
+    /** The backup locator that found each step's element, when its selector didn't. */
+    const foundBy: Locator[] = []
+    const fallbacksUsed = (): Pick<ReplayResult, 'foundBy'> => {
+      const used = foundBy.flatMap((locator, stepIndex) => (locator ? [{ stepIndex, locator }] : []))
+      return used.length ? { foundBy: used } : {}
+    }
     const totalChecks = test.steps.filter((s) => s.type === 'check').length
     const checks = (): ReplayResult['checks'] =>
       totalChecks ? { passed: outcomes.filter((o) => 'result' in o && o.result.ok).length, total: totalChecks } : undefined
@@ -368,7 +377,7 @@ export class Controller {
         environment: environment && { name: environment.name, baseUrl: environment.baseUrl },
         ...o,
         steps: test.steps.map((s, i) => {
-          const step = withOutcome({ ...s, at: startedAt[i] ?? 0 }, outcomes[i])
+          const step = withOutcome({ ...s, at: startedAt[i] ?? 0, ...(foundBy[i] ? { foundBy: foundBy[i] } : {}) }, outcomes[i])
           const retry = retries.get(i)
           // The retry is the try that acts, so the report places its requests and frame there. Requests of a
           // failed first try may land under the step before; a span over both tries pulled in unrelated traffic.
@@ -399,9 +408,10 @@ export class Controller {
         onRetry: (index, error) => {
           retries.set(index, { error, at: Date.now() })
           screencast?.pin()
-        }
+        },
+        onFoundBy: (index, locator) => (foundBy[index] = locator)
       })
-      const passed: ReplayResult = { ok: true, ...(totalChecks ? { checks: checks() } : {}), ...retried() }
+      const passed: ReplayResult = { ok: true, ...(totalChecks ? { checks: checks() } : {}), ...retried(), ...fallbacksUsed() }
       if (!retries.size) return passed
       // The replay passed; a report that can't be saved doesn't fail it.
       const reportId = await report({ qaNote: `Automated replay${against} passed after retrying ${stepList([...retries.keys()])}.`, passed: true })
@@ -423,7 +433,7 @@ export class Controller {
       })
         .then(async (r) => (await this.store.saveReport(r), r.id))
         .catch(() => undefined)
-      return { ok: false, error, failedStepIndex, ...retried(), ...(reportId ? { reportId } : {}), ...(totalChecks ? { checks: checks() } : {}) }
+      return { ok: false, error, failedStepIndex, ...retried(), ...(reportId ? { reportId } : {}), ...(totalChecks ? { checks: checks() } : {}), ...fallbacksUsed() }
     } finally {
       this.replaying = false
       await handle?.close()
@@ -574,6 +584,7 @@ export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl'
       return v
     }
     const wait = stepWait(raw.waitMs, n)
+    const fallbacks = located(raw)
     const fields = ((): Step => {
       switch (raw.type) {
         case 'navigate':
@@ -585,20 +596,20 @@ export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl'
           }
         case 'click': {
           const text = typeof raw.text === 'string' && raw.text ? { text: raw.text } : {}
-          return { type: 'click', selector: selector(), ...text, at }
+          return { type: 'click', selector: selector(), ...text, at, ...fallbacks }
         }
         case 'fill':
-          return { type: 'fill', selector: selector(), value: String(raw.value ?? ''), ...(raw.secret ? { secret: true } : {}), at }
+          return { type: 'fill', selector: selector(), value: String(raw.value ?? ''), ...(raw.secret ? { secret: true } : {}), at, ...fallbacks }
         case 'select':
-          return { type: 'select', selector: selector(), value: String(raw.value ?? ''), at }
+          return { type: 'select', selector: selector(), value: String(raw.value ?? ''), at, ...fallbacks }
         case 'press':
-          return { type: 'press', selector: selector(), key: 'Enter', at }
+          return { type: 'press', selector: selector(), key: 'Enter', at, ...fallbacks }
         case 'capture': {
           const name = String(raw.name ?? '').trim()
           if (!isValidName(name)) throw new Error(`Step ${n}: name the value with letters, digits, _ or -, starting with a letter.`)
           if (captured.has(name)) throw new Error(`Step ${n}: a value is already captured as {{${name}}}.`)
           captured.add(name)
-          return { type: 'capture', selector: selector(), name, value: String(raw.value ?? ''), at }
+          return { type: 'capture', selector: selector(), name, value: String(raw.value ?? ''), at, ...fallbacks }
         }
         case 'check': {
           const expected = normalizeText(String(raw.expected ?? ''))
@@ -608,7 +619,7 @@ export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl'
             throw new Error(`Step ${n} checks ${missing.map((v) => `{{${v}}}`).join(', ')}, which isn’t captured before it.`)
           }
           if (!MATCHES.includes(raw.match)) throw new Error(`Step ${n}: pick how the text must match.`)
-          return { type: 'check', selector: selector(), expected, match: raw.match, at }
+          return { type: 'check', selector: selector(), expected, match: raw.match, at, ...fallbacks }
         }
         default:
           throw new Error(`Step ${n} has an unknown type.`)
@@ -627,6 +638,12 @@ function stepWait(raw: unknown, n: number): number | undefined {
     throw new Error(`Step ${n}: wait more than 0 and at most ${MAX_WAIT_MS / 1000} seconds, or leave it empty for the default.`)
   }
   return ms
+}
+
+/** A step's backup locators, if it has well-formed ones. */
+function located(raw: { fallbacks?: unknown }): { fallbacks?: Locator[] } {
+  const fallbacks = cleanLocators(raw.fallbacks)
+  return fallbacks ? { fallbacks } : {}
 }
 
 /** Values captured so far, by name. */

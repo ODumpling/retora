@@ -359,9 +359,11 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
 
   const save = async (): Promise<void> => {
     if (!picked) return
-    const { selector, text, rect } = picked.el
+    const { selector, text, rect, fallbacks } = picked.el
     const step: NewCheckStep =
-      picked.mode === 'capture' ? { type: 'capture', selector, name, value: text, rect } : { type: 'check', selector, expected, match, actual: text, rect }
+      picked.mode === 'capture'
+        ? { type: 'capture', selector, name, value: text, rect, fallbacks }
+        : { type: 'check', selector, expected, match, actual: text, rect, fallbacks }
     setSaving(true)
     onError('')
     try {

@@ -9,7 +9,7 @@ function stubPage(text: string): CdpSession & { readable: boolean } {
     send: async (method: string): Promise<any> => {
       if (method !== 'Runtime.evaluate') return {}
       if (!page.readable) throw new Error('Execution context was destroyed.')
-      return { result: { value: text } }
+      return { result: { value: { text } } } // what the step's element shows
     },
     on: () => undefined
   }
@@ -29,5 +29,77 @@ describe('retrying a failed step', () => {
       }
     })
     expect(retried).toEqual([0])
+  })
+})
+
+/**
+ * A page whose step element is missing, though `backup` finds it once replay tries the backups;
+ * it then shows `text`, or what `text` returns for the ms since the page was made.
+ */
+function pageWithBackup(backup: string, text: string | ((ms: number) => string)): CdpSession {
+  const start = Date.now()
+  return {
+    send: async (method: string, params?: any): Promise<any> => {
+      if (method !== 'Runtime.evaluate') return {}
+      const shows = typeof text === 'string' ? text : text(Date.now() - start)
+      return { result: { value: String(params?.expression).includes(backup) ? { text: shows, via: 0 } : null } }
+    },
+    on: () => undefined
+  } as unknown as CdpSession
+}
+
+describe('backup locators', () => {
+  const backup = { kind: 'testid' as const, attr: 'data-qa' as const, value: 'error-banner' }
+
+  it('passes a short “doesn’t show” check whose element and backups find nothing', async () => {
+    const started = Date.now()
+    await replay(
+      pageWithBackup('no-such-backup', ''),
+      [{ type: 'check', selector: '#error', expected: 'Wrong password', match: 'excludes', fallbacks: [backup], waitMs: 2000, at: 0 }]
+    )
+    expect(Date.now() - started).toBeLessThan(2500)
+  })
+
+  it('passes a short “doesn’t show” check on an element a backup finds', async () => {
+    const found: unknown[] = []
+    await replay(
+      pageWithBackup('error-banner', 'All good'),
+      [{ type: 'check', selector: '#error', expected: 'Wrong password', match: 'excludes', fallbacks: [backup], waitMs: 2000, at: 0 }],
+      { onFoundBy: (_, locator) => found.push(locator) }
+    )
+    expect(found).toEqual([backup])
+  })
+
+  it('watches an element a backup finds for the whole quiet time, not counting the time the selector missed', async () => {
+    // Found by its backup at about 1.75 s; shows the error at 2.5 s, before 1.5 s of watching it are up.
+    const page = pageWithBackup('error-banner', (ms) => (ms >= 2500 ? 'Wrong password' : 'All good'))
+    await expect(
+      replay(page, [{ type: 'check', selector: '#error', expected: 'Wrong password', match: 'excludes', fallbacks: [backup], waitMs: 5000, at: 0 }])
+    ).rejects.toThrow('not to show “Wrong password”')
+  })
+
+  it('watches an element the next backup finds afresh', async () => {
+    const second = { kind: 'role' as const, role: 'alert', name: 'Error' }
+    // The first backup's banner is replaced at 3 s by one only the second backup finds, which shows the error at 3.6 s.
+    const start = Date.now()
+    const page = {
+      send: async (method: string, params?: any): Promise<any> => {
+        if (method !== 'Runtime.evaluate' || !String(params?.expression).includes('error-banner')) return { result: { value: null } }
+        const ms = Date.now() - start
+        return { result: { value: { text: ms >= 3600 ? 'Wrong password' : 'All good', via: ms >= 3000 ? 1 : 0 } } }
+      },
+      on: () => undefined
+    } as unknown as CdpSession
+    await expect(
+      replay(page, [{ type: 'check', selector: '#error', expected: 'Wrong password', match: 'excludes', fallbacks: [backup, second], waitMs: 6000, at: 0 }])
+    ).rejects.toThrow('not to show “Wrong password”')
+  })
+
+  it('tries the backups before a short wait runs out', async () => {
+    const found: unknown[] = []
+    await replay(pageWithBackup('error-banner', 'Oops'), [{ type: 'capture', selector: '#error', name: 'msg', value: 'Oops', fallbacks: [backup], waitMs: 100, at: 0 }], {
+      onFoundBy: (_, locator) => found.push(locator)
+    })
+    expect(found).toEqual([backup])
   })
 })

@@ -56,9 +56,10 @@ export function TestEditor(props: {
     return s.type === 'check' ? referencedNames(s.expected).filter((n) => !captured.has(n)) : []
   })
 
+  // Backup locators describe the element the recorded selector found; a new selector may mean another element.
   const update = (i: number, patch: Partial<Step>): void =>
     change(
-      (d) => ({ ...d, rows: d.rows.map((r, j) => (j === i ? { ...r, step: { ...r.step, ...patch } as Step } : r)) }),
+      (d) => ({ ...d, rows: d.rows.map((r, j) => (j === i ? { ...r, step: { ...r.step, ...patch, ...('selector' in patch ? { fallbacks: undefined } : {}) } as Step } : r)) }),
       // Picking a match is one edit; typing into a field is one edit until something else changes.
       'match' in patch ? undefined : `${rows[i].key}:${Object.keys(patch).join()}`
     )

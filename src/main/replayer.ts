@@ -1,7 +1,8 @@
 import { comparedUrl, excerpt, fillTemplate, normalizeText, PAGE_URL, targetName, TEXT_OF_SOURCE, textMatches, type Vars } from '../shared/checks'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS } from '../shared/steps'
-import type { CheckResult, Step } from '../shared/types'
+import type { CheckResult, Locator, Step } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
+import { findExpression, type Control } from './locatorKit'
 
 /** What a capture read, or how a check went. */
 export type StepOutcome = { value: string } | { result: CheckResult }
@@ -18,6 +19,8 @@ export interface ReplayOptions {
   retryFailedSteps?: boolean
   /** Called when a step failed, just before it's tried again, with why it failed. */
   onRetry?: (index: number, error: string) => void
+  /** Called when a step's selector matched nothing and one of its backup locators found the element. */
+  onFoundBy?: (index: number, locator: Locator) => void
 }
 
 export class StepError extends Error {
@@ -47,10 +50,10 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
   const vars: Vars = {}
   await session.send('Page.enable')
   await session.send('Runtime.enable')
-  const attempt = async (i: number, step: Step): Promise<void> => {
+  const attempt = async (i: number, step: Step, found: Found): Promise<void> => {
     const timeoutMs = step.waitMs ?? defaultTimeoutMs
     if (step.type === 'capture') {
-      const value = await readText(session, step.selector, timeoutMs, (t) => t !== '').catch((err) => {
+      const value = await readText(session, target(step, timeoutMs), timeoutMs, (t) => t !== '', found).catch((err) => {
         if (!(err instanceof ReadTimeout)) throw err
         throw new Error(`Nothing to capture as {{${step.name}}}: ${step.selector} was ${err.last === undefined ? 'not found' : 'empty'}.`)
       })
@@ -59,7 +62,7 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       return
     }
     if (step.type === 'check') {
-      const result = await runCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs)
+      const result = await runCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs, found)
       opts.onOutcome?.(i, { result })
       // Unwanted text that showed was really there, even if a retry would no longer see it.
       // (An excludes check also fails when the page stayed unreadable; a retry can help then.)
@@ -67,28 +70,87 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       if (!result.ok) throw sawUnwanted ? new Definite(checkFailure(step, result)) : new Error(checkFailure(step, result))
       return
     }
-    await runStep(session, step, timeoutMs)
+    await runStep(session, step, timeoutMs, found)
     await settle(session, timeoutMs)
   }
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]
     opts.onStep?.(i, step)
+    // Which backup found the element, if any; the step's last lookup counts.
+    let lastVia: number | undefined
+    const found: Found = (via) => (lastVia = via)
     try {
-      await attempt(i, step)
+      await attempt(i, step, found)
     } catch (err) {
       if (!opts.retryFailedSteps || err instanceof Definite) throw new StepError(i, (err as Error).message)
       await sleep(RETRY_DELAY_MS)
       opts.onRetry?.(i, (err as Error).message)
+      lastVia = undefined
       try {
-        await attempt(i, step)
+        await attempt(i, step, found)
       } catch (again) {
         throw new StepError(i, (again as Error).message)
       }
+    } finally {
+      const loc = lastVia === undefined ? undefined : step.fallbacks?.[lastVia]
+      if (loc) opts.onFoundBy?.(i, loc)
     }
   }
 }
 
 type CheckStep = Extract<Step, { type: 'check' }>
+
+/** Told the index of the backup locator that found the element, or undefined when the selector did. */
+type Found = (via: number | undefined) => void
+
+/** How long a step looks for its selector alone before trying backups too: the element may just not be there yet. */
+export const BACKUP_GRACE_MS = 2000
+
+/** How to find a step's element: its selector, then its backups. */
+interface Target {
+  selector: string
+  fallbacks: Locator[]
+  /** When backups may be tried (epoch ms). */
+  backupsFrom: number
+  /** The form control a backup must find, for steps that set a value or type. */
+  control?: Control
+  /** Whether a lookup that tried the backups has run in the page (or there are none): a step doesn't time out before one has. */
+  tried: boolean
+  /** Lookups with backups that failed to run, say mid-navigation. */
+  failures: number
+}
+
+/** The step's element, to look for from now for up to `timeoutMs`; backups wait `graceMs` (default: up to BACKUP_GRACE_MS). */
+const target = (
+  step: { selector: string; fallbacks?: Locator[] },
+  timeoutMs: number,
+  control?: Control,
+  graceMs = Math.min(BACKUP_GRACE_MS, timeoutMs / 2)
+): Target => ({
+  selector: step.selector,
+  fallbacks: step.fallbacks ?? [],
+  backupsFrom: Date.now() + graceMs,
+  control,
+  tried: !step.fallbacks?.length,
+  failures: 0
+})
+
+/** An expression for `{ el, via }`, trying backups only once the grace period is over. */
+const lookup = (t: Target): string => findExpression(t.selector, Date.now() >= t.backupsFrom ? t.fallbacks : [], t.control)
+
+/** Evaluates an expression `build` makes with lookup(), noting when one that tried the backups has run. */
+async function evaluateLookup<T>(s: CdpSession, t: Target, build: (t: Target) => string): Promise<T> {
+  const due = Date.now() >= t.backupsFrom
+  try {
+    const v = await evaluate<T>(s, build({ ...t, backupsFrom: due ? 0 : Infinity }))
+    if (due) t.tried = true
+    return v
+  } catch (err) {
+    // A page mid-navigation gets a few more tries; a lookup that keeps failing (say, an invalid selector) doesn't hold up the step.
+    if (due && ++t.failures >= 3) t.tried = true
+    throw err
+  }
+}
 
 /** How long unwanted text must stay away for an `excludes` check to pass; errors often arrive a moment after the action. */
 export const EXCLUDES_QUIET_MS = 1500
@@ -97,7 +159,7 @@ export const EXCLUDES_QUIET_MS = 1500
  * Waits up to `timeoutMs` for the element to show the expected text; the page may still be updating.
  * An `excludes` check passes once the text has stayed away for EXCLUDES_QUIET_MS; a missing element counts as not showing it.
  */
-export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeoutMs: number): Promise<CheckResult> {
+export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeoutMs: number, found?: Found): Promise<CheckResult> {
   const { text: expected, missing } = fillTemplate(step.expected, vars)
   if (missing.length) throw new Definite(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
   const result = (ok: boolean, actual: string | undefined): CheckResult => ({
@@ -106,16 +168,27 @@ export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeo
     actual: excerpt(actual ?? '', expected, step.match)
   })
   const deadline = Date.now() + timeoutMs
+  // An `excludes` check leaves room after the grace period to watch an element a backup finds for EXCLUDES_QUIET_MS.
+  const grace = step.match === 'excludes' ? Math.max(0, Math.min(BACKUP_GRACE_MS, (timeoutMs - EXCLUDES_QUIET_MS) / 2)) : undefined
+  const t = target(step, timeoutMs, undefined, grace)
   let last: string | undefined
   let quietSince: number | undefined
+  let source: number | undefined // the backup that found the element, once one has
   for (;;) {
-    const read = await readOnce(s, step.selector)
-    const text = step.selector === PAGE_URL && read ? comparedUrl(read, expected) : read
+    const read = await readOnce(s, t)
+    const text = step.selector === PAGE_URL && typeof read?.text === 'string' ? comparedUrl(read.text, expected) : read?.text
+    if (typeof text === 'string') found?.(read?.via)
     if (text !== undefined) {
       if (step.match === 'excludes') {
+        // Watching one element doesn't count as watching another a backup then finds, nor does time the selector found nothing.
+        if (typeof text === 'string' && read?.via !== undefined && read.via !== source) {
+          source = read.via
+          quietSince = undefined
+        }
         if (textMatches(text ?? '', expected, 'excludes')) {
           quietSince ??= Date.now()
-          if (Date.now() - quietSince >= EXCLUDES_QUIET_MS) return result(true, text ?? '')
+          // A missing element passes only once its backups have been looked for too; its quiet time counts from the start.
+          if (Date.now() - quietSince >= EXCLUDES_QUIET_MS && (text !== null || t.tried)) return result(true, text ?? '')
         } else {
           quietSince = undefined
           last = text ?? ''
@@ -125,7 +198,7 @@ export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeo
         if (textMatches(text, expected, step.match)) return result(true, text)
       }
     }
-    if (Date.now() >= deadline) return result(false, last)
+    if (Date.now() >= deadline && t.tried) return result(false, last)
     await sleep(100)
   }
 }
@@ -143,13 +216,27 @@ export function checkFailure(step: CheckStep, r: CheckResult): string {
     : `Expected ${target} ${how} “${r.expected}”, but it showed “${r.actual}”.`
 }
 
-const TEXT_OF = (selector: string): string => `(${TEXT_OF_SOURCE})(${JSON.stringify(selector)})`
+/** `{ text, via }` for the element, or null if nothing matches; for a URL check, the page's URL. */
+const TEXT_OF = (t: Target): string =>
+  t.selector === PAGE_URL
+    ? `({ text: (${TEXT_OF_SOURCE})(${JSON.stringify(PAGE_URL)}) })`
+    : `(() => {
+    const found = ${lookup(t)};
+    if (!found) return null;
+    const el = found.el, via = found.via;
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return { text: el.value, via };
+    if (el instanceof HTMLSelectElement) return { text: el.selectedOptions[0]?.textContent ?? el.value, via };
+    return { text: (el instanceof HTMLElement ? el.innerText : el.textContent) ?? '', via };
+  })()`
 
-/** The element's text (or a field's value), null if it's missing, undefined if the page is mid-navigation. */
-async function readOnce(s: CdpSession, selector: string): Promise<string | null | undefined> {
+/**
+ * The element's text (or a field's value) and the backup that found it; text null if it's missing.
+ * Undefined if the page is mid-navigation.
+ */
+async function readOnce(s: CdpSession, t: Target): Promise<{ text: string | null; via?: number } | undefined> {
   try {
-    const v = await evaluate<string | null>(s, TEXT_OF(selector))
-    return v === null ? null : normalizeText(v)
+    const v = await evaluateLookup<{ text: string; via?: number } | null>(s, t, TEXT_OF)
+    return v === null ? { text: null } : { text: normalizeText(v.text), via: v.via }
   } catch {
     return undefined
   }
@@ -157,7 +244,7 @@ async function readOnce(s: CdpSession, selector: string): Promise<string | null 
 
 /** Reads what the element shows now. */
 export async function readTextNow(s: CdpSession, selector: string): Promise<string> {
-  return normalizeText((await evaluate<string | null>(s, TEXT_OF(selector))) ?? '')
+  return normalizeText((await evaluate<{ text: string } | null>(s, TEXT_OF({ selector, fallbacks: [], backupsFrom: 0, tried: true, failures: 0 })))?.text ?? '')
 }
 
 class ReadTimeout extends Error {
@@ -170,21 +257,22 @@ class ReadTimeout extends Error {
 }
 
 /** Polls the element's text until `accept` returns true. Throws ReadTimeout with the last text seen. */
-async function readText(s: CdpSession, selector: string, timeoutMs: number, accept: (text: string) => boolean): Promise<string> {
+async function readText(s: CdpSession, t: Target, timeoutMs: number, accept: (text: string) => boolean, found: Found): Promise<string> {
   const deadline = Date.now() + timeoutMs
   let last: string | undefined
   do {
-    const v = await readOnce(s, selector)
-    if (typeof v === 'string') {
-      last = v
-      if (accept(v)) return v
+    const v = await readOnce(s, t)
+    if (typeof v?.text === 'string') {
+      last = v.text
+      found(v.via)
+      if (accept(v.text)) return v.text
     }
     await sleep(100)
-  } while (Date.now() < deadline)
-  throw new ReadTimeout(last === undefined ? `Element not found: ${selector}` : `Unexpected text in ${selector}`, last)
+  } while (Date.now() < deadline || !t.tried)
+  throw new ReadTimeout(last === undefined ? `Element not found: ${t.selector}` : `Unexpected text in ${t.selector}`, last)
 }
 
-async function runStep(s: CdpSession, step: Step, timeoutMs: number): Promise<void> {
+async function runStep(s: CdpSession, step: Step, timeoutMs: number, found: Found): Promise<void> {
   switch (step.type) {
     case 'navigate': {
       const res = await s.send('Page.navigate', { url: step.url })
@@ -192,33 +280,43 @@ async function runStep(s: CdpSession, step: Step, timeoutMs: number): Promise<vo
       return
     }
     case 'click': {
-      const hover = await waitFor<{ x: number; y: number }>(s, step.selector, timeoutMs, 'center')
+      const t = target(step, timeoutMs)
+      const hover = await waitFor<{ x: number; y: number; via?: number }>(s, t, timeoutMs, 'center')
+      found(hover.via)
       await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hover.x, y: hover.y })
       // hovering can open overlays; check the target is still the one on top
-      const box = await waitFor<{ x: number; y: number }>(s, step.selector, timeoutMs, 'center')
+      const box = await waitFor<{ x: number; y: number; via?: number }>(s, t, timeoutMs, 'center')
+      found(box.via)
       await s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 })
       await s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 })
       return
     }
     case 'fill':
-    case 'select':
-      await waitFor(s, step.selector, timeoutMs, 'exists')
-      await evaluate(
-        s,
-        `(() => {
-          const el = document.querySelector(${JSON.stringify(step.selector)});
+    case 'select': {
+      const t = target(step, timeoutMs, step.type === 'select' ? 'select' : 'field')
+      await waitFor(s, t, timeoutMs, 'exists')
+      // The element is looked up again to act on; report what found it then.
+      found(
+        await evaluate<number | undefined>(
+          s,
+          `(() => {
+          const found = ${lookup(t)}, el = found.el;
           el.focus();
           const proto = Object.getPrototypeOf(el);
           const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
           setter ? setter.call(el, ${JSON.stringify(step.value)}) : (el.value = ${JSON.stringify(step.value)});
           el.dispatchEvent(new Event('input', { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
+          return found.via;
         })()`
+        )
       )
       return
-    case 'press':
-      await waitFor(s, step.selector, timeoutMs, 'exists')
-      await evaluate(s, `document.querySelector(${JSON.stringify(step.selector)}).focus()`)
+    }
+    case 'press': {
+      const t = target(step, timeoutMs, 'line')
+      await waitFor(s, t, timeoutMs, 'exists')
+      found(await evaluate<number | undefined>(s, `(() => { const found = ${lookup(t)}; found.el.focus(); return found.via; })()`))
       await s.send('Input.dispatchKeyEvent', {
         type: 'keyDown',
         key: 'Enter',
@@ -228,6 +326,7 @@ async function runStep(s: CdpSession, step: Step, timeoutMs: number): Promise<vo
       })
       await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
       return
+    }
     case 'capture':
     case 'check':
       return // handled by replay()
@@ -235,15 +334,16 @@ async function runStep(s: CdpSession, step: Step, timeoutMs: number): Promise<vo
 }
 
 /**
- * Polls until the selector matches an element. In 'center' mode the element must also be
- * visible, enabled and the topmost element at its centre, so the click reaches it.
- * Survives navigations mid-poll.
+ * Polls until the selector, or failing that a backup locator, matches an element; resolves with the
+ * backup's index as `via`. In 'center' mode the element must also be visible, enabled and the
+ * topmost element at its centre, so the click reaches it. Survives navigations mid-poll.
  */
-async function waitFor<T>(s: CdpSession, selector: string, timeoutMs: number, mode: 'center' | 'exists'): Promise<T> {
-  const expr = `(() => {
-    const el = document.querySelector(${JSON.stringify(selector)});
-    if (!el) return null;
-    if (${JSON.stringify(mode)} === 'exists') return true;
+async function waitFor<T extends { via?: number }>(s: CdpSession, t: Target, timeoutMs: number, mode: 'center' | 'exists'): Promise<T> {
+  const expr = (t: Target): string => `(() => {
+    const found = ${lookup(t)};
+    if (!found) return null;
+    const el = found.el, via = found.via;
+    if (${JSON.stringify(mode)} === 'exists') return { via };
     if (el.matches(':disabled')) return null;
     el.scrollIntoView({ block: 'center', inline: 'center' });
     const r = el.getBoundingClientRect();
@@ -251,13 +351,13 @@ async function waitFor<T>(s: CdpSession, selector: string, timeoutMs: number, mo
     const x = r.left + r.width / 2, y = r.top + r.height / 2;
     const hit = document.elementFromPoint(x, y);
     if (!hit || !(hit === el || el.contains(hit) || (el instanceof HTMLLabelElement && el.control === hit))) return null;
-    return { x, y };
+    return { x, y, via };
   })()`
   const deadline = Date.now() + timeoutMs
   let lastError = ''
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline || !t.tried) {
     try {
-      const v = await evaluate<T | null>(s, expr)
+      const v = await evaluateLookup<T | null>(s, t, expr)
       if (v) return v
     } catch (err) {
       lastError = (err as Error).message // usually the page is mid-navigation
@@ -265,7 +365,7 @@ async function waitFor<T>(s: CdpSession, selector: string, timeoutMs: number, mo
     await sleep(100)
   }
   const what = mode === 'center' ? 'Element not found or not clickable' : 'Element not found'
-  throw new Error(`${what}: ${selector}${lastError ? ` (${lastError})` : ''}`)
+  throw new Error(`${what}: ${t.selector}${lastError ? ` (${lastError})` : ''}`)
 }
 
 /** Gives any navigation started by the last step time to begin, then waits for it to load. */

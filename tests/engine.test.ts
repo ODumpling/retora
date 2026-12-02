@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle } from '../src/main/browsers'
-import { Controller, maskSecrets, normalizeUrl } from '../src/main/controller'
+import { Controller, maskSecrets, normalizeUrl, validateEdit } from '../src/main/controller'
 import { Recorder } from '../src/main/recorder'
 import { renderReportHtml, requestsByStep, videoTimeline } from '../src/main/report'
 import { replay, StepError } from '../src/main/replayer'
@@ -11,6 +11,13 @@ import { Screencast } from '../src/main/screencast'
 import { Store } from '../src/main/store'
 import type { Step } from '../src/shared/types'
 import { startFixture } from './fixture'
+
+/** Backup locators recorded for the order form's name field and its buttons. */
+const NAME_FIELD = [{ kind: 'role', role: 'textbox', name: 'Name' }]
+const buttonNamed = (name: string) => [
+  { kind: 'role', role: 'button', name },
+  { kind: 'text', tag: 'button', text: name }
+]
 
 // Drives a real Chrome (headless) through the same code paths the app uses.
 describe('record → judge → replay in Chrome', () => {
@@ -66,12 +73,12 @@ describe('record → judge → replay in Chrome', () => {
     const steps = result.test.steps.map(({ at, ...s }: Step) => s)
     expect(steps).toEqual([
       { type: 'navigate', url: site.url },
-      { type: 'click', selector: 'input[name="customer"]' },
-      { type: 'fill', selector: 'input[name="customer"]', value: 'Ada' },
+      { type: 'click', selector: 'input[name="customer"]', fallbacks: NAME_FIELD },
+      { type: 'fill', selector: 'input[name="customer"]', value: 'Ada', fallbacks: NAME_FIELD },
       { type: 'select', selector: 'select[name="size"]', value: 'l' },
-      { type: 'click', selector: '#order > label', text: 'Gift wrap' },
-      { type: 'click', selector: '#order > div > button:nth-of-type(1)', text: 'Check stock' },
-      { type: 'click', selector: '#order > div > button:nth-of-type(2)', text: 'Place order' }
+      { type: 'click', selector: '#order > label', text: 'Gift wrap', fallbacks: [{ kind: 'text', tag: 'label', text: 'Gift wrap' }] },
+      { type: 'click', selector: '#order > div > button:nth-of-type(1)', text: 'Check stock', fallbacks: buttonNamed('Check stock') },
+      { type: 'click', selector: '#order > div > button:nth-of-type(2)', text: 'Place order', fallbacks: buttonNamed('Place order') }
     ])
     expect(site.orders).toEqual(['customer=Ada&pin=&size=l&gift=yes'])
 
@@ -360,7 +367,15 @@ describe('record → judge → replay in Chrome', () => {
     expect(result.test.steps.map(({ at, ...s }: Step) => s)).toEqual([
       { type: 'navigate', url: site.url + 'shop' },
       { type: 'capture', selector: '#price', name: 'price', value: '£100.00' },
-      { type: 'click', selector: '#buy', text: 'Buy now' },
+      {
+        type: 'click',
+        selector: '#buy',
+        text: 'Buy now',
+        fallbacks: [
+          { kind: 'role', role: 'link', name: 'Buy now' },
+          { kind: 'text', tag: 'a', text: 'Buy now' }
+        ]
+      },
       { type: 'check', selector: '#total', expected: 'Total: {{price}}', match: 'contains' }
     ])
 
@@ -523,9 +538,9 @@ describe('record → judge → replay in Chrome', () => {
     if (result.kind !== 'test') throw new Error('expected a test')
     expect(result.test.steps.map(({ at, ...s }: Step) => s)).toEqual([
       { type: 'navigate', url: site.url },
-      { type: 'click', selector: 'input[name="customer"]' },
-      { type: 'fill', selector: 'input[name="customer"]', value: 'Ada' },
-      { type: 'click', selector: '#order > div > button:nth-of-type(2)', text: 'Place order' },
+      { type: 'click', selector: 'input[name="customer"]', fallbacks: NAME_FIELD },
+      { type: 'fill', selector: 'input[name="customer"]', value: 'Ada', fallbacks: NAME_FIELD },
+      { type: 'click', selector: '#order > div > button:nth-of-type(2)', text: 'Place order', fallbacks: buttonNamed('Place order') },
       { type: 'navigate', url: site.url + 'shop' }
     ])
     expect(site.orders.at(-1)).toBe('customer=Ada+Lovelace&pin=&size=l')
@@ -747,6 +762,211 @@ describe('record → judge → replay in Chrome', () => {
     const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
     if (result.kind !== 'test') throw new Error('expected a test')
     expect(result.test.steps.map((s: Step) => s.type)).toEqual(['navigate', 'fill', 'check'])
+  })
+
+  it('finds an element by a backup locator when its id and class change', async () => {
+    site.search = 'recorded'
+    const c = controller()
+    await c.startRecording({ name: 'Search', startUrl: site.url + 'search', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#q-a')
+    await page.click('#q-a')
+    await page.keyboard.type('eggs')
+    await page.selectOption('#sort-a', 'price')
+    await page.press('#q-a', 'Enter')
+    await page.waitForSelector('#out-a:has-text("Found")')
+    await page.click('#go-a')
+    const count = await pick(c, 'capture', '#count-a')
+    c.addStep({ type: 'capture', selector: count.selector, name: 'count', value: count.text, fallbacks: count.fallbacks })
+    const out = await pick(c, 'check', '#out-a')
+    c.addStep({ type: 'check', selector: out.selector, expected: 'Found {{count}} for eggs by price', match: 'equals', actual: out.text, fallbacks: out.fallbacks })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('not saved')
+    const field = { kind: 'role', role: 'textbox', name: 'Search' }
+    const sort = { kind: 'role', role: 'combobox', name: 'Sort' }
+    const byRole = { kind: 'role', role: 'button', name: 'Search now' }
+    const byText = { kind: 'text', tag: 'button', text: 'Search now' }
+    const byTestId = { kind: 'testid', attr: 'data-qa', value: 'result-count' }
+    const results = { kind: 'role', role: 'status', name: 'Results' }
+    // Captures and checks get no backups based on what the element shows.
+    expect(result.test.steps.map(({ at, ...s }: Step) => s)).toEqual([
+      { type: 'navigate', url: site.url + 'search' },
+      { type: 'click', selector: '#q-a', fallbacks: [field] },
+      { type: 'fill', selector: '#q-a', value: 'eggs', fallbacks: [field] },
+      { type: 'select', selector: '#sort-a', value: 'price', fallbacks: [sort] },
+      { type: 'press', selector: '#q-a', key: 'Enter', fallbacks: [field] },
+      { type: 'click', selector: '#go-a', text: 'Search now', fallbacks: [byRole, byText] },
+      { type: 'capture', selector: '[data-testid="count-a"]', name: 'count', value: '3', fallbacks: [byTestId] },
+      { type: 'check', selector: '#out-a', expected: 'Found {{count}} for eggs by price', match: 'equals', fallbacks: [results] }
+    ])
+
+    // With the recorded page, the selectors find everything.
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+
+    // Every id, class and test id changed, and the button's name: backups find the elements, and the result says which.
+    site.search = 'renamed'
+    const clicks = site.clicks
+    expect(await c.replayTest(result.test.id)).toEqual({
+      ok: true,
+      checks: { passed: 1, total: 1 },
+      foundBy: [
+        { stepIndex: 1, locator: field },
+        { stepIndex: 2, locator: field },
+        { stepIndex: 3, locator: sort },
+        { stepIndex: 4, locator: field },
+        { stepIndex: 5, locator: byText },
+        { stepIndex: 6, locator: byTestId },
+        { stepIndex: 7, locator: results }
+      ]
+    })
+    expect(site.clicks).toBe(clicks + 2) // Enter, then the button
+
+    // Two buttons now match each backup, so nothing finds it: the replay fails as before, naming the
+    // selector, and the report says which earlier steps a backup found.
+    site.search = 'broken'
+    const broken = await c.replayTest(result.test.id)
+    expect(broken).toMatchObject({ ok: false, failedStepIndex: 5, error: expect.stringContaining('#go-a') })
+    expect(broken.foundBy?.map((f) => f.stepIndex)).toEqual([1, 2, 3, 4])
+    const report = JSON.parse(await readFile(join(dir, 'reports', broken.reportId!, 'report.json'), 'utf8'))
+    expect(report.steps[1].foundBy).toEqual(field)
+    expect(report.steps[5].foundBy).toBeUndefined()
+    const html = await readFile(join(dir, 'reports', broken.reportId!, 'report.html'), 'utf8')
+    expect(html).toContain('Selector matched nothing; found by textbox “Search”.')
+    site.search = 'recorded'
+  }, 180_000)
+
+  it('waits for a late selector before trying backups that match an element still on the page', async () => {
+    const c = controller()
+    const next = [
+      { kind: 'role' as const, role: 'button', name: 'Next' },
+      { kind: 'text' as const, tag: 'button', text: 'Next' }
+    ]
+    const test = {
+      id: Store.newId(),
+      name: 'Wizard',
+      startUrl: site.url + 'wizard',
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate' as const, url: site.url + 'wizard', at: 0 },
+        { type: 'click' as const, selector: '#next-1', text: 'Next', fallbacks: next, at: 0 },
+        // #next-2 appears 600ms later; until then the backups match #next-1
+        { type: 'click' as const, selector: '#next-2', text: 'Next', fallbacks: next, at: 0 },
+        { type: 'navigate' as const, url: site.url + 'wizard', at: 0 }
+      ]
+    }
+    await store.saveTest(test)
+    const clicks = site.clicks
+    expect(await c.replayTest(test.id)).toEqual({ ok: true })
+    expect(site.clicks).toBe(clicks + 1)
+  })
+
+  it('looks for a “doesn’t show” check’s element by its backups before passing it', async () => {
+    site.search = 'renamed'
+    const c = controller()
+    const field = [{ kind: 'role' as const, role: 'textbox', name: 'Search' }]
+    const test = {
+      id: Store.newId(),
+      name: 'No results shown',
+      startUrl: site.url + 'search',
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate' as const, url: site.url + 'search', at: 0 },
+        { type: 'fill' as const, selector: '#q-a', value: 'eggs', fallbacks: field, at: 0 },
+        { type: 'press' as const, selector: '#q-a', key: 'Enter' as const, fallbacks: field, at: 0 },
+        // #out-a was renamed: its backup finds it showing the text
+        {
+          type: 'check' as const,
+          selector: '#out-a',
+          expected: 'Found',
+          match: 'excludes' as const,
+          fallbacks: [{ kind: 'role' as const, role: 'status', name: 'Results' }],
+          at: 0
+        }
+      ]
+    }
+    await store.saveTest(test)
+    const r = await c.replayTest(test.id)
+    site.search = 'recorded'
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 3 })
+    expect(r.foundBy?.at(-1)).toEqual({ stepIndex: 3, locator: test.steps[3].fallbacks![0] })
+  })
+
+  it('sets a value only in a lone form control of the right kind found by a backup', async () => {
+    const c = controller()
+    const sort = [{ kind: 'role' as const, role: 'combobox', name: 'Sort' }]
+    const cases = [
+      // only a custom combobox matches: it can't take a select's value
+      { page: 'combo', step: { type: 'select' as const, selector: '#sort-a', value: 'price', fallbacks: sort, at: 0 } },
+      // a native select matches too, so the backup is ambiguous
+      { page: 'combo-and-select', step: { type: 'select' as const, selector: '#sort-a', value: 'price', fallbacks: sort, at: 0 } },
+      // the test id moved to a hidden input
+      {
+        page: 'hidden-field',
+        step: { type: 'fill' as const, selector: '#email', value: 'a@b.c', fallbacks: [{ kind: 'testid' as const, attr: 'data-qa' as const, value: 'email' }], at: 0 }
+      },
+      // ... or to a text field that isn't shown
+      {
+        page: 'hidden-text',
+        step: { type: 'fill' as const, selector: '#email', value: 'a@b.c', fallbacks: [{ kind: 'testid' as const, attr: 'data-qa' as const, value: 'email' }], at: 0 }
+      },
+      // Enter was recorded in a one-line field; in a textarea it would add a line instead of submitting
+      { page: 'textarea', step: { type: 'press' as const, selector: '#q', key: 'Enter' as const, fallbacks: [{ kind: 'role' as const, role: 'textbox', name: 'Search' }], at: 0 } },
+      // a disabled field can't take focus, so Enter would go elsewhere
+      { page: 'disabled', step: { type: 'press' as const, selector: '#q', key: 'Enter' as const, fallbacks: [{ kind: 'role' as const, role: 'textbox', name: 'Search' }], at: 0 } },
+      { page: 'inert', step: { type: 'press' as const, selector: '#q', key: 'Enter' as const, fallbacks: [{ kind: 'role' as const, role: 'textbox', name: 'Search' }], at: 0 } }
+    ]
+    for (const { page, step } of cases) {
+      const test = {
+        id: Store.newId(),
+        name: page,
+        startUrl: site.url + page,
+        browser: 'chrome' as const,
+        capture: { network: false, database: null },
+        createdAt: Date.now(),
+        steps: [{ type: 'navigate' as const, url: site.url + page, at: 0 }, step]
+      }
+      await store.saveTest(test)
+      expect(await c.replayTest(test.id), page).toMatchObject({ ok: false, failedStepIndex: 1, error: expect.stringContaining(step.selector) })
+    }
+  }, 180_000)
+
+  it('finds an icon-only button by its image’s alt text', async () => {
+    const c = controller()
+    const saveOrder = { kind: 'role' as const, role: 'button', name: 'Save order' }
+    const test = {
+      id: Store.newId(),
+      name: 'Icon',
+      startUrl: site.url + 'icon',
+      browser: 'chrome' as const,
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate' as const, url: site.url + 'icon', at: 0 },
+        { type: 'click' as const, selector: '#save', fallbacks: [saveOrder], at: 0 }
+      ]
+    }
+    await store.saveTest(test)
+    const clicks = site.clicks
+    expect(await c.replayTest(test.id)).toEqual({ ok: true, foundBy: [{ stepIndex: 1, locator: saveOrder }] })
+    expect(site.clicks).toBe(clicks + 1)
+  })
+
+  it('keeps well-formed backup locators through an edit', () => {
+    const fallbacks = [{ kind: 'role' as const, role: 'button', name: 'Go' }, { kind: 'bogus' }]
+    const { steps } = validateEdit({
+      name: 'Edited',
+      startUrl: site.url,
+      browser: 'chrome',
+      steps: [
+        { type: 'navigate', url: site.url, at: 0 },
+        { type: 'click', selector: '#go', at: 1, fallbacks } as unknown as Step
+      ]
+    })
+    expect(steps[1]).toEqual({ type: 'click', selector: '#go', at: 1, fallbacks: [fallbacks[0]] })
   })
 
   it('replays a suite’s test against one of its environments', async () => {
