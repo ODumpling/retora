@@ -320,7 +320,7 @@ function CapturedValues({ steps }: { steps: Step[] }) {
 function urlPath(href: string): string {
   try {
     const u = new URL(href)
-    return /^https?:$/.test(u.protocol) ? href.slice(u.origin.length) : href
+    return /^https?:$/.test(u.protocol) ? comparedUrl(href, '/') : href
   } catch {
     return href
   }

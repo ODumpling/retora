@@ -184,7 +184,7 @@ it('captures a value and checks it at checkout', async () => {
   if (shots) await ui.screenshot({ path: join(shots, '7-page-check.png') })
   await ui.getByRole('button', { name: 'Add check' }).click()
   await ui.waitForSelector('.steps li.met:nth-child(5)')
-  // where the page is: the path, or the whole address when it must be exact
+  // where the page is: its path, which holds on any environment, contains or is exactly
   await ui.getByRole('button', { name: 'Check the URL' }).click()
   expect(await ui.getByLabel('URL must contain').inputValue()).toBe('/checkout')
   await ui.getByLabel('Match').click()
