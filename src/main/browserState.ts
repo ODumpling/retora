@@ -6,6 +6,9 @@ export const STATE_SEED_PATH = '/__retora_state__'
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
+/** How long saving waits for a tab to give its storage. */
+const READ_TIMEOUT_MS = 5_000
+
 /** Reads a page's site and its local storage; null for a page on no site, such as about:blank. */
 const READ_STORAGE = `/^https?:$/.test(location.protocol) ? [location.origin, Object.entries(localStorage)] : null`
 
@@ -13,9 +16,19 @@ const READ_STORAGE = `/^https?:$/.test(location.protocol) ? [location.origin, Ob
  * The browser's cookies, and the local storage of each site its open tabs are on: a site's storage can only be read
  * from one of its pages. So a sign-in that ends on another site than the test starts on (a redirect to www., or a
  * popup) is kept whole. `sessions`: the browser's open tabs, the first one first; one must be on a site.
+ * A tab that can't give its storage in time (it's loading, or showing a dialog) fails the save, rather than
+ * leaving out a token it holds.
  */
-export async function captureState(sessions: CdpSession[], origin: string): Promise<BrowserStateData> {
-  const read = await Promise.all(sessions.map((s) => evaluate<[string, [string, string][]] | null>(s, READ_STORAGE).catch(() => null)))
+export async function captureState(sessions: CdpSession[], origin: string, timeoutMs = READ_TIMEOUT_MS): Promise<BrowserStateData> {
+  const unread = new Error('A tab didn’t give its storage: let its page finish loading and answer any dialog in it, then save again.')
+  const read = await Promise.all(
+    sessions.map((s) =>
+      Promise.race([
+        evaluate<[string, [string, string][]] | null>(s, READ_STORAGE),
+        sleep(timeoutMs).then(() => Promise.reject(unread))
+      ]).catch(() => Promise.reject(unread))
+    )
+  )
   const storage = new Map<string, [string, string][]>()
   for (const r of read) if (r && !storage.has(r[0])) storage.set(r[0], r[1])
   if (!storage.size) throw new Error(`Go to a page of ${origin} to save its state; its storage is read from the page in view.`)
@@ -106,10 +119,15 @@ export async function loadState(s: CdpSession, state: Pick<SavedState, 'name' | 
         await sleep(50)
       }
     }
-    // Back from the test's first page goes to a blank page, as in a new browser, not to one the site would be asked for.
-    await s.send('Page.navigate', { url: 'about:blank' })
-    await s.send('Page.resetNavigationHistory').catch(() => undefined)
   } finally {
+    // A blank page first, so a seed request still paused (its page timed out) is dropped rather than let through to
+    // the site; and Back from the test's first page goes to a blank page, as in a new browser.
+    await s.send('Page.navigate', { url: 'about:blank' }).catch(() => undefined)
+    // Opened before the test's first page is, or that page's load would be cut short by it.
+    for (const until = Date.now() + 2_000; Date.now() < until; await sleep(20)) {
+      if ((await evaluate<string>(s, 'location.href').catch(() => '')) === 'about:blank') break
+    }
+    await s.send('Page.resetNavigationHistory').catch(() => undefined)
     seeding = false
     await s.send('Fetch.disable').catch(() => undefined)
   }

@@ -203,11 +203,6 @@ export class Recorder {
     return this.active
   }
 
-  /** The sessions of the tabs still open, the first tab first. */
-  openSessions(): CdpSession[] {
-    return this.openTabs().map((t) => t.session)
-  }
-
   /** The session of a tab still open, by its number. */
   tabSession(index: number): CdpSession | undefined {
     const t = this.tabs[index]

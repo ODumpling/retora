@@ -22,6 +22,7 @@ import {
 } from '../shared/types'
 import { selectorUpdates } from '../shared/locators'
 import { formatBytes, MAX_UPLOAD_BYTES, safeFileName } from '../shared/uploads'
+import { oneLine } from '../shared/steps'
 import { renderReportHtml, requestsByStep } from './report'
 import { account, hasPlainSecrets, joinSecrets, keepUnresolved, KeychainError, slotsOf, splitSecrets, type SecretVault, type StoredTest } from './secrets'
 import { normalizeBaseUrl } from './urls'
@@ -495,8 +496,9 @@ export class Store {
 
   /** Saves a browser state under a name for one site, replacing what was saved there under that name. */
   async saveState(name: string, origin: string, data: BrowserStateData): Promise<SavedStateSummary> {
-    const n = name.trim()
+    const n = oneLine(name)
     if (!n) throw new Error('Name the state, such as “Signed in as admin”.')
+    if (n.length > MAX_STATE_NAME) throw new Error(`Keep the state’s name to ${MAX_STATE_NAME} characters.`)
     return this.serial(async () => {
       const states = await this.readStates()
       const i = states.findIndex((s) => sameState(s, n, origin))
@@ -516,8 +518,8 @@ export class Store {
       throw err
     })
     try {
-      const states = JSON.parse(text)
-      if (Array.isArray(states)) return states
+      const states: unknown = JSON.parse(text)
+      if (Array.isArray(states) && states.every(isSavedState)) return states
     } catch {
       // reported below
     }
@@ -670,8 +672,24 @@ async function writeWhole(path: string, data: string | Buffer, mode?: number): P
   await rename(tmp, path)
 }
 
+/** Longest name a saved state can have. */
+const MAX_STATE_NAME = 100
+
+function isSavedState(s: unknown): s is SavedState {
+  const st = s as SavedState
+  return (
+    typeof st === 'object' &&
+    st !== null &&
+    typeof st.id === 'string' &&
+    typeof st.name === 'string' &&
+    typeof st.origin === 'string' &&
+    Array.isArray(st.cookies) &&
+    Array.isArray(st.origins)
+  )
+}
+
 function sameState(s: SavedState, name: string, origin: string): boolean {
-  return s.origin === origin && s.name.toLowerCase() === name.trim().toLowerCase()
+  return s.origin === origin && oneLine(s.name).toLowerCase() === oneLine(name).toLowerCase()
 }
 
 function findSuite(suites: TestSuite[], id: string): TestSuite {

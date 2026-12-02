@@ -88,6 +88,8 @@ interface ActiveRecording {
   testId?: string
   /** The variables of the suite the test saves into, at their values on the recorded site, for checks to use as `{{name}}`. */
   suiteVars: Vars
+  /** Every tab and popup open in the browser besides the first, recorded or not (one opened while paused, say). */
+  otherTabs: Set<CdpSession>
 }
 
 export { normalizeUrl } from './urls'
@@ -148,7 +150,7 @@ export class Controller {
     }
     const recorder = new Recorder(handle.session)
     const screencast = new Screencast(handle.session)
-    const active: ActiveRecording = { req, handle, recorder, requests: new RequestLog(handle.session), pauses: [], screencast, closed: false, suiteVars: {} }
+    const active: ActiveRecording = { req, handle, recorder, requests: new RequestLog(handle.session), pauses: [], screencast, closed: false, suiteVars: {}, otherTabs: new Set() }
     this.active = active
     handle.onClosed(() => {
       active.closed = true
@@ -181,6 +183,9 @@ export class Controller {
         await active.network.start()
       }
       handle.onNewTab((tab) => {
+        // Saving a state reads every open tab's storage, whether or not its steps are recorded.
+        active.otherTabs.add(tab.session)
+        tab.onClosed(() => active.otherTabs.delete(tab.session))
         if (!recorder.addTab(tab)) return
         screencast.add(tab.session).catch(() => undefined)
         active.requests.add(tab.session).catch(() => undefined)
@@ -483,7 +488,7 @@ export class Controller {
     // Storage is read from the pages, which run nothing until their dialog is answered.
     if (a.recorder.dialogOpen) throw new Error(DIALOG_OPEN)
     const origin = siteOf(a.req.startUrl)
-    return this.store.saveState(name, origin, await captureState(a.recorder.openSessions(), origin))
+    return this.store.saveState(name, origin, await captureState([a.handle.session, ...a.otherTabs], origin))
   }
 
   /** Stops recording what the user does in the page, say to set something up that the test shouldn't repeat. */

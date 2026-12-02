@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { BrowserWindow, ipcMain, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { InAppNavAction, InAppNavState } from '../shared/types'
@@ -23,6 +23,11 @@ interface Browser {
  * partition name, so names are reused rather than made anew for each browser.
  */
 const freePartitions: string[] = []
+
+/** Empties a browser's cookies, storage, cache and remembered HTTP sign-ins. */
+async function emptyStorage(s: Electron.Session): Promise<void> {
+  await Promise.all([s.clearStorageData(), s.clearCache(), s.clearAuthCache()])
+}
 
 /** Open in-app browsers by their toolbar's webContents id, so toolbar calls reach their own page. */
 const browsers = new Map<number, Browser>()
@@ -106,7 +111,10 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
     webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true }
   })
   const toolbar = win.webContents
-  const partition = freePartitions.pop() ?? `retora-inapp-${randomUUID()}`
+  const reused = freePartitions.pop()
+  const partition = reused ?? `retora-inapp-${randomUUID()}`
+  // Emptied again: a page closing with the last browser may have written to it after it was emptied then.
+  if (reused) await emptyStorage(session.fromPartition(reused))
   // A hidden window must keep its timers and painting going, or the page and screencast stall.
   const view = new WebContentsView({
     // Each browser has its own cookies and storage, kept in memory: it starts empty, like a new Chrome or Edge context,
@@ -205,7 +213,7 @@ export async function launchInApp({ headless }: LaunchOptions): Promise<BrowserH
     // Destroyed, as a page can refuse to close and would then keep using the storage about to be emptied.
     popups.forEach((p) => p.isDestroyed() || p.destroy())
     // Emptied before another browser may use it.
-    void Promise.all([storage.clearStorageData(), storage.clearCache(), storage.clearAuthCache()])
+    void emptyStorage(storage)
       .then(() => freePartitions.push(partition))
       .catch(() => undefined)
     closedListeners.forEach((l) => l())

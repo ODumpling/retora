@@ -99,8 +99,9 @@ export function StatePicker(props: { id?: string; states: SavedStateSummary[]; s
   }
   // A test can name a state that isn't saved (yet); keep it pickable.
   if (props.value && !byName.has(props.value.toLowerCase())) byName.set(props.value.toLowerCase(), { name: props.value, origins: [] })
+  const originOf = (url: string): string | undefined => URL.parse(url)?.origin
   const siteName = (origin: string): string =>
-    props.suites.flatMap((s) => s.environments ?? []).find((e) => e.baseUrl === origin)?.name ?? origin.replace(/^https?:\/\//, '')
+    props.suites.flatMap((s) => s.environments ?? []).find((e) => originOf(e.baseUrl) === origin)?.name ?? origin.replace(/^https?:\/\//, '')
   const current = props.value ? byName.get(props.value.toLowerCase())?.name : undefined
   return (
     // Values are `state:` and a name, or `none` to start from an empty browser.

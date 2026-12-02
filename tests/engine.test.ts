@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle, type BrowserTab } from '../src/main/browsers'
-import { loadState } from '../src/main/browserState'
+import { captureState, loadState } from '../src/main/browserState'
 import type { CdpSession } from '../src/main/cdp'
 import { Controller, maskSecrets, normalizeUrl, validateEdit } from '../src/main/controller'
 import { Recorder } from '../src/main/recorder'
@@ -2787,16 +2787,20 @@ describe('record → judge → replay in Chrome', () => {
   it('saves a sign-in that ends on another site than the test starts on, and waits for a dialog to be answered', async () => {
     site.loginBroken = false
     const c = controller()
-    // The same fixture under two names: the test starts on localhost, the sign-in happens on 127.0.0.1.
+    // The same fixture under two names: the test starts on localhost, the sign-in happens on 127.0.0.1,
+    // in a sign-in window opened while paused, so not recorded; its storage is kept all the same.
     const other = site.url.replace('127.0.0.1', 'localhost')
     await c.startRecording({ name: 'Sign in elsewhere', startUrl: other + 'me', browser: 'chrome', capture: { network: false, database: null } })
     const page = lastHandle!.page!
     await page.waitForSelector('#who')
-    await page.goto(site.url + 'login')
-    await page.fill('input[name=email]', 'ada@example.com')
-    await page.fill('input[name=password]', 'hunter2')
-    await page.click('button[type=submit]')
-    await page.waitForSelector('#welcome')
+    await c.pauseRecording()
+    const [popup] = await Promise.all([page.context().waitForEvent('page'), page.evaluate((u) => void window.open(u), site.url + 'login')])
+    await popup.waitForSelector('#login')
+    await popup.fill('input[name=email]', 'ada@example.com')
+    await popup.fill('input[name=password]', 'hunter2')
+    await popup.click('button[type=submit]')
+    await popup.waitForSelector('#welcome')
+    await c.resumeRecording()
 
     // a dialog stops the page from running anything, so saving waits for it to be answered
     void page.evaluate(() => setTimeout(() => alert('Hello'))).catch(() => undefined)
@@ -2804,8 +2808,13 @@ describe('record → judge → replay in Chrome', () => {
     await lastHandle!.session.send('Page.handleJavaScriptDialog', { accept: true })
 
     // kept for the site the test starts on, with the other site's storage
+    expect(await c.saveState(' Else\nwhere ')).toMatchObject({ name: 'Else where', origin: new URL(other).origin })
     expect(await c.saveState('Elsewhere')).toMatchObject({ name: 'Elsewhere', origin: new URL(other).origin })
+    await expect(c.saveState('x'.repeat(101))).rejects.toThrow('Keep the state’s name to 100 characters.')
     await c.cancelRecording()
+    expect((await store.findState('elsewhere', new URL(other).origin))!.origins).toEqual([
+      { origin: new URL(site.url).origin, localStorage: [{ name: 'token', value: 't-123' }] }
+    ])
     const listed = (await store.listStates()).find((st) => st.name === 'Elsewhere')!
     expect(Object.keys(listed).sort()).toEqual(['id', 'name', 'origin', 'savedAt']) // no cookies or tokens
     if (process.platform !== 'win32') expect((await stat(join(dir, 'states.json'))).mode & 0o777).toBe(0o600)
@@ -2836,9 +2845,16 @@ describe('record → judge → replay in Chrome', () => {
       await writeFile(join(d, 'states.json'), '{ not json')
       await expect(s.listStates()).rejects.toThrow(`The saved states file is damaged: ${join(d, 'states.json')}.`)
       await expect(s.findState('Ada', 'https://shop.example')).rejects.toThrow('damaged')
+      await writeFile(join(d, 'states.json'), '[null]')
+      await expect(s.listStates()).rejects.toThrow('damaged')
     } finally {
       await rm(d, { recursive: true, force: true })
     }
+  })
+
+  it('fails a save when a tab doesn’t give its storage in time', async () => {
+    const stuck: CdpSession = { send: () => new Promise(() => undefined), on: () => undefined }
+    await expect(captureState([stuck], 'https://shop.example', 50)).rejects.toThrow('A tab didn’t give its storage')
   })
 
   it('keeps a start state only on a test that opens a site', () => {
