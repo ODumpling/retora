@@ -36,6 +36,15 @@ describe('network checks', () => {
     expect(windowStart(steps, 0)).toBeUndefined()
   })
 
+  it('counts requests after a dialog’s answer as the action that opened it', () => {
+    const steps: Step[] = [
+      { type: 'navigate', url: 'https://shop.example/', at: 100 },
+      { type: 'click', selector: '#del', at: 200 },
+      { type: 'dialog', dialog: 'confirm', message: 'Delete?', accept: true, at: 300 }
+    ]
+    expect(windowStart(steps, 3)).toBe(200)
+  })
+
   it('accepts URLs that can match: a path, an address or a leading *', () => {
     expect(['/api/order', '*/order', 'https://pay.example/charge'].every(isValidUrlPattern)).toBe(true)
     expect(['api/order', 'shop.example/api/order'].some(isValidUrlPattern)).toBe(false)

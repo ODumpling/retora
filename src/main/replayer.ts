@@ -14,7 +14,7 @@ import {
   textMatches,
   type Vars
 } from '../shared/checks'
-import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, runsInTab } from '../shared/steps'
+import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, nextDialogStep, oneLine, readsOnly, runsInTab } from '../shared/steps'
 import { queryResultText, type QueryStep } from '../shared/queries'
 import { isCriterion, judgeRequest, requestResultText, type RequestStep } from '../shared/requests'
 import type { CheckResult, ConsoleError, Locator, QueryResult, RequestResult, Step, TextMatch, UploadFile } from '../shared/types'
@@ -119,6 +119,10 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
     return errors?.length ? consoleFailure(errors) : undefined
   }
   const first = await tabs.get(0, 0)
+  // A dialog can open in any tab, say a popup asking as it loads.
+  const dialogs = answerDialogs(steps)
+  dialogs.add(first)
+  tabs.onOpen?.((s) => dialogs.add(s, true))
   // A network check sees the requests of every tab, such as a sign-in popup's.
   const requests = steps.some((s) => s.type === 'request') ? new RequestLog(first) : undefined
   await requests?.start()
@@ -162,9 +166,16 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
   const attempt = async (i: number, step: Step, found: Found, start: () => void): Promise<void> => {
     const timeoutMs = step.waitMs ?? defaultTimeoutMs
     const tab = step.tab ?? 0
-    // A step on a page starts once it's in its tab; a network or database check where the replay is.
-    const session = runsInTab(step) ? await enter(tab, timeoutMs) : first
+    // A step on a page starts once it's in its tab; a network or database check where the replay is. A dialog is
+    // answered in whichever tab shows it, which may have closed since (say, a popup that asked before closing).
+    const session = runsInTab(step) && step.type !== 'dialog' ? await enter(tab, timeoutMs) : first
     start()
+    if (step.type === 'dialog') {
+      const shownIn = await dialogs.waitFor(i, timeoutMs)
+      // Answering it may load another page; a popup it closed has nothing to wait for.
+      await settle(shownIn, timeoutMs, () => tabs.isClosed(tab))
+      return
+    }
     if (step.type === 'request') {
       const result = await runRequestCheck(requests!, step, actionStartedAt, step.waitMs ?? defaultCheckTimeoutMs)
       opts.onOutcome?.(i, { result })
@@ -225,6 +236,7 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
       if (!started) opts.onStep?.(i, step)
       started = true
     }
+    dialogs.current = i
     // Which backup found the element, if any; the step's last lookup counts.
     let last: Hit | undefined
     const found: Found = (hit) => (last = hit)
@@ -233,8 +245,9 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
       const logged = consoleError()
       return new StepError(i, logged ? `${(err as Error).message} ${logged}` : (err as Error).message)
     }
-    // Set once per step, so requests from a first try still count after a retry.
-    if (!isCriterion(step) && step.type !== 'capture') actionStartedAt = Date.now()
+    // Set once per step, so requests from a first try still count after a retry. A dialog is answered while the
+    // action that opened it runs, so requests that follow the answer belong to that action.
+    if (!isCriterion(step) && step.type !== 'capture' && step.type !== 'dialog') actionStartedAt = Date.now()
     try {
       await attempt(i, step, found, start)
     } catch (err) {
@@ -244,6 +257,7 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
       // Checked after the delay, so a rejected promise the page handles meanwhile doesn't stop the retry.
       if (consoleError()) throw failure(err)
       opts.onRetry?.(i, (err as Error).message)
+      if (step.type !== 'dialog' && !readsOnly(step)) dialogs.forget(i)
       last = undefined
       try {
         await attempt(i, step, found, start)
@@ -290,6 +304,89 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
 }
 
 type CheckStep = Extract<Step, { type: 'check' }>
+
+/**
+ * Answers the page's dialogs as the test's dialog steps say, the moment they open: the step that opens
+ * one (say, a click) can't finish until it's answered. A beforeunload prompt is accepted, so the page can
+ * move on; another dialog the test doesn't expect is dismissed, so the replay doesn't hang on it.
+ */
+export function answerDialogs(steps: Step[]): {
+  current: number
+  /** Answers the dialogs of a tab's page; `enable` turns on its page events, for a tab the replay hasn't entered yet. */
+  add(session: CdpSession, enable?: boolean): void
+  /** Waits for step `index`'s dialog to have been answered; resolves with the tab it showed in. */
+  waitFor(index: number, timeoutMs: number): Promise<CdpSession>
+  forget(index: number): void
+} {
+  /** Dialog steps a dialog has opened for, with the tab it showed in. */
+  const claimed = new Map<number, CdpSession>()
+  /** How each claimed step went: null once answered, or why it failed. */
+  const outcomes = new Map<number, string | null>()
+  /** The last dialog dismissed because no dialog step expected it then, to name when an expected one doesn't show. */
+  let unexpected: { kind: string; message: string; step: number } | undefined
+  const state = {
+    current: 0,
+    async waitFor(index: number, timeoutMs: number): Promise<CdpSession> {
+      const deadline = Date.now() + timeoutMs
+      while (!outcomes.has(index)) {
+        if (Date.now() >= deadline) {
+          const step = steps[index] as DialogStep
+          const expected = `${step.dialog} “${oneLine(step.message)}”`
+          if (claimed.has(index)) throw new Error(`Couldn’t answer the ${expected} in time.`)
+          const dismissed = unexpected
+            ? ` It dismissed the ${unexpected.kind} “${unexpected.message}” at step ${unexpected.step + 1}, where the test expected no dialog.`
+            : ''
+          throw new Error(`Expected the page to show the ${expected}, but it showed no dialog.${dismissed}`)
+        }
+        await sleep(50)
+      }
+      // A dialog of the wrong kind, or one that couldn't be answered, has gone: a retry can't change it.
+      const failure = outcomes.get(index)
+      if (failure) throw new Definite(failure)
+      return claimed.get(index)!
+    },
+    /** Step `index`, an action, is tried again: the dialogs it opened the first time (see nextDialogStep) may open again. */
+    forget(index: number): void {
+      for (let i = index + 1; i < steps.length; i++) {
+        if (steps[i].type === 'dialog') {
+          claimed.delete(i)
+          outcomes.delete(i)
+        } else if (!readsOnly(steps[i])) {
+          return
+        }
+      }
+    },
+    add(session: CdpSession, enable = false): void {
+      session.on('Page.javascriptDialogOpening', (p) => opened(session, p))
+      if (enable) session.send('Page.enable').catch(() => undefined) // the tab may have closed already
+    }
+  }
+  const opened = (session: CdpSession, p: { type: string; message?: string }): void => {
+    const handle = (accept: boolean, promptText?: string): Promise<unknown> =>
+      session.send('Page.handleJavaScriptDialog', { accept, ...(promptText !== undefined ? { promptText } : {}) })
+    const index = p.type === 'beforeunload' ? undefined : nextDialogStep(steps, state.current, claimed)
+    if (index === undefined) {
+      if (p.type !== 'beforeunload') unexpected = { kind: p.type, message: oneLine(String(p.message ?? '')), step: state.current }
+      handle(p.type === 'beforeunload').catch(() => undefined) // the page may have gone meanwhile
+      return
+    }
+    claimed.set(index, session)
+    const step = steps[index] as DialogStep
+    const expected = `${step.dialog} “${oneLine(step.message)}”`
+    if (p.type !== step.dialog) {
+      outcomes.set(index, `Expected the page to show the ${expected}, but it showed the ${p.type} “${oneLine(String(p.message ?? ''))}”.`)
+      handle(false).catch(() => undefined)
+      return
+    }
+    handle(step.accept, step.accept ? step.text : undefined).then(
+      () => outcomes.set(index, null),
+      (err: Error) => outcomes.set(index, `Couldn’t answer the ${expected}: ${err.message}`)
+    )
+  }
+  return state
+}
+
+type DialogStep = Extract<Step, { type: 'dialog' }>
 
 /** What found a step's element: `via` is the index of the backup locator, missing when the selector did; `selector` is one for the element a backup found. */
 interface Hit {
@@ -716,6 +813,7 @@ async function runStep(
     case 'check':
     case 'request':
     case 'query':
+    case 'dialog':
       return // handled by replay()
   }
 }

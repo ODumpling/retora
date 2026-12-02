@@ -53,7 +53,7 @@ import { ConsoleCapture } from './console'
 import { controlsTransaction, databaseQueries, snapshotDatabase } from './db'
 import { exportScript, isScriptLanguage, scriptFileName, type ScriptLanguage } from './exportScript'
 import { isPageOrFetch, NetworkCapture, RequestLog } from './network'
-import { Recorder, tabField } from './recorder'
+import { DIALOG_OPEN, Recorder, tabField } from './recorder'
 import { redactHeaders } from './report'
 import { probeState, readTextNow, replay, runQueryCheck, StepError, type QueryRunner, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
@@ -212,7 +212,7 @@ export class Controller {
   /** The whole page as a checkable element, for checks on text that may be anywhere or nowhere. */
   async pageText(): Promise<PickedElement> {
     const a = this.requireLiveRecording()
-    await a.recorder.flush() // typing comes before the check
+    await a.recorder.flushToRead() // typing comes before the check
     const tab = a.recorder.activeTab
     return { selector: PAGE, text: await readTextNow(tab.session, PAGE), ...tabField(tab.index) }
   }
@@ -220,7 +220,7 @@ export class Controller {
   /** The page's URL as a checkable value, for checks on where the page is, such as /orders/{{orderId}}. */
   async pageUrl(): Promise<PickedElement> {
     const a = this.requireLiveRecording()
-    await a.recorder.flush() // typing comes before the check
+    await a.recorder.flushToRead() // typing comes before the check
     const tab = a.recorder.activeTab
     return { selector: PAGE_URL, text: await readTextNow(tab.session, PAGE_URL), ...tabField(tab.index) }
   }
@@ -228,10 +228,10 @@ export class Controller {
   /** Requests made since the last action, for picking one to check. */
   async recentRequests(): Promise<RecentRequests> {
     const a = this.requireLiveRecording()
-    await a.recorder.flush() // typing comes before the check
+    await a.recorder.flushToRead() // typing comes before the check
     const steps = a.recorder.steps
-    const afterStep = steps.findLastIndex((s) => !isCriterion(s) && s.type !== 'capture')
-    const pageUrl = (await evaluate<string>(a.recorder.activeTab.session, 'location.href').catch(() => undefined)) ?? a.req.startUrl
+    const afterStep = steps.findLastIndex((s) => !isCriterion(s) && s.type !== 'capture' && s.type !== 'dialog')
+    const pageUrl = (await a.recorder.currentUrl()) || a.req.startUrl
     return {
       requests: this.requestsForCheck(a).map(({ resourceType, startedAt: _s, ...r }) => ({ ...r, pageOrFetch: isPageOrFetch(resourceType) })),
       ...(afterStep !== -1 ? { afterStep: afterStep + 1 } : {}),
@@ -263,7 +263,7 @@ export class Controller {
 
   private async judgeRequestCheck(a: ActiveRecording, input: { method: string; url: string; status: number }): Promise<Step> {
     const fields = requestFields(input)
-    await a.recorder.flush()
+    await a.recorder.flushToRead()
     const count = a.recorder.steps.length
     const deadline = Date.now() + REQUEST_WAIT_MS
     let requests = this.requestsForCheck(a)
@@ -287,7 +287,7 @@ export class Controller {
   /** How a check on an element's state stands on the recorded page now, to show before it's added and to judge it by. */
   async probeCheck(check: { selector: string; match: StateMatch; attribute?: string; expected: string; tab?: number }): Promise<{ ok: boolean; actual: string }> {
     const a = this.requireLiveRecording()
-    await a.recorder.flush() // typing comes before the check
+    await a.recorder.flushToRead() // typing comes before the check
     // Read in the tab the element was picked in.
     const session = a.recorder.tabSession(validTab(check.tab) ?? 0)
     if (!session) throw new Error('The tab the element was picked in has closed.')
@@ -319,7 +319,7 @@ export class Controller {
     const db = a.req.capture.database
     if (!db) throw new Error('This recording has no database connection. Set one up when you start a recording.')
     const fields = queryFields(input, db.kind)
-    await a.recorder.flush() // typing comes before the check
+    await a.recorder.flushToRead() // typing comes before the check
     const steps = a.recorder.steps
     const [count, last] = [steps.length, steps.at(-1)]
     const vars = capturedValues(steps)
@@ -447,6 +447,8 @@ export class Controller {
   private requireLiveRecording(): ActiveRecording {
     const a = this.requireOpenRecording()
     if (a.recorder.paused || a.recorder.pausing) throw new Error('Resume recording to capture a value or add a check.')
+    // Captures and checks read the page, which runs nothing until its dialog is answered.
+    if (a.recorder.dialogOpen) throw new Error(DIALOG_OPEN)
     return a
   }
 
@@ -468,6 +470,9 @@ export class Controller {
     a.recorder.cancelPick()
     // Text typed just before finishing is still buffered in the page.
     if (!a.closed) await a.recorder.flush()
+    else await a.recorder.dialogsAdded()
+    // Say, a confirm answered while the alert it led to is still open: the page can't record anything more, so add it now.
+    a.recorder.addAnswered()
     // The recording stays active until saved, so a failed save can be retried.
     const result = await this.saveRecording(a, verdict, qaNote, saveTest)
     this.active = undefined
@@ -868,6 +873,8 @@ function stateCheckFields(match: StateMatch, rawExpected: unknown, rawAttribute:
   return { match, expected: '' }
 }
 
+const DIALOG_KINDS = ['alert', 'confirm', 'prompt'] as const
+
 /**
  * Checks an edited test and keeps only the fields each step type has. The first step opens
  * the start URL; captures must come before the checks that use them.
@@ -968,6 +975,12 @@ export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): 
             throw new Error(`Step ${n} checks ${missing.map((v) => `{{${v}}}`).join(', ')}, which isn’t captured before it.`)
           }
           return { type: 'query', ...fields, at }
+        }
+        case 'dialog': {
+          if (!DIALOG_KINDS.includes(raw.dialog)) throw new Error(`Step ${n} has an unknown kind of dialog.`)
+          const accept = raw.dialog === 'alert' || !!raw.accept
+          const text = raw.dialog === 'prompt' && accept ? { text: String(raw.text ?? '') } : {}
+          return { type: 'dialog', dialog: raw.dialog, message: String(raw.message ?? ''), accept, ...text, at }
         }
         default:
           throw new Error(`Step ${n} has an unknown type.`)

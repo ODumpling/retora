@@ -60,8 +60,44 @@ function describeAction(step: Step): string {
       return `Check ${describeRequest(step)}`
     case 'query':
       return `Check ${describeQuery(step)}`
+    case 'dialog': {
+      const message = `“${dialogMessage(step.message)}”`
+      if (step.dialog === 'alert') return `Close the alert ${message}`
+      if (!step.accept) return `Click Cancel on the ${step.dialog} ${message}`
+      if (step.dialog === 'prompt') return `Type “${step.text ?? ''}” into the prompt ${message} and click OK`
+      return `Click OK on the confirm ${message}`
+    }
   }
 }
+
+/** Text on one line, such as a dialog's message in an error. */
+export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
+/** A dialog's message on one line, shortened to fit a step list. */
+function dialogMessage(message: string): string {
+  const line = oneLine(message)
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line
+}
+
+/**
+ * The dialog step that answers a dialog opening while step `current` runs: the first unanswered one after it
+ * (or at it), before the next action. Checks and captures only read the page, so a dialog can't be theirs: one that
+ * opens late, after a check was added, still belongs to the action before. Undefined if the page wasn't expected to show one.
+ */
+export function nextDialogStep(steps: Step[], current: number, answered: { has(index: number): boolean }): number | undefined {
+  for (let i = Math.max(0, current); i < steps.length; i++) {
+    const step = steps[i]
+    if (step.type === 'dialog') {
+      if (!answered.has(i)) return i
+    } else if (i !== current && !readsOnly(step)) {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+/** Steps that only read the page: captures and checks. */
+export const readsOnly = (step: Step): boolean => step.type === 'capture' || isCriterion(step)
 
 /** What a screen reader hears when a step is recorded: its number, what it does, and for a check, how it went. */
 export function announceStep(n: number, step: Step, tabs = false): string {

@@ -107,7 +107,8 @@ export function requestResultText(step: Pick<RequestStep, 'method' | 'url' | 'st
 export function windowStart(steps: Step[], index: number): number | undefined {
   for (let i = index - 1; i >= 0; i--) {
     const s = steps[i]
-    if (!isCriterion(s) && s.type !== 'capture') return s.span?.from ?? s.at
+    // A dialog's answer is part of the action that opened it, as on replay.
+    if (!isCriterion(s) && s.type !== 'capture' && s.type !== 'dialog') return s.span?.from ?? s.at
   }
   return undefined
 }

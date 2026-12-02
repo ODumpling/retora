@@ -1,5 +1,5 @@
 import { isCriterion } from '../shared/requests'
-import type { PickedElement, Step, UploadFile } from '../shared/types'
+import type { DialogKind, PickedElement, Step, UploadFile } from '../shared/types'
 import { cleanLocators } from '../shared/locators'
 import { MAX_UPLOAD_BYTES } from '../shared/uploads'
 import type { BrowserTab } from './browsers'
@@ -14,6 +14,12 @@ const USER_TAB_WINDOW_MS = 1000
 const LATE_NOTICE_MS = 1000
 
 type UploadStep = Extract<Step, { type: 'upload' }>
+
+/** Dialogs recorded as steps. A beforeunload prompt isn't one: replay can't count on the page showing it. */
+const DIALOG_KINDS: string[] = ['alert', 'confirm', 'prompt'] satisfies DialogKind[]
+
+/** Why something that reads the page can't run now. */
+export const DIALOG_OPEN = 'Answer the dialog in the browser first.'
 
 /** A tab being recorded: the first, or one the page opened. */
 interface RecordedTab {
@@ -39,6 +45,12 @@ interface RecordedTab {
   /** When it opened (epoch ms), and the tab that opened it, if not the first (see BrowserTab). */
   openedAt: number
   openerId?: object
+  /** A dialog of any kind is open in it, recorded or not: its page runs no script until the dialog is answered. */
+  dialogShown?: boolean
+  /** The alert, confirm or prompt open in it, recorded once the user answers it. */
+  openDialog?: { dialog: DialogKind; message: string }
+  /** Where its page is, as its navigations say: read while a dialog is open, when the page can't be asked. */
+  lastUrl?: string
 }
 
 /** Records user actions in a page, and in the tabs and popups it opens, as replayable steps. */
@@ -69,6 +81,14 @@ export class Recorder {
   private skipped = new WeakSet<object>()
   /** When recording was paused, from pause() being called to resume() finishing. */
   private pauses: { from: number; to?: number }[] = []
+  /** Answered dialogs still being added, in order. */
+  private dialogs: Promise<void> = Promise.resolve()
+  /** Answered dialogs waiting for their page to record the action that opened them, which another dialog may hold up. */
+  private answered: Step[] = []
+  /** Flushing a page for answered dialogs: what it sends came before them, so it's recorded even if the user paused since. */
+  private flushingAnswered = 0
+  /** Told when a dialog opens in any tab. */
+  private dialogWatchers = new Set<() => void>()
 
   constructor(session: CdpSession) {
     this.active = { index: 0, session, closed: false, loadStartedPaused: false, addedAt: Date.now(), id: session, openedAt: Date.now() }
@@ -219,7 +239,7 @@ export class Recorder {
         this.cancelPickers() // the pick is made; stop it in the other tabs
       } else if ('uploadData' in data) {
         this.receiveUpload(t, data.uploadData)
-      } else if (!this.paused) {
+      } else if (!this.paused || this.flushingAnswered) {
         this.activate(t)
         if (data.type === 'upload') this.pushUpload(t, data)
         else this.push({ ...data, at: Date.now(), ...tabField(t.index) })
@@ -237,6 +257,7 @@ export class Recorder {
       // A dropped window keeps its old number, which a later tab has taken.
       if (t.dropped || p.frame.parentId || (t.mainFrameId && p.frame.id !== t.mainFrameId)) return
       t.mainFrameId = p.frame.id
+      t.lastUrl = String(p.frame.url) + (p.frame.urlFragment ?? '')
       if (this.resolvePick) this.cancelPick() // the picker went with the old document; stop it in the other tabs too
       this.dropUnreadUploads(t.index) // the old document can't finish reading them
       // The browser's own controls move the first tab only.
@@ -259,6 +280,41 @@ export class Recorder {
         ...(t.loadStartedAt ? { span: { from: t.loadStartedAt, to: at } } : {}),
         ...tabField(t.index)
       })
+    })
+    s.on('Page.navigatedWithinDocument', (p) => {
+      if (!t.mainFrameId || p.frameId === t.mainFrameId) t.lastUrl = String(p.url)
+    })
+    // The browser shows the dialog; when the user answers it, the answer is a step in its tab.
+    s.on('Page.javascriptDialogOpening', (p) => {
+      if (t.dropped) return
+      t.dialogShown = true
+      for (const shown of this.dialogWatchers) shown()
+      const kind = DIALOG_KINDS.includes(p.type) && !this.paused
+      t.openDialog = kind ? { dialog: p.type, message: String(p.message ?? '') } : undefined
+    })
+    s.on('Page.javascriptDialogClosed', (p) => {
+      t.dialogShown = false
+      const open = t.openDialog
+      t.openDialog = undefined
+      // A dialog that opened while recording is the action's, even if the user paused before answering it.
+      if (!open || t.dropped) return
+      const accept = open.dialog === 'alert' || !!p.result // an alert has only OK
+      const text = open.dialog === 'prompt' && accept ? { text: String(p.userInput ?? '') } : {}
+      const step: Step = { type: 'dialog', ...open, accept, ...text, at: Date.now(), ...tabField(t.index) }
+      this.lastActionAt = step.at // a page the answer leads to is the action's
+      this.answered.push(step)
+      // The action that opened the dialog, and typing before it, are recorded once the page runs again: flush, then add it.
+      this.dialogs = this.dialogs
+        .then(async () => {
+          this.flushingAnswered++
+          try {
+            await evaluate(s, 'window.__retoraFlush?.()')
+          } finally {
+            this.flushingAnswered--
+          }
+        })
+        .catch(() => undefined) // the page may be moving on
+        .then(() => this.addAnswered(step))
     })
     await s.send('Page.enable')
     await s.send('Runtime.enable')
@@ -288,9 +344,49 @@ export class Recorder {
     return this.tabs.filter((t) => !t.closed)
   }
 
-  /** Records typing still buffered in the pages. */
+  /**
+   * Records typing still buffered in the pages, and answered dialogs, before Retora reads the steps. A page
+   * showing a dialog can't run the flush, so it's skipped there rather than waiting for the user to answer.
+   */
   async flush(): Promise<void> {
-    await Promise.all(this.openTabs().map((t) => evaluate(t.session, 'window.__retoraFlush?.()').catch(() => undefined)))
+    const flushing = this.openTabs()
+      .filter((t) => !t.dialogShown)
+      .map((t) => evaluate(t.session, 'window.__retoraFlush?.()').catch(() => undefined))
+    await this.untilDialog(Promise.all(flushing))
+    if (!this.dialogOpen) await this.untilDialog(this.dialogs)
+  }
+
+  /** Flushes, then fails if a dialog is open: reading the page would wait for the user to answer it. */
+  async flushToRead(): Promise<void> {
+    await this.flush()
+    if (this.dialogOpen) throw new Error(DIALOG_OPEN)
+  }
+
+  /** A dialog is open in a tab, so its page runs no script, and reading it would wait for the user to answer. */
+  get dialogOpen(): boolean {
+    return this.openTabs().some((t) => t.dialogShown)
+  }
+
+  /** Waits for `work` on the pages, or until a dialog opens and stops a page; undefined then. */
+  private async untilDialog<T>(work: Promise<T>): Promise<T | undefined> {
+    let shown = (): void => {}
+    const opens = new Promise<undefined>((r) => this.dialogWatchers.add((shown = () => r(undefined))))
+    try {
+      return await Promise.race([work, opens])
+    } finally {
+      this.dialogWatchers.delete(shown)
+    }
+  }
+
+  /** Adds answered dialogs as steps, in order, up to `last` (all of them if missing); ones already added are skipped. */
+  addAnswered(last?: Step): void {
+    const upTo = last ? this.answered.indexOf(last) + 1 : this.answered.length
+    for (const step of this.answered.splice(0, upTo)) this.push(step)
+  }
+
+  /** Resolves once answered dialogs are added as steps. */
+  dialogsAdded(): Promise<void> {
+    return this.dialogs
   }
 
   /** Stops recording what the user does. Typing so far is recorded first. */
@@ -321,8 +417,11 @@ export class Recorder {
    */
   async resume(): Promise<Step | undefined> {
     if (!this.paused) return
+    // Typing done while paused is dropped by the page, which can't run while a dialog is open.
+    if (this.dialogOpen) throw new Error(DIALOG_OPEN)
     const tabs = this.openTabs()
-    await Promise.all(tabs.map((t) => evaluate(t.session, 'window.__retoraDiscard?.()').catch(() => undefined)))
+    await this.untilDialog(Promise.all(tabs.map((t) => evaluate(t.session, 'window.__retoraDiscard?.()').catch(() => undefined))))
+    if (this.dialogOpen) throw new Error(DIALOG_OPEN)
     const urls = await Promise.all(tabs.map((t) => this.currentUrl(t)))
     this.isPaused = false
     const pause = this.pauses.at(-1)
@@ -338,8 +437,11 @@ export class Recorder {
     return added
   }
 
-  private async currentUrl(t: RecordedTab): Promise<string> {
-    return (await evaluate<string>(t.session, 'location.href').catch(() => undefined)) ?? ''
+  /** The address of tab `t` (the one the user is in if missing); while a dialog is open, the one its navigations last reported. */
+  async currentUrl(t: RecordedTab = this.active): Promise<string> {
+    const href = t.dialogShown ? undefined : await this.untilDialog(evaluate<string>(t.session, 'location.href').catch(() => undefined))
+    // The page runs no script while a dialog is open; its navigations say where it is.
+    return href ?? (this.dialogOpen ? (t.lastUrl ?? '') : '')
   }
 
   /** Adds a step that didn't come from the page, such as a capture or check. */

@@ -1,6 +1,6 @@
 import { isStateMatch, PAGE_URL, STATE_PROBE, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
 import { isCriterion } from '../shared/requests'
-import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, stepList, usesTabs } from '../shared/steps'
+import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, oneLine, readsOnly, stepList, usesTabs } from '../shared/steps'
 import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { startsWithOrigin } from './urls'
 import type { BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment, UploadFile } from '../shared/types'
@@ -71,6 +71,7 @@ type Op =
   | { kind: 'request'; method: string; url: string; onSite: boolean; status: number }
   /** A database check: the script doesn't connect to the database, so it leaves the check out. */
   | { kind: 'skip' }
+  | { kind: 'dialog'; n: number }
 
 interface Plan {
   name: string
@@ -80,6 +81,10 @@ interface Plan {
   browser: 'chrome' | 'msedge'
   /** `wait`: the step's own wait time in ms, if it has one. */
   steps: { n: number; title: string; op: Op; wait?: number }[]
+  /** How to answer each dialog the page shows, by the number of its step. */
+  dialogs: PlanDialog[]
+  /** Steps that only read the page (captures and checks), which a dialog step may come after. */
+  readsOnly: number[]
   /** Environment variables holding typed passwords, with what each is typed into. */
   secrets: { env: string; field: string }[]
   /** Checks the script runs; database checks are left out. */
@@ -89,6 +94,15 @@ interface Plan {
   suite?: ExportContext['suite']
   /** Files the test uploads, base64-encoded; the script carries them. */
   files: { name: string; mimeType: string; data: string }[]
+}
+
+interface PlanDialog {
+  n: number
+  kind: string
+  message: string
+  accept: boolean
+  /** Typed into a prompt; null when nothing is typed. */
+  text: string | null
 }
 
 const TOKEN = /\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
@@ -189,15 +203,24 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
       }
       case 'query':
         return { kind: 'skip' }
+      case 'dialog':
+        return { kind: 'dialog', n }
     }
   }
   const steps = test.steps.map((s, i) => ({ n: i + 1, title: describeStep(s), op: op(s, i + 1), wait: s.waitMs }))
+  const dialogs: PlanDialog[] = []
+  test.steps.forEach((s, i) => {
+    if (s.type !== 'dialog') return
+    dialogs.push({ n: i + 1, kind: s.dialog, message: oneLine(s.message), accept: s.accept, text: s.accept && s.dialog === 'prompt' ? (s.text ?? '') : null })
+  })
   return {
     name: test.name,
     file: scriptFileName(test.name, lang),
     site,
     browser: test.browser === 'msedge' ? 'msedge' : 'chrome',
     steps,
+    dialogs,
+    readsOnly: test.steps.flatMap((s, i) => (readsOnly(s) ? [i + 1] : [])),
     secrets,
     checks: test.steps.filter((s) => isCriterion(s) && s.type !== 'query').length,
     skipped: steps.filter((s) => s.op.kind === 'skip').map((s) => s.n),
@@ -360,6 +383,8 @@ function body(
         return `${l.await}${l.fn('check_state')}(${lit(op.selector)}, ${lit(op.match)}, ${lit(op.attribute)}, ${expr(op.expected)})`
       case 'request':
         return `${l.await}${l.fn('check_request')}(${lit(op.method)}, ${op.onSite ? `${l.fn('site')}(${lit(op.url)})` : lit(op.url)}, ${op.status})`
+      case 'dialog':
+        return `${l.await}${l.fn('dialog')}(${op.n})`
     }
   }
   return p.steps
@@ -404,6 +429,11 @@ const SECRETS = {${p.secrets.map((s) => `\n  ${lit(s.env)}: ${lit(s.field)}`).jo
 const PLAYWRIGHT_VERSION = ${lit(PLAYWRIGHT.node)}
 const FAILURE_SCREENSHOT = ${lit(p.file.replace(/\.\w+$/, '') + '-failure.png')}
 const USAGE = ${lit(usage(p, 'node'))}
+const STEPS = ${p.steps.length}
+/** Steps that only read the page, so a dialog that opens can't be theirs. */
+const READS_ONLY = new Set([${p.readsOnly.join(', ')}])
+/** How to answer each dialog the page shows, by the number of its step. */
+const DIALOGS = {${p.dialogs.map((d) => `\n  ${d.n}: { kind: ${lit(d.kind)}, message: ${lit(d.message)}, accept: ${d.accept}, text: ${d.text === null ? 'null' : lit(d.text)} }`).join(',')}${p.dialogs.length ? '\n' : ''}}
 
 const ACTION_TIMEOUT = ${ms(DEFAULT_WAIT_MS)} // how long to wait for an element, unless the step sets its own
 const CHECK_TIMEOUT = ${ms(DEFAULT_CHECK_WAIT_MS)} // how long a check waits for the page to show the expected text, unless it sets its own
@@ -440,6 +470,10 @@ let actionTimeout = ACTION_TIMEOUT
 let checkTimeout = CHECK_TIMEOUT
 let checksMet = 0
 let exitCode = 0
+/** Dialog steps a dialog has opened for, and how each went: null once answered, or why it failed. */
+const claimed = new Set()
+const answered = new Map()
+page.on('dialog', answerDialog)
 
 try {
 ${indent(steps, '  ')}
@@ -529,6 +563,52 @@ function upload(selector, indexes) {
 `
     : ''
 }
+
+/**
+ * Answers a dialog the moment it opens, as the test's dialog steps say: the step that opens it (say, a click)
+ * can't finish until it's answered. A beforeunload prompt is accepted; another dialog the test doesn't expect is dismissed.
+ */
+function answerDialog(d) {
+  const n = d.type() === 'beforeunload' ? undefined : nextDialogStep()
+  if (n === undefined) return void (d.type() === 'beforeunload' ? d.accept() : d.dismiss()).catch(() => {})
+  claimed.add(n)
+  const want = DIALOGS[n]
+  if (d.type() !== want.kind) {
+    answered.set(n, \`Expected the page to show the \${want.kind} “\${want.message}”, but it showed the \${d.type()} “\${normalize(d.message())}”.\`)
+    return void d.dismiss().catch(() => {})
+  }
+  ;(want.accept ? d.accept(want.text ?? undefined) : d.dismiss()).then(
+    () => answered.set(n, null),
+    (err) => answered.set(n, \`Couldn’t answer the \${want.kind} “\${want.message}”: \${firstLine(err)}\`)
+  )
+}
+
+/** The dialog step that answers a dialog opening now: the next unclaimed one after the current step, before the next action. */
+function nextDialogStep() {
+  for (let n = Math.max(1, currentStep); n <= STEPS; n++) {
+    if (!(n in DIALOGS)) {
+      if (n === currentStep || READS_ONLY.has(n)) continue
+      return undefined
+    }
+    if (!claimed.has(n)) return n
+  }
+  return undefined
+}
+
+/** Waits for the page to have shown the step's dialog, which is answered as it opens. */
+async function dialog(n) {
+  const deadline = Date.now() + actionTimeout
+  while (!answered.has(n)) {
+    if (Date.now() >= deadline) {
+      const expected = \`\${DIALOGS[n].kind} “\${DIALOGS[n].message}”\`
+      throw new Error(claimed.has(n) ? \`Couldn’t answer the \${expected} in time.\` : \`Expected the page to show the \${expected}, but it showed no dialog.\`)
+    }
+    await page.waitForTimeout(50)
+  }
+  if (answered.get(n)) throw new Error(answered.get(n))
+  await settle()
+}
+
 /** Gives any navigation started by the last step time to begin, then waits for it to load. */
 async function settle() {
   await page.waitForTimeout(300)
@@ -818,6 +898,10 @@ DEFAULT_BROWSER = ${lit(p.browser)}
 SECRETS = {${p.secrets.map((s) => `\n    ${lit(s.env)}: ${lit(s.field)},`).join('')}${p.secrets.length ? '\n' : ''}}
 FAILURE_SCREENSHOT = ${lit(p.file.replace(/\.\w+$/, '') + '-failure.png')}
 CHECKS = ${p.checks}
+STEPS = ${p.steps.length}
+READS_ONLY = set([${p.readsOnly.join(', ')}])  # steps that only read the page, so a dialog that opens can't be theirs
+# How to answer each dialog the page shows, by the number of its step.
+DIALOGS = {${p.dialogs.map((d) => `\n    ${d.n}: {"kind": ${lit(d.kind)}, "message": ${lit(d.message)}, "accept": ${d.accept ? 'True' : 'False'}, "text": ${d.text === null ? 'None' : lit(d.text)}},`).join('')}${p.dialogs.length ? '\n' : ''}}
 
 ACTION_TIMEOUT = ${DEFAULT_WAIT_MS / 1000}.0  # seconds to wait for an element, unless the step sets its own
 CHECK_TIMEOUT = ${DEFAULT_CHECK_WAIT_MS / 1000}.0  # seconds a check waits for the page to show the expected text, unless it sets its own
@@ -833,6 +917,8 @@ check_timeout = CHECK_TIMEOUT
 checks_met = 0
 requests_seen = []  # requests the page made, for network checks
 action_started_at = 0.0  # when the last action began
+claimed = set()  # dialog steps a dialog has opened for
+answered = {}  # how each went: None once answered, or why it failed
 
 
 def run_steps(secrets):
@@ -866,6 +952,7 @@ def main():
             page = browser.new_page(viewport={"width": 1280, "height": 800})
         page.set_default_timeout(ACTION_TIMEOUT * 1000)${p.files.length ? '\n        page.on("filechooser", lambda chooser: None)  # upload steps choose the files, so no file chooser opens' : ''}
         watch_requests()
+        page.on("dialog", answer_dialog)
         try:
             run_steps(secrets)
             met = f" ({checks_met} of {CHECKS} checks met)" if checks_met else ""
@@ -961,6 +1048,64 @@ def upload(selector, indexes):
 `
     : ''
 }
+def answer_dialog(d):
+    """
+    Answers a dialog the moment it opens, as the test's dialog steps say: the step that opens it (say, a click)
+    can't finish until it's answered. A beforeunload prompt is accepted; another dialog the test doesn't expect is dismissed.
+    """
+    n = None if d.type == "beforeunload" else next_dialog_step()
+    want = None if n is None else DIALOGS[n]
+    if n is not None:
+        claimed.add(n)
+        if d.type != want["kind"]:
+            answered[n] = f"Expected the page to show the {want['kind']} “{want['message']}”, but it showed the {d.type} “{normalize(d.message)}”."
+            want = None
+    try:
+        if want is None:
+            if d.type == "beforeunload":
+                d.accept()
+            else:
+                d.dismiss()
+        elif not want["accept"]:
+            d.dismiss()
+        elif want["text"] is None:
+            d.accept()
+        else:
+            d.accept(want["text"])
+        if want is not None:
+            answered[n] = None
+    except PlaywrightError as err:
+        if want is not None:
+            answered[n] = f"Couldn’t answer the {want['kind']} “{want['message']}”: {first_line(err)}"
+
+
+def next_dialog_step():
+    """The dialog step that answers a dialog opening now: the next unclaimed one after the current step, before the next action."""
+    for n in range(max(1, current_step), STEPS + 1):
+        if n not in DIALOGS:
+            if n == current_step or n in READS_ONLY:
+                continue
+            return None
+        if n not in claimed:
+            return n
+    return None
+
+
+def dialog(n):
+    """Waits for the page to have shown the step's dialog, which is answered as it opens."""
+    deadline = time.monotonic() + action_timeout
+    while n not in answered:
+        if time.monotonic() >= deadline:
+            expected = f"{DIALOGS[n]['kind']} “{DIALOGS[n]['message']}”"
+            if n in claimed:
+                raise RuntimeError(f"Couldn’t answer the {expected} in time.")
+            raise RuntimeError(f"Expected the page to show the {expected}, but it showed no dialog.")
+        page.wait_for_timeout(50)
+    if answered[n]:
+        raise RuntimeError(answered[n])
+    settle()
+
+
 def settle():
     """Gives any navigation started by the last step time to begin, then waits for it to load."""
     page.wait_for_timeout(300)
@@ -1237,6 +1382,12 @@ string? recordedSite = ${p.site ? lit(p.site) : 'null'};
 const string DefaultBrowser = ${lit(p.browser)};
 const string FailureScreenshot = ${lit(p.file.replace(/\.\w+$/, '') + '-failure.png')};
 const int Checks = ${p.checks};
+const int Steps = ${p.steps.length};
+// Steps that only read the page, so a dialog that opens can't be theirs.
+var readsOnly = new HashSet<int> {${p.readsOnly.length ? ` ${p.readsOnly.join(', ')} ` : ''}};
+// How to answer each dialog the page shows, by the number of its step.
+var dialogs = new Dictionary<int, (string Kind, string Message, bool Accept, string? Text)>
+{${p.dialogs.map((d) => `\n    [${d.n}] = (${lit(d.kind)}, ${lit(d.message)}, ${d.accept}, ${d.text === null ? 'null' : lit(d.text)}),`).join('')}${p.dialogs.length ? '\n' : ''}};
 const string Usage = ${lit(usage(p, 'dotnet'))};
 // Reads what an element shows: a field's value, a select's chosen option, or its text; for "@url", the page's URL.
 const string TextOf = """
@@ -1364,6 +1515,14 @@ var actionTimeout = ActionTimeout;
 var checkTimeout = CheckTimeout;
 var checksMet = 0;
 var exitCode = 0;
+// Dialog steps a dialog has opened for, and how each went: null once answered, or why it failed.
+var claimed = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+var answered = new System.Collections.Concurrent.ConcurrentDictionary<int, string?>();
+page.Dialog += async (_, d) =>
+{
+    try { await AnswerDialog(d); }
+    catch (Exception) { } // the browser may be closing; a dialog step that waits for this answer fails instead
+};
 
 try
 {
@@ -1451,6 +1610,76 @@ Task Upload(string selector, int[] indexes) => Act(selector, el => el.SetInputFi
     return new FilePayload { Name = name, MimeType = mimeType, Buffer = buffer };
 })));`
     : ''
+}
+
+// Answers a dialog the moment it opens, as the test's dialog steps say: the step that opens it (say, a click)
+// can't finish until it's answered. A beforeunload prompt is accepted; another dialog the test doesn't expect is dismissed.
+async Task AnswerDialog(IDialog d)
+{
+    if (d.Type == "beforeunload" || NextDialogStep() is not int n)
+    {
+        try
+        {
+            if (d.Type == "beforeunload") await d.AcceptAsync();
+            else await d.DismissAsync();
+        }
+        catch (PlaywrightException) { }
+        return;
+    }
+    claimed[n] = true;
+    var want = dialogs[n];
+    if (d.Type != want.Kind)
+    {
+        answered[n] = $"Expected the page to show the {want.Kind} “{want.Message}”, but it showed the {d.Type} “{Normalize(d.Message)}”.";
+        try { await d.DismissAsync(); } catch (PlaywrightException) { }
+        return;
+    }
+    try
+    {
+        if (want.Accept) await d.AcceptAsync(want.Text);
+        else await d.DismissAsync();
+        answered[n] = null;
+    }
+    catch (PlaywrightException e)
+    {
+        answered[n] = $"Couldn’t answer the {want.Kind} “{want.Message}”: {FirstLine(e)}";
+    }
+}
+
+// The dialog step that answers a dialog opening now: the next unclaimed one after the current step, before the next action.
+int? NextDialogStep()
+{
+    var current = currentStep;
+    for (var n = Math.Max(1, current); n <= Steps; n++)
+    {
+        if (!dialogs.ContainsKey(n))
+        {
+            if (n == current || readsOnly.Contains(n)) continue;
+            return null;
+        }
+        if (!claimed.ContainsKey(n)) return n;
+    }
+    return null;
+}
+
+// Waits for the page to have shown the step's dialog, which is answered as it opens.
+async Task Dialog(int n)
+{
+    var clock = Stopwatch.StartNew();
+    string? failure;
+    while (!answered.TryGetValue(n, out failure))
+    {
+        if (clock.ElapsedMilliseconds >= actionTimeout)
+        {
+            var expected = $"{dialogs[n].Kind} “{dialogs[n].Message}”";
+            throw new Exception(claimed.ContainsKey(n)
+                ? $"Couldn’t answer the {expected} in time."
+                : $"Expected the page to show the {expected}, but it showed no dialog.");
+        }
+        await page.WaitForTimeoutAsync(50);
+    }
+    if (failure is not null) throw new Exception(failure);
+    await Settle();
 }
 
 // Gives any navigation started by the last step time to begin, then waits for it to load.

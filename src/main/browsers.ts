@@ -83,6 +83,8 @@ export async function launchExternal(
   }
   const context = await browser.newContext({ viewport: opts.headless ? HEADLESS_VIEWPORT : null })
   const page = await context.newPage()
+  // Playwright dismisses dialogs nobody listens for. Leave them to the user while recording and to the replayer.
+  page.on('dialog', () => undefined)
   const session = (await context.newCDPSession(page)) as unknown as CdpSession
   const closed = once()
   page.on('close', closed.fire)
@@ -100,6 +102,7 @@ export async function launchExternal(
   const ownTargets = new Set<string>()
   context.on('page', (p) => {
     if (p === page) return
+    p.on('dialog', () => undefined) // as for the first tab: a popup's dialogs are the user's, or the replayer's
     const openedAt = Date.now()
     const tabClosed = once()
     p.on('close', tabClosed.fire)
