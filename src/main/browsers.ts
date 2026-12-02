@@ -136,6 +136,9 @@ export async function launchExternal(
   const ownTargets = new Set<string>()
   context.on('page', (p) => {
     if (p === page) return
+    // A popup asking for a size of its own (window.open's width and height) gets the test's screen, as on a phone,
+    // where it opens full screen. Playwright keeps the rest of the device: scale, touch and user agent.
+    if (screen) p.setViewportSize({ width: screen.width, height: screen.height }).catch(() => undefined)
     const openedAt = Date.now()
     const tabClosed = once()
     p.on('close', tabClosed.fire)
