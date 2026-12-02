@@ -1,5 +1,5 @@
-import { PAGE_URL } from './checks'
-import { describeStep, oneLine, usesTabs } from './steps'
+import { PAGE, PAGE_URL } from './checks'
+import { describeStep, dialogMessage, oneLine, usesTabs } from './steps'
 import type { Locator, Step, TestCase } from './types'
 
 /** A step that matched a search: its index, how it reads in the step list, and, when the match isn't in that text, what matched. */
@@ -135,8 +135,8 @@ export function stepContent(step: Step): string[] {
       out.push(step.selector, `{{${step.name}}}`, step.value)
       break
     case 'check':
-      // Not the URL check's stand-in selector, which people don't see.
-      out.push(step.selector === PAGE_URL ? undefined : step.selector, step.attribute, step.expected)
+      // Not the whole-page or URL check's stand-in selector, which the step list shows as "the page" or "the URL".
+      out.push(step.selector === PAGE || step.selector === PAGE_URL ? undefined : step.selector, step.attribute, step.expected)
       break
     case 'request':
       out.push(`${step.method} ${step.url}`, String(step.status))
@@ -172,7 +172,9 @@ export function searchTest(test: TestCase, query: string): TestMatch | null {
     // What matched goes beside the step's text when that doesn't show it, as for a backup locator. Not judged by the
     // query matching the text, which may only hit the step list's own wording, such as "Type".
     const shown = text.toLowerCase()
-    return [content.some((c) => shown.includes(c.toLowerCase())) ? { index, text } : { index, text, also: content[0] }]
+    // A long dialog message shows cut short: a match in the part shown needs nothing more.
+    const visible = content.some((c) => shown.includes(c.toLowerCase())) || (step.type === 'dialog' && re.test(dialogMessage(step.message)))
+    return [visible ? { index, text } : { index, text, also: content[0] }]
   })
   const url = mask ? mask(test.startUrl) : test.startUrl
   const match = { name: re.test(test.name), url: re.test(url), steps }

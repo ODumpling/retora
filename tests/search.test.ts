@@ -37,6 +37,8 @@ describe('test search', () => {
     expect(searchTest(test, 'go to')).toBeNull()
     expect(searchTest(test, 'click')).toBeNull()
     expect(searchTest(test, 'doesn’t show')).toBeNull()
+    // nor the whole-page check's stand-in selector, shown as "the page"
+    expect(searchTest(test, 'body')).toBeNull()
     // the URL check's stand-in selector isn't something people see
     expect(searchTest(testOf([{ type: 'check', selector: '@url', expected: '/done', match: 'contains', at: 0 }]), '@url')).toBeNull()
   })
@@ -113,6 +115,8 @@ describe('test search', () => {
     ])
     expect(searchTest(t, 'checkout-confirm')?.steps).toEqual([{ index: 0, text: 'Click (#save)', also: 'data-testid="checkout-confirm"' }])
     expect(searchTest(t, 'order ref')?.steps[0]).toMatchObject({ index: 1, also: expect.stringMatching(/Order ref 42$/) })
+    // a match in the part of the message the step list shows needs nothing more
+    expect(searchTest(t, 'basket')?.steps[0]).toEqual({ index: 1, text: expect.stringContaining('basket') })
   })
 
   it('finds text in a database check’s query across its line breaks, as the step list shows it on one line', () => {

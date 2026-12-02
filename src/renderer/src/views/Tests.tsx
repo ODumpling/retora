@@ -631,7 +631,6 @@ export function TestsView(props: {
     </section>
   )
 
-
   /** A titled block of tests, such as a group. Left out when a tag is picked and none of its tests has it; an empty one still shows. */
   const block = (id: string, title: string, items: TestCase[], opts: { empty?: string; action?: ReactNode; onTitle?: () => void } = {}) => {
     const shown = tagged(items)

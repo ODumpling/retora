@@ -93,7 +93,7 @@ function describeAction(step: Step): string {
 export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
 
 /** A dialog's message on one line, shortened to fit a step list. */
-function dialogMessage(message: string): string {
+export function dialogMessage(message: string): string {
   const line = oneLine(message)
   return line.length > 80 ? `${line.slice(0, 79)}…` : line
 }
