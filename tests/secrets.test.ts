@@ -24,7 +24,7 @@ const login: TestCase = {
   ],
   capture: { network: false, database: { kind: 'postgres', connectionString: 'postgres://qa:s3cret@db/shop', queries: ['SELECT 1'] } },
   createdAt: 1,
-  templates: 2
+  templates: 3
 }
 const file = async (id = login.id) => readFile(join(dir, 'tests', `${id}.json`), 'utf8')
 const slots = async (id = login.id) => {
