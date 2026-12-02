@@ -46,6 +46,8 @@ export type Step = (
   | { type: 'fill'; selector: string; value: string; secret?: boolean; at: number }
   | { type: 'select'; selector: string; value: string; at: number }
   | { type: 'press'; selector: string; key: 'Enter'; at: number }
+  /** Sets the files chosen in an `<input type=file>`. The test keeps a copy of each file. `multiple`: the input takes several. */
+  | { type: 'upload'; selector: string; files: UploadFile[]; multiple?: boolean; at: number }
   /** Remembers what the element shows as `{{name}}`. `value` is what it showed in this run. */
   | { type: 'capture'; selector: string; name: string; value: string; at: number }
   /**
@@ -74,6 +76,18 @@ export type Step = (
   /** In a replay's report: the step failed once and was tried again; why the first try failed. */
   retried?: string
 } & Located
+
+/** A file an upload step chooses. */
+export interface UploadFile {
+  /** The file's name, as the page sees it. */
+  name: string
+  /** MIME type, such as image/png; empty when unknown. */
+  type: string
+  /** Size in bytes. */
+  size: number
+  /** SHA-256 of the copy the test keeps. Missing when no copy was kept (the file was too large or couldn't be read). */
+  sha256?: string
+}
 
 /** `excludes`: the text must not appear, e.g. no "Wrong email or password" after logging in. */
 export type TextMatch = 'contains' | 'equals' | 'excludes'

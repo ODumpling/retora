@@ -1,7 +1,7 @@
 import type { Locator } from '../shared/types'
 
-/** The form control a fill, select or press step acts on: a <select>, a text field, or (Enter) a one-line one. */
-export type Control = 'select' | 'field' | 'line'
+/** The form control a fill, select, press or upload step acts on: a <select>, a text field, (Enter) a one-line one, or a file input. */
+export type Control = 'select' | 'field' | 'line' | 'file'
 
 export interface LocatorKit {
   /** A CSS selector for `el`: a test id, id, name or aria-label that only it has, or else its path from the nearest unique id. */
@@ -134,6 +134,7 @@ export function locatorKit(): LocatorKit {
   const isControl = (el: Element, control: Control): boolean => {
     if (el.matches(':disabled') || el.closest('[inert]')) return false // it can't take focus, a value or Enter
     if (control === 'select') return el instanceof HTMLSelectElement
+    if (control === 'file') return el instanceof HTMLInputElement && el.type === 'file'
     if (el instanceof HTMLTextAreaElement) return control === 'field'
     const notText = ['hidden', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color']
     return el instanceof HTMLInputElement && !notText.includes(el.type)

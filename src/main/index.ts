@@ -90,6 +90,17 @@ app.whenReady().then(() => {
     shell.showItemInFolder(filePath)
     return filePath
   })
+  // Files for an upload step, chosen in the editor. The test keeps copies; unused ones go when the edit is saved.
+  // Several only when the step chose several: an input without `multiple` takes one.
+  ipcMain.handle('tests:choose-upload', async (_e, req: { testId: string; multiple: boolean }) => {
+    const options = {
+      title: req.multiple ? 'Choose files to upload' : 'Choose a file to upload',
+      properties: (req.multiple ? ['openFile', 'multiSelections'] : ['openFile']) as ('openFile' | 'multiSelections')[]
+    }
+    const { canceled, filePaths } = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options)
+    if (canceled || filePaths.length === 0) return null
+    return Promise.all(filePaths.map((path) => store.addUpload(req.testId, path)))
+  })
   ipcMain.handle('tests:move', (_e, req: { testId: string; place: TestPlace | null }) => store.moveTest(req.testId, req.place))
   ipcMain.handle('suites:list', () => store.listSuites())
   ipcMain.handle('suites:create', (_e, name: string) => store.createSuite(name))

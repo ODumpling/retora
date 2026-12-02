@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -10,7 +11,7 @@ import { replay, StepError, type QueryRunner } from '../src/main/replayer'
 import { Screencast } from '../src/main/screencast'
 import { Store } from '../src/main/store'
 import { bindQuery } from '../src/shared/queries'
-import type { DbConfig, Step } from '../src/shared/types'
+import type { DbConfig, Step, TestCase } from '../src/shared/types'
 import { startFixture } from './fixture'
 
 /** Backup locators recorded for the order form's name field and its buttons. */
@@ -1472,6 +1473,108 @@ describe('record → judge → replay in Chrome', () => {
     expect(await c.updateTest(basket.id, edit)).not.toHaveProperty('noConsoleErrors')
     expect(await c.replayTest(basket.id)).toMatchObject({ ok: true })
   })
+
+  it('records chosen files as an upload step, keeps copies and replays the upload', async () => {
+    const c = controller()
+    await c.startRecording({ name: 'Send documents', startUrl: site.url + 'upload', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('label[for=docs]')
+    // like a person: click the styled button, pick two files in the chooser
+    const chooser = page.waitForEvent('filechooser')
+    await page.click('label[for=docs]')
+    await (await chooser).setFiles([
+      { name: 'invoice.txt', mimeType: 'text/plain', buffer: Buffer.from('Invoice 42') },
+      { name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 255]) }
+    ])
+    await page.click('button[type=submit]')
+    await page.waitForSelector('#sent')
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+
+    const steps = result.test.steps.map(({ at, ...s }: Step) => s)
+    // clicking the label only opened the chooser, so it isn't a step
+    expect(steps.map((s) => s.type)).toEqual(['navigate', 'upload', 'click'])
+    const upload = steps[1] as Extract<Step, { type: 'upload' }>
+    expect(upload).toEqual({
+      type: 'upload',
+      selector: '#docs',
+      files: [
+        { name: 'invoice.txt', type: 'text/plain', size: 10, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
+        { name: 'photo.png', type: 'image/png', size: 8, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }
+      ],
+      multiple: true
+    })
+    expect(await readFile(store.uploadPath(result.test.id, upload.files[0]), 'utf8')).toBe('Invoice 42')
+    expect(site.uploads).toHaveLength(1)
+
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
+    expect(site.uploads).toHaveLength(2)
+    for (const body of site.uploads) {
+      expect(body).toContain('filename="invoice.txt"\r\nContent-Type: text/plain\r\n\r\nInvoice 42')
+      expect(body).toContain('filename="photo.png"\r\nContent-Type: image/png\r\n\r\n\x89PNG\x00\x01\x02\xff')
+    }
+
+    // a replaced file is uploaded instead, and the copy no step uses any more goes
+    const other = join(dir, 'receipt.txt')
+    await writeFile(other, 'Receipt 7')
+    const replacement = await store.addUpload(result.test.id, other)
+    expect(replacement).toEqual({ name: 'receipt.txt', type: 'text/plain', size: 9, sha256: expect.any(String) })
+    const edited = await c.updateTest(result.test.id, {
+      name: result.test.name,
+      startUrl: result.test.startUrl,
+      browser: 'chrome',
+      steps: result.test.steps.map((s) => (s.type === 'upload' ? { ...s, files: [replacement] } : s))
+    })
+    expect(existsSync(store.uploadPath(result.test.id, upload.files[0]))).toBe(false)
+    expect(await c.replayTest(edited.id)).toEqual({ ok: true })
+    expect(site.uploads.at(-1)).toContain('filename="receipt.txt"\r\nContent-Type: text/plain\r\n\r\nReceipt 7')
+    expect(site.uploads.at(-1)).not.toContain('invoice.txt')
+
+    // a file whose copy is gone fails the step and says what to do
+    await rm(store.uploadPath(result.test.id, replacement))
+    expect(await c.replayTest(edited.id)).toMatchObject({
+      ok: false,
+      failedStepIndex: 1,
+      error: 'No copy of “receipt.txt” is kept with the test. Choose the file again in the test editor.'
+    })
+
+    await store.deleteTest(edited.id)
+    expect(existsSync(join(dir, 'files', edited.id))).toBe(false)
+  })
+
+  it('finds an upload’s file input by a backup locator, and only a file input', async () => {
+    const c = controller()
+    const docs = { kind: 'testid', attr: 'data-qa', value: 'docs' } as const
+    const test = (path: string): TestCase => ({
+      id: Store.newId(),
+      name: 'Send documents',
+      startUrl: site.url + path,
+      browser: 'chrome',
+      capture: { network: false, database: null },
+      createdAt: 0,
+      steps: [
+        { type: 'navigate', url: site.url + path, at: 0 },
+        { type: 'upload', selector: '#docs', fallbacks: [docs], files: [{ name: 'note.txt', type: 'text/plain', size: 0 }], at: 0 },
+        { type: 'click', selector: 'button[type=submit]', at: 0 }
+      ]
+    })
+    const kept = async (t: TestCase): Promise<TestCase> => {
+      const sha256 = await store.saveUpload(t.id, 'note.txt', Buffer.from('Note 1'))
+      const steps = t.steps.map((s) => (s.type === 'upload' ? { ...s, files: [{ name: 'note.txt', type: 'text/plain', size: 6, sha256 }] } : s))
+      const saved = { ...t, steps }
+      await store.saveTest(saved)
+      return saved
+    }
+
+    const redesigned = await kept(test('upload-redesign'))
+    expect(await c.replayTest(redesigned.id)).toEqual({ ok: true, foundBy: [{ stepIndex: 1, locator: docs, selector: '[data-qa="docs"]' }] })
+    expect(site.uploads.at(-1)).toContain('filename="note.txt"\r\nContent-Type: text/plain\r\n\r\nNote 1')
+
+    const wrong = await kept(test('upload-wrong'))
+    const uploads = site.uploads.length
+    expect(await c.replayTest(wrong.id)).toMatchObject({ ok: false, failedStepIndex: 1, error: expect.stringContaining('Element not found: #docs') })
+    expect(site.uploads).toHaveLength(uploads)
+  }, 60_000)
 
   it('replays a suite’s test against one of its environments', async () => {
     const staging = await startFixture()

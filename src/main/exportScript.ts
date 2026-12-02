@@ -1,8 +1,9 @@
 import { isStateMatch, PAGE_URL, STATE_PROBE, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
 import { isCriterion } from '../shared/requests'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, stepList } from '../shared/steps'
+import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { startsWithOrigin } from './urls'
-import type { BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment } from '../shared/types'
+import type { BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment, UploadFile } from '../shared/types'
 
 export type { ScriptLanguage }
 
@@ -33,6 +34,8 @@ export const PLAYWRIGHT = { node: '1.65.1', python: '1.65', dotnet: '1.65.1' }
 export interface ExportContext {
   /** The suite the test is in, to list its environments in the script's header. */
   suite?: { name: string; environments: TestEnvironment[] }
+  /** The content of each file the test uploads, by SHA-256. The script carries them. */
+  files?: Map<string, Buffer>
 }
 
 /** A file name for the test's script, such as `place-order.mjs`. */
@@ -58,6 +61,8 @@ type Op =
   | { kind: 'click' | 'press'; selector: string }
   | { kind: 'fill'; selector: string; value: string; secret?: string }
   | { kind: 'select'; selector: string; value: string }
+  /** Indexes into the plan's files. */
+  | { kind: 'upload'; selector: string; files: number[] }
   | { kind: 'capture'; selector: string; name: string }
   | { kind: 'check'; selector: string; match: string; expected: Part[] }
   /** A check on an element's state: visible, hidden, enabled, disabled, an attribute's value, or a count. */
@@ -82,6 +87,8 @@ interface Plan {
   /** Numbers of the database checks left out. */
   skipped: number[]
   suite?: ExportContext['suite']
+  /** Files the test uploads, base64-encoded; the script carries them. */
+  files: { name: string; mimeType: string; data: string }[]
 }
 
 const TOKEN = /\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
@@ -124,6 +131,18 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     secrets.push({ env, field: `typed into ${selector} at step ${n}` })
     return env
   }
+  const files: Plan['files'] = []
+  const fileIndex = new Map<string, number>()
+  const fileFor = (f: UploadFile, n: number): number => {
+    const key = JSON.stringify([f.sha256, f.name, f.type])
+    const known = fileIndex.get(key)
+    if (known !== undefined) return known
+    const content = f.sha256 ? ctx.files?.get(f.sha256) : undefined
+    if (!content) throw new Error(`Step ${n}: no copy of “${f.name}” is kept with the test.`)
+    files.push({ name: f.name, mimeType: f.type, data: content.toString('base64') })
+    fileIndex.set(key, files.length - 1)
+    return files.length - 1
+  }
   const op = (step: Step, n: number): Op => {
     switch (step.type) {
       case 'navigate': {
@@ -141,6 +160,15 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
           : { kind: 'fill', selector: step.selector, value: step.value }
       case 'select':
         return { kind: 'select', selector: step.selector, value: step.value }
+      case 'upload': {
+        const indexes = step.files.map((f) => fileFor(f, n))
+        // Playwright takes at most 50 MB of file contents in one call, as a recording keeps each file up to that size.
+        const total = step.files.reduce((sum, f) => sum + (ctx.files?.get(f.sha256!)?.length ?? 0), 0)
+        if (total > MAX_UPLOAD_BYTES) {
+          throw new Error(`Step ${n} uploads ${formatBytes(total)} in all, more than the ${formatBytes(MAX_UPLOAD_BYTES)} an exported script can upload in one step.`)
+        }
+        return { kind: 'upload', selector: step.selector, files: indexes }
+      }
       case 'capture':
         return { kind: 'capture', selector: step.selector, name: step.name }
       case 'check': {
@@ -172,7 +200,8 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     secrets,
     checks: test.steps.filter((s) => isCriterion(s) && s.type !== 'query').length,
     skipped: steps.filter((s) => s.op.kind === 'skip').map((s) => s.n),
-    suite: ctx.suite
+    suite: ctx.suite,
+    files
   }
 }
 
@@ -238,6 +267,9 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
   if (envs.length) {
     const width = Math.max(...envs.map((e) => e.name.length))
     lines.push('', `Environments of the ${p.suite!.name} suite:`, ...envs.map((e) => `  ${e.name.padEnd(width)}  --base-url ${e.baseUrl}`))
+  }
+  if (p.files.length) {
+    lines.push('', `The ${p.files.length === 1 ? 'file' : `${p.files.length} files`} it uploads ${p.files.length === 1 ? 'is' : 'are'} kept at the end of this script.`)
   }
   if (p.skipped.length) {
     const which = stepList(p.skipped.map((n) => n - 1))
@@ -317,6 +349,8 @@ function body(
         return `${l.await}${l.fn('fill')}(${lit(op.selector)}, ${op.secret ? l.secret(op.secret) : lit(op.value)})`
       case 'select':
         return `${l.await}${l.fn('select_option')}(${lit(op.selector)}, ${lit(op.value)})`
+      case 'upload':
+        return `${l.await}${l.fn('upload')}(${lit(op.selector)}, [${op.files.join(', ')}])`
       case 'capture':
         return `${l.values(op.name)} = ${l.await}${l.fn('capture')}(${lit(op.selector)}, ${lit(op.name)})`
       case 'check':
@@ -384,7 +418,7 @@ const secrets = readSecrets()
 const playwright = loadPlaywright()
 const browser = await launch()
 const page = await browser.newPage({ viewport: options.headed ? null : { width: 1280, height: 800 } })
-page.setDefaultTimeout(ACTION_TIMEOUT)
+page.setDefaultTimeout(ACTION_TIMEOUT)${p.files.length ? "\npage.on('filechooser', () => {}) // upload steps choose the files, so no file chooser opens" : ''}
 /** Requests the page made, for network checks, and when the last action began. */
 const requests = []
 let actionStartedAt = Date.now()
@@ -481,7 +515,19 @@ function fill(selector, value) {
     await el.dispatchEvent('change')
   })
 }
-
+${
+  p.files.length
+    ? `
+/** Chooses files kept in this script (see uploadFiles) in a file input. */
+function upload(selector, indexes) {
+  const files = uploadFiles()
+  return act(selector, (el) =>
+    el.setInputFiles(indexes.map((i) => ({ name: files[i].name, mimeType: files[i].mimeType, buffer: Buffer.from(files[i].data, 'base64') })))
+  )
+}
+`
+    : ''
+}
 /** Gives any navigation started by the last step time to begin, then waits for it to load. */
 async function settle() {
   await page.waitForTimeout(300)
@@ -718,7 +764,17 @@ async function launch() {
     process.exit(2)
   }
 }
+${
+  p.files.length
+    ? `
+/** The files the test uploads, base64-encoded. */
+function uploadFiles() {
+  return [${p.files.map((f) => `\n    { name: ${lit(f.name)}, mimeType: ${lit(f.mimeType)}, data: ${lit(f.data)} }`).join(',')}
+  ]
+}
 `
+    : ''
+}`
 }
 
 function pythonScript(p: Plan, recordedIn: string): string {
@@ -807,7 +863,7 @@ def main():
             page = browser.new_page(no_viewport=True)
         else:
             page = browser.new_page(viewport={"width": 1280, "height": 800})
-        page.set_default_timeout(ACTION_TIMEOUT * 1000)
+        page.set_default_timeout(ACTION_TIMEOUT * 1000)${p.files.length ? '\n        page.on("filechooser", lambda chooser: None)  # upload steps choose the files, so no file chooser opens' : ''}
         watch_requests()
         try:
             run_steps(secrets)
@@ -888,7 +944,22 @@ def fill(selector, value):
 
     act(selector, action)
 
+${
+  p.files.length
+    ? `
+def upload(selector, indexes):
+    """Chooses files kept in this script (see UPLOAD_FILES) in a file input."""
+    import base64
 
+    files = [
+        {"name": UPLOAD_FILES[i]["name"], "mimeType": UPLOAD_FILES[i]["mimeType"], "buffer": base64.b64decode(UPLOAD_FILES[i]["data"])}
+        for i in indexes
+    ]
+    act(selector, lambda el: el.set_input_files(files))
+
+`
+    : ''
+}
 def settle():
     """Gives any navigation started by the last step time to begin, then waits for it to load."""
     page.wait_for_timeout(300)
@@ -1125,7 +1196,16 @@ def read_secrets():
         sys.exit(2)
     return {name: os.environ[name] for name in SECRETS}
 
+${
+  p.files.length
+    ? `
+# The files the test uploads, base64-encoded.
+UPLOAD_FILES = [${p.files.map((f) => `\n    {"name": ${lit(f.name)}, "mimeType": ${lit(f.mimeType)}, "data": ${lit(f.data)}},`).join('')}
+]
 
+`
+    : ''
+}
 if __name__ == "__main__":
     sys.exit(main())
 `
@@ -1251,7 +1331,7 @@ catch (PlaywrightException e)
 var page = await browser.NewPageAsync(headed
     ? new BrowserNewPageOptions { ViewportSize = ViewportSize.NoViewport }
     : new BrowserNewPageOptions { ViewportSize = new ViewportSize { Width = 1280, Height = 800 } });
-page.SetDefaultTimeout(ActionTimeout);
+page.SetDefaultTimeout(ActionTimeout);${p.files.length ? '\npage.FileChooser += (_, _) => { }; // upload steps choose the files, so no file chooser opens' : ''}
 // Requests the page made, for network checks, and when the last action began (ms on runClock).
 var requests = new List<SeenRequest>();
 var runClock = Stopwatch.StartNew();
@@ -1360,7 +1440,17 @@ Task Fill(string selector, string value) => Act(selector, async el =>
 {
     await el.FillAsync(value);
     await el.DispatchEventAsync("change");
-});
+});${
+  p.files.length
+    ? `
+// Chooses files kept in this script (see UploadFile) in a file input.
+Task Upload(string selector, int[] indexes) => Act(selector, el => el.SetInputFilesAsync(indexes.Select(i =>
+{
+    var (name, mimeType, buffer) = UploadFile(i);
+    return new FilePayload { Name = name, MimeType = mimeType, Buffer = buffer };
+})));`
+    : ''
+}
 
 // Gives any navigation started by the last step time to begin, then waits for it to load.
 async Task Settle()
@@ -1582,6 +1672,19 @@ static string Excerpt(string actual, string expected, string match)
 }
 
 static string FirstLine(Exception e) => e.Message.Split('\\n')[0].TrimEnd('\\r');
+${
+  p.files.length
+    ? `
+// The files the test uploads, base64-encoded. UTF-8 literals (u8), as C# limits ordinary string literals to about 16 MB in all.
+static (string Name, string MimeType, byte[] Buffer) UploadFile(int i) => i switch
+{${p.files.map((f, i) => `\n    ${i} => (${lit(f.name)}, ${lit(f.mimeType)}, FromBase64(${lit(f.data)}u8)),`).join('')}
+    _ => throw new ArgumentOutOfRangeException(nameof(i)),
+};
+
+static byte[] FromBase64(ReadOnlySpan<byte> base64) => Convert.FromBase64String(System.Text.Encoding.ASCII.GetString(base64));
+`
+    : ''
+}
 
 // A request the page made, with its status once it returns, for network checks.
 sealed class SeenRequest(IRequest request, long at)

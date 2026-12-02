@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -179,5 +180,41 @@ describe('updating selectors after a backup found the element', () => {
     await store.saveLastReplay(test.id, ran, { ok: true, at: 6, foundBy: [{ stepIndex: 2, locator: buy, selector: '#buy-b' }] })
     await expect(store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])).rejects.toThrow('The test was replayed again since this result.')
     expect((await store.getTest(test.id)).steps).toEqual(steps)
+  })
+})
+
+describe('copies of uploaded files', () => {
+  const uploading = (files: Extract<Step, { type: 'upload' }>['files']): Step[] => [test.steps[0], { type: 'upload', selector: '#docs', files, at: 1 }]
+  const edit = (steps: Step[]) => store.editTest(test.id, { name: test.name, startUrl: test.startUrl, browser: test.browser, steps })
+
+  it('keeps names differing only in case apart, as macOS and Windows disks don’t', async () => {
+    const content = Buffer.from('Q3 numbers')
+    const lower = { name: 'report.pdf', type: 'application/pdf', size: content.length, sha256: await store.saveUpload(test.id, 'report.pdf', content) }
+    await edit(uploading([lower]))
+    // replaced by the same bytes under another case: the new name's copy stays, the old one goes
+    const upper = { ...lower, name: 'Report.pdf', sha256: await store.saveUpload(test.id, 'Report.pdf', content) }
+    await edit(uploading([upper]))
+    expect((await store.readUpload(test.id, upper))?.toString()).toBe('Q3 numbers')
+    expect(store.uploadPath(test.id, upper)).toMatch(/[/\\]Report\.pdf$/)
+    // both in one test
+    await store.saveUpload(test.id, 'report.pdf', content)
+    await edit(uploading([lower, upper]))
+    expect((await store.readUpload(test.id, lower))?.toString()).toBe('Q3 numbers')
+    expect((await store.readUpload(test.id, upper))?.toString()).toBe('Q3 numbers')
+  })
+
+  it('copies a chosen file, and drops copies no step uses once the edit is saved or the test deleted', async () => {
+    const path = join(dir, 'invoice.txt')
+    await writeFile(path, 'Invoice 42')
+    const chosen = await store.addUpload(test.id, path)
+    expect(chosen).toEqual({ name: 'invoice.txt', type: 'text/plain', size: 10, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) })
+    await edit(uploading([chosen]))
+    expect((await store.readUpload(test.id, chosen))?.toString()).toBe('Invoice 42')
+    await edit([test.steps[0]])
+    expect(await store.readUpload(test.id, chosen)).toBeUndefined()
+    expect(await readdir(join(dir, 'files', test.id))).toEqual([])
+    await store.deleteTest(test.id)
+    await expect(store.addUpload(test.id, path)).rejects.toThrow()
+    expect(existsSync(join(dir, 'files', test.id))).toBe(false)
   })
 })

@@ -499,6 +499,56 @@ it('pauses recording, edits the test, and replays it headless or watched', async
   if (shots) await ui.screenshot({ path: join(shots, '12-tests.png') })
 })
 
+it('records chosen files in the in-app browser, replays the upload, and replaces the file in the editor', async () => {
+  await newRecording('Send documents', site.url + 'upload')
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('label[for=docs]')
+  await browserWin.setInputFiles('#docs', [
+    { name: 'invoice.txt', mimeType: 'text/plain', buffer: Buffer.from('Invoice 42') },
+    { name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]) }
+  ])
+  await browserWin.click('button[type=submit]')
+  await browserWin.waitForSelector('#sent')
+  await ui.waitForSelector('.steps li:nth-child(3)')
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual([
+    `Go to ${site.url}upload`,
+    'Upload “invoice.txt”, “photo.png” to #docs',
+    'Click “Send” (body > form > button)'
+  ])
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Send documents' })
+  await row.waitFor()
+  expect(site.uploads).toHaveLength(1)
+
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed")').waitFor()
+  expect(site.uploads).toHaveLength(2)
+  expect(site.uploads[1]).toContain('filename="invoice.txt"\r\nContent-Type: text/plain\r\n\r\nInvoice 42')
+  expect(site.uploads[1]).toContain('filename="photo.png"\r\nContent-Type: image/png\r\n\r\n\x89PNG')
+
+  // replace the files with one chosen in the editor (the open dialog answers with it)
+  const receipt = join(dataDir, 'receipt.txt')
+  await writeFile(receipt, 'Receipt 7')
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [path] })) as typeof dialog.showOpenDialog
+  }, receipt)
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
+  const step = editor.getByRole('group', { name: 'Step 2' })
+  expect(await step.getByRole('list', { name: 'Files' }).textContent()).toBe('invoice.txt (10 B)photo.png (4 B)')
+  await step.getByRole('button', { name: 'Replace files…' }).click()
+  await step.getByRole('list', { name: 'File' }).filter({ hasText: 'receipt.txt (9 B)' }).waitFor()
+  if (shots) await ui.screenshot({ path: join(shots, '13-edit-upload.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row.waitFor()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed")').waitFor()
+  expect(site.uploads).toHaveLength(3)
+  expect(site.uploads[2]).toContain('filename="receipt.txt"\r\nContent-Type: text/plain\r\n\r\nReceipt 7')
+  expect(site.uploads[2]).not.toContain('invoice.txt')
+})
+
 it('pauses recording while judging and resumes on going back', async () => {
   await newRecording('Judge pauses', site.url)
   const { page: browserWin } = await startRecording()

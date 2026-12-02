@@ -1,10 +1,14 @@
 import { isCriterion } from '../shared/requests'
-import type { PickedElement, Step } from '../shared/types'
+import type { PickedElement, Step, UploadFile } from '../shared/types'
+import { cleanLocators } from '../shared/locators'
+import { MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { evaluate, type CdpSession } from './cdp'
 import { pageRecorderSource } from './pageRecorder'
 
 /** Ignore navigations this soon after a user action; the action caused them. */
 const ACTION_NAV_WINDOW_MS = 2000
+
+type UploadStep = Extract<Step, { type: 'upload' }>
 
 /** Records user actions in a page as replayable steps. */
 export class Recorder {
@@ -22,6 +26,11 @@ export class Recorder {
   private loadStartedPaused = false
   /** The user went back, forward, reloaded or typed an address; the next page is theirs, not an action's. */
   private userNavPending = false
+  /**
+   * The content of the files each upload step chose, by the page's id for the upload. The page reads
+   * them after sending the step: undefined while a file is being read, null if it couldn't be.
+   */
+  private uploads = new Map<string, { step: UploadStep; contents: (Buffer | null | undefined)[] }>()
 
   constructor(private session: CdpSession) {}
 
@@ -39,8 +48,12 @@ export class Recorder {
       } catch {
         return // malformed payload from page; ignore
       }
-      if (data && typeof data === 'object' && 'pick' in data) this.endPick(data.pick ?? null)
-      else if (!this.paused) this.push({ ...data, at: Date.now() })
+      if (!data || typeof data !== 'object') return
+      if ('pick' in data) this.endPick(data.pick ?? null)
+      else if ('uploadData' in data) this.receiveUpload(data.uploadData)
+      else if (this.paused) return
+      else if (data.type === 'upload') this.pushUpload(data)
+      else this.push({ ...data, at: Date.now() })
     })
     // A navigation commits after its document request; remember when it began.
     s.on('Page.frameStartedLoading', (p) => {
@@ -53,6 +66,7 @@ export class Recorder {
       if (p.frame.parentId || (this.mainFrameId && p.frame.id !== this.mainFrameId)) return
       this.mainFrameId = p.frame.id
       this.endPick(null) // the picker went with the old document
+      this.dropUnreadUploads() // the old document can't finish reading them
       const byUser = this.userNavPending
       this.userNavPending = false
       if (this.paused) return
@@ -159,6 +173,43 @@ export class Recorder {
     const resolve = this.resolvePick
     this.resolvePick = undefined
     resolve?.(picked)
+  }
+
+  private pushUpload(data: { selector?: unknown; fallbacks?: unknown; files?: unknown; multiple?: unknown; upload?: unknown; rect?: UploadStep['rect'] }): void {
+    // The page could send anything: ignore a malformed step or a reused upload id.
+    if (typeof data.selector !== 'string' || typeof data.upload !== 'string' || !Array.isArray(data.files) || data.files.length === 0) return
+    if (this.uploads.has(data.upload)) return
+    const files: UploadFile[] = data.files.map((f) => ({ name: String(f?.name ?? ''), type: String(f?.type ?? ''), size: Number(f?.size) || 0 }))
+    const fallbacks = cleanLocators(data.fallbacks)
+    const step: UploadStep = { type: 'upload', selector: data.selector, ...(fallbacks ? { fallbacks } : {}), files, ...(data.multiple === true ? { multiple: true } : {}), at: Date.now(), ...(data.rect ? { rect: data.rect } : {}) }
+    this.uploads.set(data.upload, { step, contents: files.map(() => undefined) })
+    this.push(step)
+  }
+
+  private receiveUpload(data: { upload?: unknown; index?: unknown; data?: unknown }): void {
+    const entry = typeof data?.upload === 'string' ? this.uploads.get(data.upload) : undefined
+    const i = Number(data?.index)
+    if (!entry || !Number.isInteger(i) || i < 0 || i >= entry.contents.length || entry.contents[i] !== undefined) return
+    // The page checks the size too, but a page script could call the binding itself.
+    const content = typeof data.data === 'string' && data.data.length <= Math.ceil(MAX_UPLOAD_BYTES / 3) * 4 ? Buffer.from(data.data, 'base64') : null
+    entry.contents[i] = content && content.length <= MAX_UPLOAD_BYTES ? content : null
+  }
+
+  /** Files the page hasn't finished reading won't be kept: its document went, or the browser closed. */
+  dropUnreadUploads(): void {
+    for (const u of this.uploads.values()) u.contents = u.contents.map((c) => (c === undefined ? null : c))
+  }
+
+  /**
+   * The content of each file the step chose, null for a file that couldn't be kept. Waits up to `timeoutMs`
+   * for files the page is still reading; ones it hasn't read by then count as not kept.
+   */
+  async uploadContents(timeoutMs = 10_000): Promise<Map<Step, (Buffer | null)[]>> {
+    const deadline = Date.now() + timeoutMs
+    const kept = (): { step: UploadStep; contents: (Buffer | null | undefined)[] }[] =>
+      [...this.uploads.values()].filter((u) => this.steps.includes(u.step))
+    while (kept().some((u) => u.contents.includes(undefined)) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
+    return new Map(kept().map((u) => [u.step, u.contents.map((c) => c ?? null)]))
   }
 
   private push(step: Step): void {

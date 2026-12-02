@@ -1,9 +1,10 @@
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 import { isUnmet } from '../shared/requests'
-import { MAX_PARALLEL, type LastReplay, type Report, type ReportSummary, type TestCase, type TestEnvironment, type TestGroup, type TestPlace, type TestSuite } from '../shared/types'
+import { MAX_PARALLEL, type LastReplay, type Report, type ReportSummary, type TestCase, type TestEnvironment, type TestGroup, type TestPlace, type TestSuite, type UploadFile } from '../shared/types'
 import { selectorUpdates } from '../shared/locators'
+import { formatBytes, MAX_UPLOAD_BYTES, safeFileName } from '../shared/uploads'
 import { renderReportHtml, requestsByStep } from './report'
 import { normalizeBaseUrl } from './urls'
 
@@ -23,6 +24,13 @@ export class Store {
   }
   private get reportsDir(): string {
     return join(this.root, 'reports')
+  }
+  /**
+   * Copies of the files tests upload: files/<test id>/<sha256>/<name key>/<name>. The name key keeps names
+   * differing only in case apart on a case-insensitive disk (macOS, Windows).
+   */
+  private uploadsDir(testId: string): string {
+    return join(this.root, 'files', safeId(testId))
   }
 
   static newId(): string {
@@ -57,7 +65,10 @@ export class Store {
     })
   }
 
-  /** Saves changes from the editor. The last replay was of the old steps, so it goes. */
+  /**
+   * Saves changes from the editor. The last replay was of the old steps, so it goes, and so do copies of
+   * files no step uploads any more.
+   */
   editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors'>): Promise<TestCase> {
     // Queued, so a replay finishing as the edit is saved can't write the old steps back.
     return this.serial(async () => {
@@ -65,8 +76,66 @@ export class Store {
       const { lastReplay: _last, noConsoleErrors: _check, ...test } = await this.getTest(id)
       const edited: TestCase = { ...test, ...fields, id: test.id }
       await this.saveTest(edited)
+      await this.pruneUploads(edited).catch(() => undefined)
       return edited
     })
+  }
+
+  /** Keeps a copy of a file a step of the test uploads. Returns its SHA-256. */
+  async saveUpload(testId: string, name: string, content: Buffer): Promise<string> {
+    const sha256 = createHash('sha256').update(content).digest('hex')
+    const path = this.uploadPath(testId, { name, sha256 })
+    const dir = join(path, '..')
+    if (!(await readdir(dir).catch(() => [] as string[])).includes(basename(path))) {
+      await mkdir(dir, { recursive: true })
+      await writeWhole(path, content)
+    }
+    return sha256
+  }
+
+  /** Copies a file from disk for the test to upload, as chosen in the editor. */
+  async addUpload(testId: string, path: string): Promise<UploadFile> {
+    await this.getTest(testId) // the test must exist
+    const name = safeFileName(basename(path))
+    const tooLarge = (): Error => new Error(`“${name}” is larger than ${formatBytes(MAX_UPLOAD_BYTES)}, too large to keep with the test.`)
+    if ((await stat(path)).size > MAX_UPLOAD_BYTES) throw tooLarge()
+    const content = await readFile(path)
+    if (content.length > MAX_UPLOAD_BYTES) throw tooLarge() // it grew since
+    // Queued with edits and deletes, so a copy can't land for a test deleted while the file was read.
+    return this.serial(async () => {
+      await this.getTest(testId)
+      return { name, type: mimeType(name), size: content.length, sha256: await this.saveUpload(testId, name, content) }
+    })
+  }
+
+  /** Where the test keeps its copy of a file. */
+  uploadPath(testId: string, file: Pick<UploadFile, 'name' | 'sha256'>): string {
+    if (!file.sha256 || !/^[0-9a-f]{64}$/.test(file.sha256)) throw new Error(`No copy of “${file.name}” is kept with the test.`)
+    const name = safeFileName(file.name)
+    return join(this.uploadsDir(testId), file.sha256, createHash('sha256').update(name).digest('hex').slice(0, 12), name)
+  }
+
+  /** The test's copy of a file, or undefined if it's missing. */
+  async readUpload(testId: string, file: UploadFile): Promise<Buffer | undefined> {
+    return readFile(this.uploadPath(testId, file)).catch(() => undefined)
+  }
+
+  /** Removes copies of files the test's steps no longer upload. */
+  private async pruneUploads(test: TestCase): Promise<void> {
+    // In NFC, as an older (HFS+) Mac disk lists an accented name decomposed.
+    const nfc = (path: string): string => path.normalize('NFC')
+    const used = new Set(test.steps.flatMap((s) => (s.type === 'upload' ? s.files.flatMap((f) => (f.sha256 ? [nfc(this.uploadPath(test.id, f))] : [])) : [])))
+    const list = (path: string): Promise<string[]> => readdir(path).catch(() => [] as string[])
+    const dir = this.uploadsDir(test.id)
+    for (const sha of await list(dir)) {
+      for (const key of await list(join(dir, sha))) {
+        const folder = join(dir, sha, key)
+        // Compared exactly: on a case-insensitive disk, a copy of “report.pdf” isn't one of “Report.pdf”.
+        for (const name of await list(folder)) if (!used.has(nfc(join(folder, name)))) await rm(join(folder, name), { recursive: true, force: true })
+        if (!(await list(folder)).length) await rm(folder, { recursive: true, force: true })
+      }
+      if (!(await list(join(dir, sha))).length) await rm(join(dir, sha), { recursive: true, force: true })
+    }
   }
 
   /**
@@ -110,7 +179,10 @@ export class Store {
 
   deleteTest(id: string): Promise<void> {
     // Queued with moves, so a move can't write a deleted test back.
-    return this.serial(() => rm(join(this.testsDir, `${safeId(id)}.json`), { force: true }))
+    return this.serial(async () => {
+      await rm(join(this.testsDir, `${safeId(id)}.json`), { force: true })
+      await rm(this.uploadsDir(id), { recursive: true, force: true })
+    })
   }
 
   async listSuites(): Promise<TestSuite[]> {
@@ -335,8 +407,45 @@ export function placeFields(place: TestPlace | null | undefined): Pick<TestCase,
   return { suiteId: place.suiteId, ...(place.groupId !== undefined ? { groupId: place.groupId } : {}) }
 }
 
+const MIME_TYPES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  heic: 'image/heic',
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  html: 'text/html',
+  htm: 'text/html',
+  xml: 'application/xml',
+  json: 'application/json',
+  zip: 'application/zip',
+  gz: 'application/gzip',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm'
+}
+
+/** A file's MIME type from its extension, as a browser would give it; empty when unknown. */
+export function mimeType(name: string): string {
+  return MIME_TYPES[/\.([^.]+)$/.exec(name)?.[1]?.toLowerCase() ?? ''] ?? ''
+}
+
 /** Writes a file then renames it into place, so a read never sees half of it. */
-async function writeWhole(path: string, data: string): Promise<void> {
+async function writeWhole(path: string, data: string | Buffer): Promise<void> {
   const tmp = `${path}.${randomUUID()}.tmp`
   await writeFile(tmp, data)
   await rename(tmp, path)
