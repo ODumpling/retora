@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { passedOnRetry, stepList } from '../../../shared/steps'
-import type { ReplayResult, ReportSummary, TestCase, TestEnvironment, TestSuite } from '../../../shared/types'
+import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
 import { foundBySummary } from '../../../shared/locators'
 import {
   allPlaces,
@@ -54,6 +54,18 @@ interface SuiteResult {
 }
 /** The Run against value for the site each test was recorded on. */
 const RECORDED = 'recorded'
+/** A suite or group run under way. */
+interface SuiteRun {
+  runId: string
+  /** Tests begun, finished, and in the run. */
+  started: number
+  done: number
+  total: number
+  /** How many run at once. */
+  atOnce: number
+}
+/** How many of the suite's tests run at once. */
+const parallelOf = ({ parallel }: TestSuite): number => (Number.isInteger(parallel) ? Math.max(1, Math.min(MAX_PARALLEL, parallel!)) : 1)
 
 export function TestsView(props: {
   suites: TestSuite[]
@@ -68,19 +80,27 @@ export function TestsView(props: {
   onChange: () => Promise<unknown>
 }) {
   const { suites, tests, onChange } = props
-  const [running, setRunning] = useState<string | null>(null)
-  const [progress, setProgress] = useState<{ index: number; total: number } | null>(null)
+  /** Tests replaying now, by id. A suite runs several at once. */
+  const [running, setRunning] = useState<ReadonlySet<string>>(new Set())
+  /** The step each replaying test is on, by test id. */
+  const [progress, setProgress] = useState<Record<string, { index: number; total: number }>>({})
   /** Results of replays run since the app started, by test id; null once an edit clears one. Others come from `test.lastReplay`. */
   const [results, setResults] = useState<Record<string, RunOutcome | null>>({})
   /** The environment picked in each suite, by suite id. Unset: the site each test was recorded on. */
   const [envChoice, setEnvChoice] = useState<Record<string, string>>({})
   /** Suites whose environment list is open. */
   const [showEnvs, setShowEnvs] = useState<Record<string, boolean>>({})
-  /** The suite or group being run, by its id. */
-  const [suiteRun, setSuiteRun] = useState<{ runId: string; done: number; total: number } | null>(null)
+  /** The suite or group being run, by its id; `started` counts tests begun, `done` those finished. */
+  const [suiteRun, setSuiteRun] = useState<SuiteRun | null>(null)
   /** The last run of each suite or group, by its id. */
   const [suiteResults, setSuiteResults] = useState<Record<string, SuiteResult>>({})
   const stopSuite = useRef(false)
+  /** Tests at once picked in each suite, by suite id, used before the saved setting reloads. */
+  const [parallelPick, setParallelPick] = useState<Record<string, number>>({})
+  const atOnceFor = (suite: TestSuite): number => parallelPick[suite.id] ?? parallelOf(suite)
+  /** Reloads after a report is saved, one reload at a time, so an older list can't replace a newer one. */
+  const reloads = useRef<Promise<unknown>>(Promise.resolve())
+  const reload = (): Promise<unknown> => (reloads.current = reloads.current.catch(() => undefined).then(onChange))
   const resultSeq = useRef(0)
   const [editing, setEditing] = useState<TestCase | null>(null)
   /** Whether the editor has unsaved changes, and is saving them. */
@@ -106,7 +126,13 @@ export function TestsView(props: {
   const [envForm, setEnvForm] = useState<{ suiteId: string; env?: TestEnvironment; name: string; baseUrl: string } | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
 
-  useEffect(() => api.on('replay:progress', (p: { index: number; total: number }) => setProgress(p)), [])
+  useEffect(
+    () =>
+      api.on('replay:progress', (p: { testId: string; index: number; total: number }) =>
+        setProgress((prev) => ({ ...prev, [p.testId]: { index: p.index, total: p.total } }))
+      ),
+    []
+  )
 
   const placed = tests.map((t) => ({ test: t, place: findPlace(suites, t) }))
   const inGroup = (groupId: string): TestCase[] => placed.filter(({ place }) => place?.group?.id === groupId).map(({ test }) => test)
@@ -124,40 +150,65 @@ export function TestsView(props: {
   /** Runs headless unless `visible`, which shows the browser so you can watch. Uses the environment picked for its suite. */
   const runTest = async (t: TestCase, visible: boolean): Promise<boolean> => {
     const env = envFor(t)
-    setRunning(t.id)
-    setProgress(null)
+    setRunning((prev) => new Set(prev).add(t.id))
+    setProgress(({ [t.id]: _old, ...rest }) => rest)
     try {
       const r = await api.invoke<ReplayResult>('replay:run', { id: t.id, visible, ...(env ? { environmentId: env.id } : {}) })
       setResults((prev) => ({ ...prev, [t.id]: { ...r, env: env?.name, at: Date.now() } }))
-      if (r.reportId) await onChange()
+      if (r.reportId) await reload()
       return r.ok
     } catch (err) {
       setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err), env: env?.name, at: Date.now() } }))
       return false
     } finally {
-      setRunning(null)
+      setRunning((prev) => {
+        const next = new Set(prev)
+        next.delete(t.id)
+        return next
+      })
     }
   }
 
   /**
-   * Replays every test in the suite, or only those in `group`, one after another, headless.
+   * Replays every test in the suite, or only those in `group`, headless, as many at once as the suite's setting allows,
+   * each in its own browser. In-app browser tests share one session, so they still run one at a time.
    * Uses the environment picked for the suite.
    */
   const runSuite = async (suite: TestSuite, group?: TestSuite['groups'][number]): Promise<void> => {
     const runId = group?.id ?? suite.id
     const items = group ? inGroup(group.id) : inSuite(suite)
     const env = suite.environments?.find((e) => e.id === envChoice[suite.id])
+    const atOnce = Math.min(atOnceFor(suite), items.length)
     stopSuite.current = false
     setSuiteResults(({ [runId]: _old, ...rest }) => rest)
+    const queue = [...items]
+    let inAppRunning = false
     let passed = 0
     let done = 0
-    try {
-      for (const t of items) {
-        if (stopSuite.current) break
-        setSuiteRun({ runId, done, total: items.length })
-        if (await runTest(t, false)) passed++
+    const show = (): void => setSuiteRun({ runId, started: items.length - queue.length, done, total: items.length, atOnce })
+    /**
+     * Takes the next test until none are left or the run is stopped. Skips in-app tests while one runs;
+     * if only those are left, the worker running one takes them.
+     */
+    const worker = async (): Promise<void> => {
+      while (!stopSuite.current) {
+        const i = queue.findIndex((t) => t.browser !== 'inapp' || !inAppRunning)
+        if (i === -1) return
+        const [t] = queue.splice(i, 1)
+        const inApp = t.browser === 'inapp'
+        if (inApp) inAppRunning = true
+        show()
+        try {
+          if (await runTest(t, false)) passed++
+        } finally {
+          if (inApp) inAppRunning = false
+        }
         done++
+        if (items.length - queue.length > done) show() // others still running
       }
+    }
+    try {
+      await Promise.all(Array.from({ length: atOnce }, worker))
     } finally {
       setSuiteRun(null)
       const seq = ++resultSeq.current
@@ -166,7 +217,7 @@ export function TestsView(props: {
   }
   /** Whether a suite's retry setting is being saved; a replay waits for it, so it runs with the new setting. */
   const [savingRetry, setSavingRetry] = useState(false)
-  const busy = running !== null || suiteRun !== null || savingRetry
+  const busy = running.size > 0 || suiteRun !== null || savingRetry
 
   const act = async (fn: () => Promise<unknown>): Promise<void> => {
     setError('')
@@ -215,12 +266,12 @@ export function TestsView(props: {
             {plural(t.steps.length, 'step')}
             {checkCount(t) ? ` · ${plural(checkCount(t), 'check')}` : ''} · {browserLabel(t.browser)} · {formatDate(t.createdAt)}
           </div>
-          {running === t.id && progress && (
+          {running.has(t.id) && progress[t.id] && (
             <div className="text-xs text-muted-foreground" aria-live="polite">
-              Step {progress.index + 1} of {progress.total}
+              Step {progress[t.id].index + 1} of {progress[t.id].total}
             </div>
           )}
-          {r && running !== t.id && (
+          {r && !running.has(t.id) && (
             <div className={cn('text-[12.5px]', r.ok ? 'ok text-success' : 'error text-destructive')} role="status">
               {r.ok ? 'Passed' : 'Failed'}
               {r.env ? ` on ${r.env}` : ''}
@@ -239,7 +290,7 @@ export function TestsView(props: {
         <div className="flex shrink-0 items-center gap-1.5">
           <Button size="sm" disabled={busy} onClick={() => runTest(t, false)} title={envFor(t) ? `Replay on ${envFor(t)!.name}` : 'Replay without showing the browser'}>
             <Play />
-            {running === t.id ? 'Replaying…' : 'Replay'}
+            {running.has(t.id) ? 'Replaying…' : 'Replay'}
           </Button>
           <Button variant="outline" size="sm" disabled={busy} title="Replay with the browser showing" onClick={() => runTest(t, true)}>
             <Eye />
@@ -259,7 +310,7 @@ export function TestsView(props: {
               <DropdownMenuItem onSelect={() => setRenaming({ id: t.id, name: t.name })}>Rename…</DropdownMenuItem>
               {suites.length > 0 && (
                 <DropdownMenuSub>
-                  <DropdownMenuSubTrigger disabled={running === t.id || suiteRun !== null}>Move to</DropdownMenuSubTrigger>
+                  <DropdownMenuSubTrigger disabled={running.has(t.id) || suiteRun !== null}>Move to</DropdownMenuSubTrigger>
                   <DropdownMenuSubContent>
                     <DropdownMenuRadioGroup
                       value={placeValueOf(where)}
@@ -395,6 +446,17 @@ export function TestsView(props: {
           testCount={group ? groupTests.length : all.length}
           envId={suite.environments?.some((e) => e.id === envChoice[suite.id]) ? envChoice[suite.id] : RECORDED}
           onPickEnv={(id) => setEnvChoice((prev) => ({ ...prev, [suite.id]: id }))}
+          parallel={atOnceFor(suite)}
+          onPickParallel={(n) => {
+            setParallelPick((prev) => ({ ...prev, [suite.id]: n }))
+            void act(() =>
+              api.invoke('suites:set-parallel', { suiteId: suite.id, parallel: n }).catch((err) => {
+                // Unless a newer pick replaced it.
+                setParallelPick(({ [suite.id]: picked, ...rest }) => (picked === n ? rest : { ...rest, [suite.id]: picked }))
+                throw err
+              })
+            )
+          }}
           busy={busy}
           run={suiteRun && (suiteRun.runId === suite.id || suiteRun.runId === group?.id) ? suiteRun : null}
           result={shownResult && group && shownResult === suiteResult ? { ...shownResult, of: suite.name } : shownResult}
@@ -547,8 +609,11 @@ function SuiteRunBar(props: {
   testCount: number
   envId: string
   onPickEnv: (id: string) => void
+  /** Tests at once. */
+  parallel: number
+  onPickParallel: (n: number) => void
   busy: boolean
-  run: { done: number; total: number } | null
+  run: SuiteRun | null
   /** `of` names the suite when a group page shows the whole suite's result. */
   result?: SuiteResult & { of?: string }
   onRun: () => void
@@ -566,6 +631,8 @@ function SuiteRunBar(props: {
   const envs = props.suite.environments ?? []
   const r = props.result
   const pickId = `run-against-${props.suite.id}`
+  const parallelId = `parallel-${props.suite.id}`
+  const run = props.run
   return (
     <div className="overflow-hidden rounded-xl border bg-card shadow-xs">
       <div className="flex flex-wrap items-center gap-3 px-4 py-3">
@@ -589,6 +656,23 @@ function SuiteRunBar(props: {
             </Select>
           </div>
         )}
+        <div className="flex items-center gap-2">
+          <Label htmlFor={parallelId} className="text-[13px] font-semibold">
+            Tests at once
+          </Label>
+          <Select value={String(props.parallel)} disabled={props.busy} onValueChange={(v) => props.onPickParallel(Number(v))}>
+            <SelectTrigger id={parallelId} size="sm" title="Each test runs in its own headless browser. In-app browser tests run one at a time. Tests run at once shouldn’t depend on each other’s data.">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Array.from({ length: MAX_PARALLEL }, (_, i) => i + 1).map((n) => (
+                <SelectItem key={n} value={String(n)}>
+                  {n}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <Button id={`envs-${props.suite.id}`} variant="ghost" size="sm" aria-expanded={envs.length ? props.showEnvs : undefined} onClick={envs.length ? props.onToggleEnvs : props.onAddEnv}>
           <Globe />
           {envs.length ? `Environments (${envs.length})` : 'Add environment'}
@@ -601,13 +685,15 @@ function SuiteRunBar(props: {
           Retry failed steps once
         </Label>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {props.run ? (
+          {run ? (
             <>
               <span className="text-muted-foreground" aria-live="polite">
-                Running test {props.run.done + 1} of {props.run.total}…
+                {run.atOnce === 1
+                  ? `Running test ${run.started} of ${run.total}…`
+                  : `${run.started - run.done} running · ${run.done} of ${run.total} done…`}
               </span>
               <Button variant="outline" size="sm" onClick={props.onStop}>
-                Stop after this test
+                {run.atOnce === 1 ? 'Stop after this test' : 'Stop after these tests'}
               </Button>
             </>
           ) : (

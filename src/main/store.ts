@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promise
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isUnmet } from '../shared/requests'
-import type { LastReplay, Report, ReportSummary, TestCase, TestEnvironment, TestGroup, TestPlace, TestSuite } from '../shared/types'
+import { MAX_PARALLEL, type LastReplay, type Report, type ReportSummary, type TestCase, type TestEnvironment, type TestGroup, type TestPlace, type TestSuite } from '../shared/types'
 import { renderReportHtml, requestsByStep } from './report'
 import { normalizeBaseUrl } from './urls'
 
@@ -148,6 +148,16 @@ export class Store {
     })
   }
 
+  /** Sets how many of the suite's tests Run suite replays at once. */
+  setSuiteParallel(suiteId: string, parallel: number): Promise<TestSuite> {
+    if (!Number.isInteger(parallel) || parallel < 1 || parallel > MAX_PARALLEL) return Promise.reject(new Error(`Run from 1 to ${MAX_PARALLEL} tests at once.`))
+    return this.changeSuites((suites) => {
+      const suite = findSuite(suites, suiteId)
+      suite.parallel = parallel
+      return suite
+    })
+  }
+
   /** Adds a copy of the site, such as Staging, that the suite's tests can run against. */
   createEnvironment(suiteId: string, env: { name: string; baseUrl: string }): Promise<TestEnvironment> {
     return this.changeSuites((suites) => {
@@ -234,9 +244,10 @@ export class Store {
     // Frames live only in the HTML; listing reports parses every report.json.
     const { frames: _frames, ...meta } = report
     const stored: StoredReport = { ...meta, video: hasVideo(report) }
-    await writeFile(join(dir, 'report.json'), JSON.stringify(stored, null, 2))
+    // The HTML first, then the listing's report.json in one piece, so a report listed while others save opens whole.
     const html = join(dir, 'report.html')
     await writeFile(html, renderReportHtml(report))
+    await writeWhole(join(dir, 'report.json'), JSON.stringify(stored, null, 2))
     return html
   }
 
