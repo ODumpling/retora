@@ -137,5 +137,9 @@ describe('ignored regions of a screenshot check', () => {
     expect(none).not.toContain('class="ign"')
     expect(none).toContain('alt="Baseline picture, step 2"')
     expect(renderReportHtml(report([near, far], b64(100, 100)))).toContain('2 regions ignored: what shows there doesn’t count.</p>')
+    // pictures without a readable size: nothing to outline, and the regions are still said to apply
+    const unread = renderReportHtml({ ...report([near, far], 'AAAA'), shots: { 1: { baseline: 'AAAA', actual: 'AAAA' } } })
+    expect(unread).toContain('2 regions ignored: what shows there doesn’t count.</p>')
+    expect(unread).not.toContain('didn’t apply')
   })
 })

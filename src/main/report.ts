@@ -229,7 +229,8 @@ function shotsHtml(r: Report, index: number): string {
   // Outlined where the run left them out: where both pictures have them, if the size changed.
   const sizes = [shots.baseline, shots.actual].flatMap((p) => (p ? (pictureSize(p) ?? []) : []))
   const compared = sizes.length ? { width: Math.min(...sizes.map((s) => s.width)), height: Math.min(...sizes.map((s) => s.height)) } : undefined
-  const left = compared ? ignore.filter((r) => clipRegion(r, compared)).length : 0
+  // Without a size to go by, the regions are taken as applied, as the replay applied them.
+  const left = compared ? ignore.filter((r) => clipRegion(r, compared)).length : ignore.length
   const off = ignore.length - left
   // Regions wholly off a smaller new picture didn't apply in this run.
   const offText = !off
