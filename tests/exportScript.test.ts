@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { exportScript, scriptFileName, type ExportContext, type ScriptLanguage } from '../src/main/exportScript'
 import { DEVICES } from '../src/shared/screens'
-import type { Step, TestCase } from '../src/shared/types'
+import type { RunnableTest as TestCase, Step } from '../src/shared/types'
 import { startFixture } from './fixture'
 
 const LANGS: ScriptLanguage[] = ['node', 'python', 'dotnet']

@@ -135,11 +135,11 @@ describe('tests saved before generated values', () => {
       expect(v2.templates).toBe(3)
       const texts = (s: Step[]): string[] => s.map((x) => fillTemplate('value' in x ? x.value : 'expected' in x ? x.expected : '', { name: 'Ada', now: 'NOW' }).text)
       // what a replay typed and checked before, with {{name}} and {{now}} still filled in
-      expect(texts(v2.steps)).toEqual(['', 'Hi {{random.email}} \\{{random.number}} Ada', 'Hi {{random.email}} \\\\{{random.number}}', '{{random.email}}', 'NOW'])
+      expect(texts(v2.steps as Step[])).toEqual(['', 'Hi {{random.email}} \\{{random.number}} Ada', 'Hi {{random.email}} \\\\{{random.number}}', '{{random.email}}', 'NOW'])
       expect(referencedNames((v2.steps[1] as { value: string }).value)).toEqual(['name'])
       // before suite variables, typed text was all text, and a backslash before a name in a check was too
       const v1 = await store.getTest('v1')
-      expect(texts(v1.steps)).toEqual(['', 'Hi {{random.email}} \\{{random.number}} {{name}}', 'Hi {{random.email}} \\\\{{random.number}}', '{{random.email}}', '{{now}}'])
+      expect(texts(v1.steps as Step[])).toEqual(['', 'Hi {{random.email}} \\{{random.number}} {{name}}', 'Hi {{random.email}} \\\\{{random.number}}', '{{random.email}}', '{{now}}'])
       // read once: saved again, it isn't escaped twice
       await store.saveTest(v2)
       expect(await store.getTest('v2')).toEqual(v2)

@@ -6,7 +6,8 @@ import { passedOnRetry, stepList } from '../../../shared/steps'
 import { generatedSummary } from '../../../shared/generated'
 import { dayName, describeSchedule, WEEK } from '../../../shared/schedule'
 import { parallelOf, type PoolProgress, runPool, SCHEDULED_RUN_BUSY, suiteRunResult, suiteTests } from '../../../shared/suiteRun'
-import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type RowResult, type SuiteRunState, type SuiteRunTestResult, type SuiteSchedule, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
+import { usesShared } from '../../../shared/sharedSteps'
+import { MAX_PARALLEL, type ReplayResult, type SharedSteps, type ReportSummary, type RowResult, type SuiteRunState, type SuiteRunTestResult, type SuiteSchedule, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
 import { rowsOutcome, rowSummary, valuesOf } from '../../../shared/data'
 import { foundBySummary, selectorUpdates } from '../../../shared/locators'
 import {
@@ -138,15 +139,27 @@ export function TestsView(props: {
   leaveEditor: MutableRefObject<(quiet?: boolean) => Promise<boolean>>
   /** A suite run its schedule started, while it runs. */
   scheduledRun: SuiteRunState | null
+  /** Every set of shared steps, which tests may run. */
+  shared: SharedSteps[]
   onChange: () => Promise<unknown>
 }) {
-  const { suites, tests, onChange } = props
+  const { suites, tests, shared, onChange } = props
   /** Tests replaying now, by id. A suite runs several at once. */
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set())
   /** The step each replaying test is on, by test id. */
   const [progress, setProgress] = useState<Record<string, { index: number; total: number; row?: number; rows?: number }>>({})
   /** Results of replays run since the app started, by test id; null once an edit clears one. Others come from the test's last saved replay. */
   const [results, setResults] = useState<Record<string, RunOutcome | null>>({})
+  // A change to shared steps clears the replays of the tests that run them, as it does their saved ones.
+  const sharedBefore = useRef(shared)
+  useEffect(() => {
+    const before = new Map(sharedBefore.current.map((s) => [s.id, JSON.stringify(s.steps)]))
+    sharedBefore.current = shared
+    const changed = shared.filter((s) => before.has(s.id) && before.get(s.id) !== JSON.stringify(s.steps))
+    if (!changed.length) return
+    const users = new Set(tests.filter((t) => changed.some((s) => usesShared(t.steps, s.id))).map((t) => t.id))
+    if (users.size) setResults((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !users.has(id))))
+  }, [shared, tests])
   /** The environment picked in each suite, by suite id. Unset: the site each test was recorded on. */
   const [envChoice, setEnvChoice] = useState<Record<string, string>>({})
   /** Suites whose environment list is open. */
@@ -360,6 +373,8 @@ export function TestsView(props: {
           test={editing}
           variables={(findPlace(suites, editing)?.suite.variables ?? []).map((v) => v.name)}
           suites={suites}
+          shared={shared}
+          onSharedChange={onChange}
           onState={(s) => void (editorState.current = s)}
           onClose={() => void leaveEditor()}
           onSaved={async (t) => {
@@ -420,13 +435,13 @@ export function TestsView(props: {
           <div className="text-xs text-muted-foreground">
             {placeText ? `${placeText} · ` : ''}
             {plural(t.steps.length, 'step')}
-            {checkCount(t) ? ` · ${plural(checkCount(t), 'check')}` : ''}
+            {checkCount(t, shared) ? ` · ${plural(checkCount(t, shared), 'check')}` : ''}
             {t.data ? ` · ${plural(t.data.rows.length, 'data row')}` : ''} · {browserLabel(t.browser)}
             {t.screen ? ` · ${screenLabel(t.screen)}` : ''} · {formatDate(t.createdAt)}
           </div>
           {match?.url && (
             <div className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
-              Starts at <span className="font-mono">{marked(searchedUrl(t))}</span>
+              Starts at <span className="font-mono">{marked(searchedUrl(t, shared))}</span>
             </div>
           )}
           {match && stepsShown && stepsShown.length > 0 && (
@@ -620,7 +635,7 @@ export function TestsView(props: {
   const matchOf = (t: TestCase): TestMatch | null => {
     const cached = searchCache.current.get(t)
     if (cached?.query === query) return cached.match
-    const match = searchTest(t, query)
+    const match = searchTest(t, query, shared)
     searchCache.current.set(t, { query, match })
     return match
   }

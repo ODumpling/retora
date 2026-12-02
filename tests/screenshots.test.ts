@@ -100,7 +100,7 @@ describe('ignored regions of a screenshot check', () => {
         { type: 'screenshot', selector: '#badge', baseline: 'b1', viewport: { width: 1280, height: 800, scale: 1 }, threshold: 0.01, ignore, at: 2 } as Step
       ]
     })
-    const shot = (ignore: unknown): Step => validateEdit(edit(ignore)).steps[1]
+    const shot = (ignore: unknown): Step => validateEdit(edit(ignore)).steps[1] as Step
     expect(shot([{ x: 1, y: 2, width: 3, height: 4 }])).toMatchObject({ ignore: [{ x: 1, y: 2, width: 3, height: 4 }] })
     expect(shot(undefined)).not.toHaveProperty('ignore')
     expect(shot([])).not.toHaveProperty('ignore')

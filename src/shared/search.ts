@@ -1,6 +1,7 @@
 import { PAGE, PAGE_URL } from './checks'
 import { describeStep, dialogMessage, oneLine, usesTabs } from './steps'
-import type { Locator, Step, TestCase } from './types'
+import { describeShared, typedSteps } from './sharedSteps'
+import type { Locator, SharedSteps, Step, TestCase } from './types'
 
 /** A step that matched a search: its index, how it reads in the step list, and, when the match isn't in that text, what matched. */
 export interface StepMatch {
@@ -64,9 +65,9 @@ function secretPattern(secret: string): string {
  * Masks the test's secrets (passwords typed in masked fills) wherever else they appear, such as in a URL a login
  * form sent them in, so search neither finds nor shows them. Null if the test has none.
  */
-function masker(test: TestCase): ((text: string) => string) | null {
+function masker(steps: Step[]): ((text: string) => string) | null {
   const secrets = new Set<string>()
-  for (const s of test.steps) {
+  for (const s of steps) {
     // However short: a PIN is a secret too. One of only spaces can't be told from the spaces around it.
     const value = s.type === 'fill' && s.secret ? s.value.trim() : ''
     if (value) secrets.add(value)
@@ -167,14 +168,24 @@ export function stepContent(step: Step): string[] {
 
 /**
  * Finds the query in a test's name, start URL or steps' content (see stepContent), ignoring case. Matching steps
- * read as they do in the step list. Null if nothing matched.
+ * read as they do in the step list. A use of `shared` steps matches by their name or their steps' content. Null if
+ * nothing matched.
  */
-export function searchTest(test: TestCase, query: string): TestMatch | null {
+export function searchTest(test: TestCase, query: string, shared: SharedSteps[] = []): TestMatch | null {
   const re = pattern(query)
   if (!re) return null
-  const mask = masker(test)
-  const tabs = usesTabs(test.steps)
+  const typed = typedSteps(test.steps, shared)
+  const mask = masker(typed)
+  const tabs = usesTabs(typed)
   const steps = test.steps.flatMap((original, index): StepMatch[] => {
+    if (original.type === 'shared') {
+      const used = shared.find((s) => s.id === original.sharedId)
+      if (!used) return []
+      const content = [used.name, ...used.steps.flatMap((s) => stepContent(mask ? maskStep(s, mask) : s))].filter((c) => re.test(c))
+      if (!content.length) return []
+      const text = describeShared(used.name)
+      return [re.test(used.name) ? { index, text } : { index, text, also: content[0] }]
+    }
     const step = mask ? maskStep(original, mask) : original
     const content = stepContent(step).filter((s) => re.test(s))
     if (!content.length) return []
@@ -192,8 +203,8 @@ export function searchTest(test: TestCase, query: string): TestMatch | null {
 }
 
 /** The start URL as search shows it, with the test's secrets masked. */
-export function searchedUrl(test: TestCase): string {
-  return masker(test)?.(test.startUrl) ?? test.startUrl
+export function searchedUrl(test: TestCase, shared: SharedSteps[] = []): string {
+  return masker(typedSteps(test.steps, shared))?.(test.startUrl) ?? test.startUrl
 }
 
 /** Splits text into the parts that match the query and those that don't, to highlight the matches. */

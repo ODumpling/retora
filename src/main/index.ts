@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { writeSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, SlackAlerts, SuiteRunDone, SuiteSchedule, TestEdit, TestPlace } from '../shared/types'
+import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, SlackAlerts, SuiteRunDone, SharedStepsEdit, SuiteSchedule, TestEdit, TestPlace } from '../shared/types'
 import { suiteRunResult } from '../shared/suiteRun'
 import { launchBrowser } from './browsers'
 import { parseCliArgs, runCli, type CliCommand } from './cli'
@@ -140,6 +140,10 @@ app.whenReady().then(() => {
   ipcMain.handle('tests:rename', (_e, req: { id: string; name: string }) => store.renameTest(req.id, req.name))
   ipcMain.handle('tests:tags', (_e, req: { id: string; tags: string[] }) => store.setTags(req.id, req.tags))
   ipcMain.handle('tests:update', (_e, id: string, edit: TestEdit) => controller.updateTest(id, edit))
+  ipcMain.handle('shared:list', () => store.listShared())
+  ipcMain.handle('shared:damaged', () => store.damagedShared())
+  ipcMain.handle('shared:save', (_e, edit: SharedStepsEdit) => controller.saveShared(edit))
+  ipcMain.handle('shared:delete', (_e, id: string) => store.deleteShared(id))
   ipcMain.handle('tests:update-selectors', (_e, req: { id: string; shown: { stepIndex: number; selector: string }[] }) =>
     store.updateSelectors(req.id, req.shown)
   )
@@ -309,6 +313,7 @@ async function runFromCommandLine(cmd: CliCommand, store: Store): Promise<void> 
   const code = await runCli(cmd, {
     listTests: () => store.listTests(),
     listSuites: () => store.listSuites(),
+    listShared: () => store.listShared(),
     replayTest: (id, environmentId) => controller.replayTest(id, { environmentId }),
     alertSuiteRun: (run) => controller.alertSuiteRun(run),
     reportPath: (id) => store.reportHtmlPath(id),

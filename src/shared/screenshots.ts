@@ -7,7 +7,7 @@
  */
 
 import { PAGE, targetName } from './checks'
-import type { ScreenshotResult, ShotRegion, Step } from './types'
+import type { ScreenshotResult, ShotRegion, Step, TestStep } from './types'
 
 export type ShotStep = Extract<Step, { type: 'screenshot' }>
 
@@ -80,4 +80,4 @@ export function validThreshold(v: unknown): number {
 export const isBaselineId = (id: unknown): id is string => typeof id === 'string' && /^[\w-]{1,100}$/.test(id)
 
 /** Ids of the baseline pictures the steps use. */
-export const baselineIds = (steps: Step[]): string[] => steps.flatMap((s) => (s.type === 'screenshot' ? [s.baseline] : []))
+export const baselineIds = (steps: TestStep[]): string[] => steps.flatMap((s) => (s.type === 'screenshot' ? [s.baseline] : []))

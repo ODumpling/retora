@@ -43,6 +43,9 @@ import type {
   RecordStartRequest,
   ReplayResult,
   RowResult,
+  RunnableTest,
+  SharedSteps,
+  SharedStepsEdit,
   QueryResult,
   Report,
   RequestResult,
@@ -57,6 +60,8 @@ import type {
   TestCase,
   TestEdit,
   TestEnvironment,
+  TestStep,
+  UseSharedStep,
   TestPlace,
   TestSuite,
   ShotImages,
@@ -68,6 +73,7 @@ import type {
 import { isBaselineId, validRegions, validThreshold } from '../shared/screenshots'
 import { pngSize, viewportOf } from './screenshot'
 import { cleanLocators } from '../shared/locators'
+import { findShared, resultForTest, runnableTest, sharedIds, typedSteps, usesAnyShared, usesShared, type StepOrigin } from '../shared/sharedSteps'
 import { scrollOffset } from '../shared/scroll'
 import { parallelOf, runPool, SCHEDULED_RUN_BUSY, suiteTests } from '../shared/suiteRun'
 import { safeFileName } from '../shared/uploads'
@@ -708,7 +714,7 @@ export class Controller {
     qaNote: string,
     saveTest: boolean
   ): Promise<RecordFinishResult> {
-    let test: TestCase | undefined
+    let test: RunnableTest | undefined
     if (verdict === 'pass' || saveTest) {
       const id = (a.testId ??= Store.newId())
       const kept = await this.keepUploads(id, a.recorder)
@@ -799,7 +805,45 @@ export class Controller {
     // Typed text and checks may use the suite's variables.
     const variables = (saved && (await this.suiteOf(saved))?.variables) ?? []
     // A screenshot check keeps the baseline, page size and scroll position it was recorded with (see Store.editTest).
-    return this.store.editTest(id, validateEdit(edit, dialect, variables.map((v) => v.name)))
+    // Shared steps it uses are checked in its place.
+    const uses = Array.isArray(edit.steps) && usesAnyShared(edit.steps)
+    const shared = uses ? await this.store.listShared(true, sharedIds(edit.steps)) : []
+    const names = variables.map((v) => v.name)
+    // Checked again in the store's queue against the shared steps as they are then, as they may change or go meanwhile.
+    const database = !!saved?.capture.database
+    return this.store.editTest(id, validateEdit(edit, dialect, names, shared, database), uses ? (now) => void validateEdit(edit, dialect, names, now, database) : undefined)
+  }
+
+  /**
+   * Creates shared steps, or changes them and so every test that uses them. Refuses a change that would break one
+   * of those tests, such as dropping a value a later check uses.
+   */
+  async saveShared(edit: SharedStepsEdit): Promise<SharedSteps> {
+    const steps = validateSharedSteps(edit?.steps)
+    const id = typeof edit?.id === 'string' ? edit.id : undefined
+    // New shared steps come from a test's steps; a password this computer's keychain doesn't have would be saved empty.
+    const empty = id === undefined ? steps.findIndex((s) => s.type === 'fill' && s.secret && !s.value) : -1
+    if (empty !== -1) throw new Error(`Step ${empty + 1} types a password this computer doesn’t have. Type it again in the test’s editor, then save the steps as shared.`)
+    // The tests' suites, to check each with its suite's variables.
+    const suites = id === undefined ? [] : await this.store.listSuites()
+    return this.store.saveShared({ id, name: String(edit?.name ?? ''), steps }, (users, all, before) => {
+      for (const t of users) {
+        const suite = suites.find((s) => (t.suiteId !== undefined ? s.id === t.suiteId : s.groups.some((g) => g.id === t.groupId)))
+        const check = (shared: SharedSteps[]): void =>
+          void validateEdit(t, t.capture.database?.kind, (suite?.variables ?? []).map((v) => v.name), shared, !!t.capture.database)
+        // A test that doesn't pass the check as it is (say, a suite variable it uses was deleted) isn't this change's doing.
+        try {
+          check(before)
+        } catch {
+          continue
+        }
+        try {
+          check(all)
+        } catch (err) {
+          throw new Error(`That would break the test “${t.name}”: ${(err as Error).message}`)
+        }
+      }
+    })
   }
 
   /**
@@ -929,17 +973,13 @@ export class Controller {
     this.replays++
     this.watching = visible
     try {
-      const saved = await this.store.getTest(id)
-      const missing = missingSecrets(saved)
-      if (missing.length) {
-        const list = missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}` : missing[0]
-        throw new Error(
-          `${list[0].toUpperCase()}${list.slice(1)} ${missing.length > 1 ? 'aren’t' : 'isn’t'} in this computer’s keychain (the test was saved on another). ` +
-            'Type the password again in the test’s editor; for a database, record the test again.'
-        )
-      }
-      const suite = await this.suiteOf(saved)
-      const environment = environmentId ? findEnvironment(saved, suite, environmentId) : undefined
+      const own = await this.store.getTest(id)
+      // Shared steps the test uses run in its place, as they are now.
+      const shared = usesAnyShared(own.steps) ? await this.store.listShared(true, sharedIds(own.steps)) : []
+      const { test: saved, from } = runnableTest(own, shared)
+      requireSecrets(own, shared)
+      const suite = await this.suiteOf(own)
+      const environment = environmentId ? findEnvironment(own, suite, environmentId) : undefined
       // Mocks as replay reads them, so a hand-written one with a bad URL is left out rather than stop the move.
       const mocks = saved.mocks && normalizedMocks(saved.mocks)
       const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl, mocks) } : saved
@@ -947,7 +987,7 @@ export class Controller {
       // The suite's variables at their values for the environment, or the recorded site.
       const vars = suiteValues(suite?.variables, environment?.id)
       let result: ReplayResult
-      if (!test.data) result = await this.runReplay(test, environment, visible, retry, vars)
+      if (!test.data) result = resultForTest(await this.runReplay(test, environment, visible, retry, vars, undefined, {}, from), from)
       else {
         // Once per row, each in a fresh browser, every row run even after one fails. A row's value wins over a suite variable.
         const rows: RowResult[] = []
@@ -957,7 +997,8 @@ export class Controller {
           const row: DataRow = { row: i + 1, of: test.data.rows.length, file: test.data.file, values }
           const started = Date.now()
           const ran: { noState?: boolean } = {}
-          const r = await this.runReplay(test, environment, visible, retry, { ...vars, ...values }, row, ran)
+          // Told in the test's own steps, as each row's result is kept and shown.
+          const r = resultForTest(await this.runReplay(test, environment, visible, retry, { ...vars, ...values }, row, ran, from), from)
           // A saved state missing fails every row the same way: the replay fails once, with the first row's result and
           // report. Other failures, even before a step (a browser that closed as it started, say), are that row's.
           if (i === 0 && !r.ok && ran.noState) {
@@ -970,7 +1011,7 @@ export class Controller {
       }
       const replay: PastReplay = { ...result, ...(environment ? { env: environment.name } : {}), at: Date.now() }
       // Added to the test's history. A result that can't be kept still shows until the app restarts.
-      await this.store.saveReplay(id, saved, replay).catch(() => undefined)
+      await this.store.saveReplay(id, saved, replay, own.steps).catch(() => undefined)
       return result
     } finally {
       this.replays--
@@ -978,16 +1019,21 @@ export class Controller {
     }
   }
 
-  /** Replays the test, already pointed at the environment if any. A pass that needed retries also gets a report. */
+  /**
+   * Replays the test, with the shared steps it uses in place and already pointed at the environment if any. A pass that
+   * needed retries also gets a report. Its result and report number the steps as run; progress is told in the test's own
+   * steps, which `from` maps them to.
+   */
   private async runReplay(
-    test: TestCase,
+    test: RunnableTest,
     environment: TestEnvironment | undefined,
     visible: boolean,
     retryFailedSteps: boolean,
     vars: Vars,
     row?: DataRow,
     /** Set when the saved state the test starts from is missing, which fails any run of it the same way. */
-    ran: { noState?: boolean } = {}
+    ran: { noState?: boolean } = {},
+    from?: StepOrigin[]
   ): Promise<ReplayResult> {
     const id = test.id
     // Made once as the run starts, so a check later in the run sees the value typed earlier.
@@ -1105,7 +1151,8 @@ export class Controller {
         onStep: (index) => {
           startedAt[index] = Date.now()
           screencast?.pin()
-          this.emit('replay:progress', { testId: id, index, total: test.steps.length, ...(row ? { row: row.row, rows: row.of } : {}) })
+          const at = from ? { index: from[index]?.index ?? index, total: (from.at(-1)?.index ?? -1) + 1 } : { index, total: test.steps.length }
+          this.emit('replay:progress', { testId: id, ...at, ...(row ? { row: row.row, rows: row.of } : {}) })
         },
         onOutcome: (index, outcome) => (outcomes[index] = outcome),
         onRetry: (index, error) => {
@@ -1163,6 +1210,9 @@ export class Controller {
     const suite = (await this.store.listSuites()).find((s) => s.id === run.suiteId)
     if (!suite?.slack) return false
     const tests = new Map((await this.store.listTests()).map((t) => [t.id, t]))
+    // Passwords typed in shared steps a test uses are masked as its own are.
+    const used = [...tests.values()].flatMap((t) => sharedIds(t.steps))
+    const shared = used.length ? await this.store.listShared(false, used).catch(() => []) : []
     const given = Array.isArray(run.results) ? run.results : []
     // A test deleted during the run didn't fail (its error would only say the file is gone), and isn't counted.
     const results = given.filter((r) => tests.has(r.testId))
@@ -1174,7 +1224,7 @@ export class Controller {
           test: tests.get(r.testId)!.name,
           failedStepIndex: typeof r.failedStepIndex === 'number' ? r.failedStepIndex : undefined,
           // Replay errors are masked already; this covers any other error the window sends, as Slack keeps what it's sent.
-          error: typeof r.error === 'string' ? maskTypedPasswords(r.error, tests.get(r.testId)!.steps) : undefined,
+          error: typeof r.error === 'string' ? maskTypedPasswords(r.error, typedSteps(tests.get(r.testId)!.steps, shared)) : undefined,
           report: r.reportId ? await this.store.reportName(r.reportId) : undefined
         }))
     )
@@ -1212,24 +1262,37 @@ export class Controller {
    */
   async exportTest(id: string, lang: ScriptLanguage): Promise<{ fileName: string; content: string }> {
     if (!isScriptLanguage(lang)) throw new Error('Pick Node.js, Python or .NET.')
-    const test = await this.store.getTest(id)
-    const suite = await this.suiteOf(test)
+    const own = await this.store.getTest(id)
+    const suite = await this.suiteOf(own)
+    // Shared steps the test uses are written out in its place, as replay runs them.
+    const shared = usesAnyShared(own.steps) ? await this.store.listShared(true, sharedIds(own.steps)) : []
+    const { test, from } = runnableTest(own, shared)
+    requireSecrets(own, shared)
     const files = new Map<string, Buffer>()
     for (const [i, step] of test.steps.entries()) {
       if (step.type !== 'upload') continue
       for (const f of step.files) {
         const content = f.sha256 ? await this.store.readUpload(test.id, f) : undefined
-        if (!content) throw new Error(`Step ${i + 1}: no copy of “${f.name}” is kept with the test. Choose the file again in the test editor, then export.`)
+        // Numbered as the test's own steps: shared steps don't upload files.
+        if (!content) throw new Error(`Step ${from[i].index + 1}: no copy of “${f.name}” is kept with the test. Choose the file again in the test editor, then export.`)
         files.set(f.sha256!, content)
       }
     }
-    return {
-      fileName: scriptFileName(test.name, lang),
-      content: exportScript(test, lang, {
+    let content: string
+    try {
+      content = exportScript(test, lang, {
         files,
         ...(suite ? { suite: { name: suite.name, environments: suite.environments ?? [], variables: suite.variables ?? [] } } : {})
       })
+    } catch (err) {
+      // A step it can't export is named as the test numbers it, and as its shared steps do.
+      const m = /^Step (\d+)\b/.exec((err as Error).message)
+      const at = m ? from[Number(m[1]) - 1] : undefined
+      if (!m || !at) throw err
+      const where = at.shared ? ` (step ${at.shared.index + 1} of the shared steps “${at.shared.name}”)` : ''
+      throw new Error(`Step ${at.index + 1}${where}${(err as Error).message.slice(m[0].length)}`)
     }
+    return { fileName: scriptFileName(test.name, lang), content }
   }
 
   /** The suite the test is in, if it still exists. */
@@ -1360,13 +1423,13 @@ export class Controller {
 }
 
 /** Replaces the test's typed passwords in text such as an error, also as a check reads them back (whitespace collapsed). */
-export function maskTypedPasswords(text: string, steps: Step[]): string {
+export function maskTypedPasswords(text: string, steps: TestStep[]): string {
   const secrets = steps.flatMap((s) => (s.type === 'fill' && s.secret ? [s, { ...s, value: normalizeText(s.value) }] : []))
   return maskSecrets(text, secrets)
 }
 
 /** Replaces typed password values in a request body (raw, form-encoded or JSON-escaped). */
-export function maskSecrets(body: string, steps: Step[]): string {
+export function maskSecrets(body: string, steps: TestStep[]): string {
   const forms = new Set<string>()
   for (const s of steps) {
     if (s.type !== 'fill' || !s.secret || !s.value) continue
@@ -1419,12 +1482,15 @@ const DIALOG_KINDS = ['alert', 'confirm', 'prompt'] as const
 /**
  * Checks an edited test and keeps only the fields each step type has. The first step opens the start URL;
  * typed text and checks use only the suite's `variables`, the columns of the test's data, values captured before them
- * and generated values.
+ * and generated values. A step may use a set of `shared` steps, which are checked in its place.
  */
 export function validateEdit(
   edit: TestEdit,
   dialect: SqlDialect = 'postgres',
-  variables: string[] = []
+  variables: string[] = [],
+  shared: SharedSteps[] = [],
+  /** Whether the test has a database connection, which database checks in shared steps it uses need. */
+  database = true
 ): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'screen' | 'steps' | 'noConsoleErrors' | 'startState' | 'data' | 'mocks'> {
   const name = String(edit.name ?? '').trim()
   if (!name) throw new Error('Give the test a name.')
@@ -1437,185 +1503,19 @@ export function validateEdit(
     throw new Error('The first step must open the start URL.')
   }
   const captured = new Set<string>()
-  /** Screenshot checks' baselines, with the step that has each: a picture is one check's. */
-  const baselines = new Map<string, number>()
-  const steps = edit.steps.map((raw, i): Step => {
+  const ctx: StepContext = { startUrl, dialect, variables, columns, captured, baselines: new Map() }
+  const steps = edit.steps.map((raw, i): TestStep => {
     const n = i + 1
-    const at = Number(raw.at) || 0
-    const selector = (): string => {
-      const v = 'selector' in raw ? String(raw.selector ?? '') : ''
-      if (!v.trim()) throw new Error(`Step ${n} needs a selector.`)
-      return v
+    if (raw.type !== 'shared' || i === 0) return validateStep(raw as Step, i === 0, n, ctx)
+    // Shared steps are checked in place, as they run: their captures count for later steps, and their `{{name}}`s must be
+    // this test's suite variables, columns of its data, or captured before them.
+    const used = findShared(shared, String(raw.sharedId ?? ''), i)
+    for (const [j, step] of used.steps.entries()) {
+      const where = `${n} (step ${j + 1} of the shared steps “${used.name}”)`
+      if (step.type === 'query' && !database) throw new Error(`Step ${where} checks the database, and this test has no database connection.`)
+      validateStep(step, false, where, ctx)
     }
-    const wait = stepWait(raw.waitMs, n)
-    const fallbacks = located(raw)
-    /** Throws if the step uses a `{{name}}` that's neither a suite variable, captured before it, nor generated. */
-    const requireKnown = (names: string[], verb: 'types' | 'checks'): void => {
-      const random = names.filter(isUnknownRandom)
-      if (random.length) {
-        const literally = verb === 'types' ? ` To type it as it is, write \\{{${random[0]}}}.` : ''
-        throw new Error(`Step ${n}: ${unknownRandomText(random)}${literally}`)
-      }
-      const missing = names.filter((v) => !captured.has(v) && !variables.includes(v) && !columns.includes(v) && !generatedKind(v))
-      if (missing.length) {
-        const what =
-          missing.length === 1
-            ? `which isn’t a suite variable${data ? ', a column of the test’s data' : ''} or captured before it`
-            : `which aren’t suite variables${data ? ', columns of the test’s data' : ''} or captured before it`
-        const literally = verb === 'types' ? ` To type it as it is, write \\{{${missing[0]}}}.` : ''
-        throw new Error(`Step ${n} ${verb} ${missing.map((v) => `{{${v}}}`).join(', ')}, ${what}.${literally}`)
-      }
-    }
-    const fields = ((): Step => {
-      switch (raw.type) {
-        case 'navigate':
-          if (i === 0) return { type: 'navigate', url: startUrl, at }
-          try {
-            return { type: 'navigate', url: normalizeUrl(String(raw.url ?? '')), at }
-          } catch (err) {
-            throw new Error(`Step ${n}: ${(err as Error).message}`)
-          }
-        case 'click':
-        case 'hover': {
-          const text = typeof raw.text === 'string' && raw.text ? { text: raw.text } : {}
-          if (raw.type === 'click') return { type: 'click', selector: selector(), ...text, at, ...fallbacks }
-          const point = cleanBoxPoint(raw.point)
-          return { type: 'hover', selector: selector(), ...text, ...(point ? { point } : {}), at, ...fallbacks }
-        }
-        case 'fill': {
-          const value = String(raw.value ?? '')
-          // A typed password is typed as it is.
-          if (!raw.secret) requireKnown(referencedNames(value), 'types')
-          return { type: 'fill', selector: selector(), value, ...(raw.secret ? { secret: true } : {}), at, ...fallbacks }
-        }
-        case 'select':
-          return { type: 'select', selector: selector(), value: String(raw.value ?? ''), at, ...fallbacks }
-        case 'press':
-          return { type: 'press', selector: selector(), key: 'Enter', at, ...fallbacks }
-        case 'upload': {
-          if (!Array.isArray(raw.files) || raw.files.length === 0) throw new Error(`Step ${n}: choose a file to upload.`)
-          const files = raw.files.map((f): UploadFile => {
-            const sha256 = typeof f?.sha256 === 'string' && /^[0-9a-f]{64}$/.test(f.sha256) ? { sha256: f.sha256 } : {}
-            return { name: safeFileName(String(f?.name ?? '')), type: String(f?.type ?? ''), size: Number(f?.size) || 0, ...sha256 }
-          })
-          return { type: 'upload', selector: selector(), files, ...(raw.multiple === true ? { multiple: true } : {}), at, ...fallbacks }
-        }
-        case 'drag': {
-          const target = String(raw.target ?? '')
-          if (!target.trim()) throw new Error(`Step ${n} needs a selector to drag onto.`)
-          const text = (key: 'text' | 'targetText') => (typeof raw[key] === 'string' && raw[key] ? { [key]: raw[key] } : {})
-          const point = (key: 'sourceAt' | 'targetAt') => {
-            const p = cleanBoxPoint(raw[key])
-            return p ? { [key]: p } : {}
-          }
-          const targetFallbacks = cleanLocators(raw.targetFallbacks)
-          return {
-            type: 'drag',
-            selector: selector(),
-            target,
-            ...text('text'),
-            ...text('targetText'),
-            ...point('sourceAt'),
-            ...point('targetAt'),
-            ...(targetFallbacks ? { targetFallbacks } : {}),
-            at,
-            ...fallbacks
-          }
-        }
-        case 'scroll': {
-          const offset = (v: unknown, label: string): number => {
-            const px = scrollOffset(v)
-            if (px === null) throw new Error(`Step ${n}: enter how far ${label} to scroll, in pixels.`)
-            return px
-          }
-          return { type: 'scroll', selector: selector(), x: offset(raw.x, 'across'), y: offset(raw.y, 'down'), at, ...fallbacks }
-        }
-        case 'capture': {
-          const name = String(raw.name ?? '').trim()
-          if (!isValidName(name)) throw new Error(`Step ${n}: name the value with letters, digits, _ or -, starting with a letter.`)
-          if (captured.has(name)) throw new Error(`Step ${n}: a value is already captured as {{${name}}}.`)
-          captured.add(name)
-          return { type: 'capture', selector: selector(), name, value: String(raw.value ?? ''), at, ...fallbacks }
-        }
-        case 'check': {
-          const uncaptured = (expected: string): void => requireKnown(referencedNames(expected), 'checks')
-          if (isStateMatch(raw.match)) {
-            if (selector() === PAGE_URL) throw new Error(`Step ${n}: the URL has no state to check; check its text instead.`)
-            let state: ReturnType<typeof stateCheckFields>
-            try {
-              state = stateCheckFields(raw.match, raw.expected, raw.attribute)
-            } catch (err) {
-              const m = (err as Error).message
-              throw new Error(`Step ${n}: ${m[0].toLowerCase()}${m.slice(1)}`)
-            }
-            uncaptured(state.expected)
-            return { type: 'check', selector: selector(), ...state, at, ...(raw.match === 'count' ? {} : fallbacks) }
-          }
-          const expected = normalizeText(String(raw.expected ?? ''))
-          if (!expected) throw new Error(`Step ${n}: enter what the page must show.`)
-          uncaptured(expected)
-          if (!TEXT_MATCHES.includes(raw.match)) throw new Error(`Step ${n}: pick how the text must match.`)
-          return { type: 'check', selector: selector(), expected, match: raw.match, at, ...fallbacks }
-        }
-        case 'request':
-          try {
-            return { type: 'request', ...requestFields(raw), at }
-          } catch (err) {
-            throw new Error(`Step ${n}: ${(err as Error).message}`)
-          }
-        case 'query': {
-          let fields: ReturnType<typeof queryFields>
-          try {
-            fields = queryFields(raw, dialect)
-          } catch (err) {
-            throw new Error(`Step ${n}: ${(err as Error).message}`)
-          }
-          requireKnown(queryStepNames(fields, dialect), 'checks')
-          return { type: 'query', ...fields, at }
-        }
-        case 'screenshot': {
-          if (!isBaselineId(raw.baseline)) throw new Error(`Step ${n} has no baseline picture.`)
-          if (baselines.has(raw.baseline)) throw new Error(`Step ${n} has the same baseline picture as step ${baselines.get(raw.baseline)! + 1}.`)
-          baselines.set(raw.baseline, i)
-          let threshold: number
-          let ignore: ShotRegion[]
-          try {
-            threshold = validThreshold(raw.threshold)
-            ignore = validRegions(raw.ignore)
-          } catch (err) {
-            throw new Error(`Step ${n}: ${(err as Error).message}`)
-          }
-          const viewport = shotViewport(raw.viewport)
-          if (!viewport) throw new Error(`Step ${n} has no page size for its picture.`)
-          const scroll = scrollPoint(raw.scroll)
-          return {
-            type: 'screenshot',
-            selector: selector(),
-            baseline: raw.baseline,
-            viewport,
-            ...(scroll ? { scroll } : {}),
-            threshold,
-            ...(ignore.length ? { ignore } : {}),
-            at,
-            ...fallbacks
-          }
-        }
-        case 'dialog': {
-          if (!DIALOG_KINDS.includes(raw.dialog)) throw new Error(`Step ${n} has an unknown kind of dialog.`)
-          const accept = raw.dialog === 'alert' || !!raw.accept
-          const text = raw.dialog === 'prompt' && accept ? { text: String(raw.text ?? '') } : {}
-          return { type: 'dialog', dialog: raw.dialog, message: String(raw.message ?? ''), accept, ...text, at }
-        }
-        default:
-          throw new Error(`Step ${n} has an unknown type.`)
-      }
-    })()
-    // The tab is kept as it was; the first step opens the first tab, and network and database checks aren't in one.
-    const tab = i > 0 && runsInTab(fields) ? tabField(validTab(raw.tab)) : {}
-    // A step on an element stays in the iframe it's in.
-    // (A drag is replayed in the page itself.)
-    const frame = 'selector' in fields && fields.type !== 'drag' ? inFrame(raw.frame) : {}
-    return wait === undefined ? { ...fields, ...frame, ...tab } : { ...fields, ...frame, ...tab, waitMs: wait }
+    return { type: 'shared', sharedId: used.id, at: Number(raw.at) || 0 }
   })
   const mocks = validateMocks(edit.mocks ?? [])
   const startState = typeof edit.startState === 'string' ? edit.startState.trim() : ''
@@ -1633,8 +1533,256 @@ export function validateEdit(
   }
 }
 
+/**
+ * Checks shared steps as edited, on their own: each test that uses them is checked with them in place, so here a
+ * `{{name}}` can be anything a test may give it. They don't use other shared steps, and don't upload files, as a test
+ * keeps the files it uploads.
+ */
+export function validateSharedSteps(raw: unknown): Step[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw new Error('Shared steps need at least one step.')
+  const ctx: StepContext = { dialect: 'postgres', variables: [], columns: [], captured: new Set(), lenient: true }
+  return raw.map((step: Step | UseSharedStep, i) => {
+    const n = i + 1
+    if (step?.type === 'shared') throw new Error(`Step ${n}: shared steps can’t use other shared steps.`)
+    if (step?.type === 'upload') throw new Error(`Step ${n}: shared steps can’t upload files. Keep upload steps in the tests.`)
+    // A test keeps its screenshot checks' baselines.
+    if (step?.type === 'screenshot') throw new Error(`Step ${n}: shared steps can’t check screenshots. Keep screenshot checks in the tests.`)
+    // A database check's query is read as its test's SQL; checked as either here, and as its test's when used.
+    if (step?.type === 'query') {
+      try {
+        return validateStep(step, false, n, ctx)
+      } catch {
+        return validateStep(step, false, n, { ...ctx, dialect: 'mysql' })
+      }
+    }
+    return validateStep(step, false, n, ctx)
+  })
+}
+
+/**
+ * Throws if a password typed in the test, or in shared steps it uses, isn't in this computer's keychain (the test or
+ * shared steps were saved on another), or its database connection string isn't.
+ */
+function requireSecrets(test: TestCase, shared: SharedSteps[]): void {
+  const sentence = (missing: string[]): string => {
+    const list = missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}` : missing[0]
+    return `${list[0].toUpperCase()}${list.slice(1)} ${missing.length > 1 ? 'aren’t' : 'isn’t'} in this computer’s keychain`
+  }
+  const missing = missingSecrets(test)
+  if (missing.length) {
+    throw new Error(`${sentence(missing)} (the test was saved on another). Type the password again in the test’s editor; for a database, record the test again.`)
+  }
+  const inShared = shared
+    .filter((s) => usesShared(test.steps, s.id))
+    .flatMap((s) =>
+      missingSecrets({ steps: s.steps, capture: { network: false, database: null } } as unknown as RunnableTest).map((m) => `${m} of the shared steps “${s.name}”`)
+    )
+  if (inShared.length) {
+    throw new Error(`${sentence(inShared)} (the shared steps were saved on another). Type the password again on the Shared steps tab.`)
+  }
+}
+
+/** What checking a step needs to know about the test, or shared steps, it's in. */
+interface StepContext {
+  /** The test's start URL, which its first step opens; missing for shared steps. */
+  startUrl?: string
+  dialect: SqlDialect
+  /** Suite variables and data columns the steps may use as `{{name}}`. */
+  variables: string[]
+  columns: string[]
+  /** Names captured so far; a capture adds its own. */
+  captured: Set<string>
+  /** Allow any `{{name}}`, for shared steps checked on their own: each test that uses them is checked with them in place. */
+  lenient?: boolean
+  /** Screenshot checks' baselines so far, with the step that has each: a picture is one check's. */
+  baselines?: Map<string, number | string>
+}
+
+/**
+ * Checks one step and keeps only the fields its type has. `n` names it in errors, such as 3 or “3 (step 1 of …)”;
+ * `first`: the step that opens the start URL.
+ */
+function validateStep(raw: Step, first: boolean, n: number | string, ctx: StepContext): Step {
+  const { captured } = ctx
+  const at = Number(raw.at) || 0
+  const selector = (): string => {
+    const v = 'selector' in raw ? String(raw.selector ?? '') : ''
+    if (!v.trim()) throw new Error(`Step ${n} needs a selector.`)
+    return v
+  }
+  const wait = stepWait(raw.waitMs, n)
+  const fallbacks = located(raw)
+  /** Throws if the step uses a `{{name}}` that's neither a suite variable, captured before it, nor generated. */
+  const requireKnown = (names: string[], verb: 'types' | 'checks'): void => {
+    const random = names.filter(isUnknownRandom)
+    if (random.length) {
+      const literally = verb === 'types' ? ` To type it as it is, write \\{{${random[0]}}}.` : ''
+      throw new Error(`Step ${n}: ${unknownRandomText(random)}${literally}`)
+    }
+    const missing = names.filter((v) => !captured.has(v) && !ctx.variables.includes(v) && !ctx.columns.includes(v) && !generatedKind(v) && !ctx.lenient)
+    if (missing.length) {
+      const what =
+        missing.length === 1
+          ? `which isn’t a suite variable${ctx.columns.length ? ', a column of the test’s data' : ''} or captured before it`
+          : `which aren’t suite variables${ctx.columns.length ? ', columns of the test’s data' : ''} or captured before it`
+      const literally = verb === 'types' ? ` To type it as it is, write \\{{${missing[0]}}}.` : ''
+      throw new Error(`Step ${n} ${verb} ${missing.map((v) => `{{${v}}}`).join(', ')}, ${what}.${literally}`)
+    }
+  }
+  const fields = ((): Step => {
+    switch (raw.type) {
+      case 'navigate':
+        if (first && ctx.startUrl) return { type: 'navigate', url: ctx.startUrl, at }
+        try {
+          return { type: 'navigate', url: normalizeUrl(String(raw.url ?? '')), at }
+        } catch (err) {
+          throw new Error(`Step ${n}: ${(err as Error).message}`)
+        }
+      case 'click':
+      case 'hover': {
+        const text = typeof raw.text === 'string' && raw.text ? { text: raw.text } : {}
+        if (raw.type === 'click') return { type: 'click', selector: selector(), ...text, at, ...fallbacks }
+        const point = cleanBoxPoint(raw.point)
+        return { type: 'hover', selector: selector(), ...text, ...(point ? { point } : {}), at, ...fallbacks }
+      }
+      case 'fill': {
+        const value = String(raw.value ?? '')
+        // A typed password is typed as it is.
+        if (!raw.secret) requireKnown(referencedNames(value), 'types')
+        return { type: 'fill', selector: selector(), value, ...(raw.secret ? { secret: true } : {}), at, ...fallbacks }
+      }
+      case 'select':
+        return { type: 'select', selector: selector(), value: String(raw.value ?? ''), at, ...fallbacks }
+      case 'press':
+        return { type: 'press', selector: selector(), key: 'Enter', at, ...fallbacks }
+      case 'upload': {
+        if (!Array.isArray(raw.files) || raw.files.length === 0) throw new Error(`Step ${n}: choose a file to upload.`)
+        const files = raw.files.map((f): UploadFile => {
+          const sha256 = typeof f?.sha256 === 'string' && /^[0-9a-f]{64}$/.test(f.sha256) ? { sha256: f.sha256 } : {}
+          return { name: safeFileName(String(f?.name ?? '')), type: String(f?.type ?? ''), size: Number(f?.size) || 0, ...sha256 }
+        })
+        return { type: 'upload', selector: selector(), files, ...(raw.multiple === true ? { multiple: true } : {}), at, ...fallbacks }
+      }
+      case 'drag': {
+        const target = String(raw.target ?? '')
+        if (!target.trim()) throw new Error(`Step ${n} needs a selector to drag onto.`)
+        const text = (key: 'text' | 'targetText') => (typeof raw[key] === 'string' && raw[key] ? { [key]: raw[key] } : {})
+        const point = (key: 'sourceAt' | 'targetAt') => {
+          const p = cleanBoxPoint(raw[key])
+          return p ? { [key]: p } : {}
+        }
+        const targetFallbacks = cleanLocators(raw.targetFallbacks)
+        return {
+          type: 'drag',
+          selector: selector(),
+          target,
+          ...text('text'),
+          ...text('targetText'),
+          ...point('sourceAt'),
+          ...point('targetAt'),
+          ...(targetFallbacks ? { targetFallbacks } : {}),
+          at,
+          ...fallbacks
+        }
+      }
+      case 'scroll': {
+        const offset = (v: unknown, label: string): number => {
+          const px = scrollOffset(v)
+          if (px === null) throw new Error(`Step ${n}: enter how far ${label} to scroll, in pixels.`)
+          return px
+        }
+        return { type: 'scroll', selector: selector(), x: offset(raw.x, 'across'), y: offset(raw.y, 'down'), at, ...fallbacks }
+      }
+      case 'capture': {
+        const name = String(raw.name ?? '').trim()
+        if (!isValidName(name)) throw new Error(`Step ${n}: name the value with letters, digits, _ or -, starting with a letter.`)
+        if (captured.has(name)) throw new Error(`Step ${n}: a value is already captured as {{${name}}}.`)
+        captured.add(name)
+        return { type: 'capture', selector: selector(), name, value: String(raw.value ?? ''), at, ...fallbacks }
+      }
+      case 'check': {
+        const uncaptured = (expected: string): void => requireKnown(referencedNames(expected), 'checks')
+        if (isStateMatch(raw.match)) {
+          if (selector() === PAGE_URL) throw new Error(`Step ${n}: the URL has no state to check; check its text instead.`)
+          let state: ReturnType<typeof stateCheckFields>
+          try {
+            state = stateCheckFields(raw.match, raw.expected, raw.attribute)
+          } catch (err) {
+            const m = (err as Error).message
+            throw new Error(`Step ${n}: ${m[0].toLowerCase()}${m.slice(1)}`)
+          }
+          uncaptured(state.expected)
+          return { type: 'check', selector: selector(), ...state, at, ...(raw.match === 'count' ? {} : fallbacks) }
+        }
+        const expected = normalizeText(String(raw.expected ?? ''))
+        if (!expected) throw new Error(`Step ${n}: enter what the page must show.`)
+        uncaptured(expected)
+        if (!TEXT_MATCHES.includes(raw.match)) throw new Error(`Step ${n}: pick how the text must match.`)
+        return { type: 'check', selector: selector(), expected, match: raw.match, at, ...fallbacks }
+      }
+      case 'request':
+        try {
+          return { type: 'request', ...requestFields(raw), at }
+        } catch (err) {
+          throw new Error(`Step ${n}: ${(err as Error).message}`)
+        }
+      case 'query': {
+        let fields: ReturnType<typeof queryFields>
+        try {
+          fields = queryFields(raw, ctx.dialect)
+        } catch (err) {
+          throw new Error(`Step ${n}: ${(err as Error).message}`)
+        }
+        requireKnown(queryStepNames(fields, ctx.dialect), 'checks')
+        return { type: 'query', ...fields, at }
+      }
+      case 'screenshot': {
+        if (!isBaselineId(raw.baseline)) throw new Error(`Step ${n} has no baseline picture.`)
+        if (ctx.baselines?.has(raw.baseline)) throw new Error(`Step ${n} has the same baseline picture as step ${ctx.baselines.get(raw.baseline)}.`)
+        ctx.baselines?.set(raw.baseline, n)
+        let threshold: number
+        let ignore: ShotRegion[]
+        try {
+          threshold = validThreshold(raw.threshold)
+          ignore = validRegions(raw.ignore)
+        } catch (err) {
+          throw new Error(`Step ${n}: ${(err as Error).message}`)
+        }
+        const viewport = shotViewport(raw.viewport)
+        if (!viewport) throw new Error(`Step ${n} has no page size for its picture.`)
+        const scroll = scrollPoint(raw.scroll)
+        return {
+          type: 'screenshot',
+          selector: selector(),
+          baseline: raw.baseline,
+          viewport,
+          ...(scroll ? { scroll } : {}),
+          threshold,
+          ...(ignore.length ? { ignore } : {}),
+          at,
+          ...fallbacks
+        }
+      }
+      case 'dialog': {
+        if (!DIALOG_KINDS.includes(raw.dialog)) throw new Error(`Step ${n} has an unknown kind of dialog.`)
+        const accept = raw.dialog === 'alert' || !!raw.accept
+        const text = raw.dialog === 'prompt' && accept ? { text: String(raw.text ?? '') } : {}
+        return { type: 'dialog', dialog: raw.dialog, message: String(raw.message ?? ''), accept, ...text, at }
+      }
+      default:
+        throw new Error(`Step ${n} has an unknown type.`)
+    }
+  })()
+  // The tab is kept as it was; the first step opens the first tab, and network and database checks aren't in one.
+  const tab = !first && runsInTab(fields) ? tabField(validTab(raw.tab)) : {}
+  // A step on an element stays in the iframe it's in.
+  // (A drag is replayed in the page itself.)
+  const frame = 'selector' in fields && fields.type !== 'drag' ? inFrame(raw.frame) : {}
+  return wait === undefined ? { ...fields, ...frame, ...tab } : { ...fields, ...frame, ...tab, waitMs: wait }
+}
+
 /** A step's own wait time, in whole ms; undefined to use the default. */
-function stepWait(raw: unknown, n: number): number | undefined {
+function stepWait(raw: unknown, n: number | string): number | undefined {
   if (raw === undefined || raw === null) return undefined
   const ms = Math.round(Number(raw))
   if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_WAIT_MS) {

@@ -2286,3 +2286,77 @@ it('ignores regions drawn on a screenshot check’s baseline, while recording an
   expect(await row.locator('.error').textContent()).toContain('100% of the pixels compared differ from the baseline, more than the 1% allowed')
   site.look.color = '#0891b2'
 })
+
+it('saves steps as shared, runs them in another test, and a change to them changes every test that runs them', async () => {
+  const row = (name: string) => ui.locator('.list li', { hasText: name })
+  const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
+  /** Replays the test and waits for the order it places, and for it to pass. */
+  const replayOrders = async (name: string, order: string): Promise<void> => {
+    const before = site.orders.length
+    await row(name).getByRole('button', { name: 'Replay', exact: true }).click()
+    await expect.poll(() => site.orders.slice(before), { timeout: 30_000 }).toEqual([order])
+    await row(name).locator('.ok:has-text("Passed")').waitFor()
+  }
+  for (const name of ['Shared order one', 'Shared order two']) {
+    await recordInApp(name)
+    await judge()
+    await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+    await row(name).waitFor()
+  }
+  await nav('Tests').click()
+  await tree('All tests').click()
+
+  // Save the first test's typing as shared steps: the test runs them in place of those steps.
+  await row('Shared order one').getByRole('button', { name: 'Edit' }).click()
+  await editor.getByRole('button', { name: 'Save steps as shared…' }).click()
+  const dialog = ui.getByRole('dialog')
+  await dialog.getByLabel('Name').fill('Fill in the name')
+  await dialog.getByLabel('From step').click()
+  await ui.getByRole('option', { name: '2', exact: true }).click()
+  await dialog.getByLabel('To step').click()
+  await ui.getByRole('option', { name: '3', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Save shared steps' }).click()
+  const used = editor.getByRole('group', { name: 'Step 2' })
+  await used.getByText('Runs the shared steps “Fill in the name”').waitFor()
+  expect(await used.locator('ol li').allTextContents()).toEqual(['Click (input[name="customer"])', 'Type “Grace” into input[name="customer"]'])
+  expect(await editor.locator('.steps > li').count()).toBe(5)
+  if (shots) await ui.screenshot({ path: join(shots, '45-1-shared-in-test.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await replayOrders('Shared order one', 'customer=Grace&pin=&size=s')
+
+  // The second test runs them in place of its own typing.
+  await row('Shared order two').getByRole('button', { name: 'Edit' }).click()
+  await editor.getByRole('button', { name: 'Remove step 3' }).click()
+  await editor.getByRole('button', { name: 'Remove step 2' }).click()
+  await editor.getByLabel('Add shared steps').click()
+  await ui.getByRole('option', { name: 'Fill in the name' }).click()
+  for (const n of [5, 4, 3]) await editor.getByRole('button', { name: `Move step ${n} up` }).click()
+  await editor.getByRole('group', { name: 'Step 2' }).getByText('Runs the shared steps “Fill in the name”').waitFor()
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await replayOrders('Shared order two', 'customer=Grace&pin=&size=s')
+
+  // A change to the shared steps changes both tests, and clears their results.
+  await nav('Shared steps').click()
+  const shared = ui.locator('.list li', { hasText: 'Fill in the name' })
+  await shared.getByText('2 steps · Run by Shared order two, Shared order one').waitFor()
+  if (shots) await ui.screenshot({ path: join(shots, '45-2-shared-steps.png') })
+  await shared.getByRole('button', { name: 'Edit Fill in the name' }).click()
+  const sharedEditor = ui.locator('section', { has: ui.locator('h1:has-text("Edit shared steps")') })
+  await sharedEditor.getByText('Changes apply to all 2 tests that run them').waitFor()
+  await sharedEditor.getByRole('group', { name: 'Step 2' }).getByLabel('Text').fill('Lovelace')
+  if (shots) await ui.screenshot({ path: join(shots, '45-3-edit-shared.png'), fullPage: true })
+  await sharedEditor.getByRole('button', { name: 'Save changes' }).click()
+  await shared.getByRole('button', { name: 'Edit Fill in the name' }).waitFor()
+
+  // Shared steps a test runs can't be deleted.
+  await shared.getByRole('button', { name: 'Delete Fill in the name' }).click()
+  await ui.getByRole('button', { name: 'Delete shared steps' }).click()
+  await ui.getByText('2 tests use these shared steps').waitFor()
+
+  await nav('Tests').click()
+  await row('Shared order one').locator('[title="Not replayed yet"]').waitFor()
+  await row('Shared order two').locator('[title="Not replayed yet"]').waitFor()
+  await replayOrders('Shared order one', 'customer=Lovelace&pin=&size=s')
+  await replayOrders('Shared order two', 'customer=Lovelace&pin=&size=s')
+  if (shots) await ui.screenshot({ path: join(shots, '45-4-tests-after.png') })
+}, 240_000)

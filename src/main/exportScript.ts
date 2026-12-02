@@ -5,7 +5,7 @@ import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
 import { generatedKind, isUnknownRandom, type GeneratedKind } from '../shared/generated'
 import { rowValues } from '../shared/data'
 import { startsWithOrigin } from './urls'
-import type { BoxPoint, BrowserKind, ScreenSize, ScriptLanguage, Step, SuiteVariable, TestCase, TestEnvironment, UploadFile } from '../shared/types'
+import type { BoxPoint, BrowserKind, RunnableTest, ScreenSize, ScriptLanguage, Step, SuiteVariable, TestEnvironment, UploadFile } from '../shared/types'
 import { SCROLL_GROWTH_WAIT_MS, SCROLL_TO_SOURCE, scrollOffset } from '../shared/scroll'
 import { POPUP_FULL_SCREEN, screenLabel } from '../shared/screens'
 
@@ -151,7 +151,7 @@ function secretName(selector: string): string {
   return `RETORA_${word || 'SECRET'}`
 }
 
-function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
+function plan(test: RunnableTest, lang: ScriptLanguage, ctx: ExportContext): Plan {
   if (usesTabs(test.steps)) throw new Error('This test uses more than one tab, which exported scripts can’t follow yet.')
   const origin = new URL(test.startUrl).origin
   const site = origin === 'null' ? null : origin
@@ -472,7 +472,7 @@ const comment = (lines: string[], prefix: string): string =>
 /** Reads what a check or capture sees: the URL for @url, a field's value, a select's chosen option, or text. Same as Retora's replay. */
 const TEXT_OF = TEXT_OF_SOURCE
 
-export function exportScript(test: TestCase, lang: ScriptLanguage, ctx: ExportContext = {}): string {
+export function exportScript(test: RunnableTest, lang: ScriptLanguage, ctx: ExportContext = {}): string {
   // A screenshot check is skipped wherever it is, so its iframe doesn't matter.
   const framed = test.steps.findIndex((s) => s.frame?.length && s.type !== 'screenshot')
   if (framed !== -1) throw new Error(`Step ${framed + 1} is inside an iframe, and steps in iframes can’t be exported as a script yet.`)

@@ -9,7 +9,7 @@ import { suiteRunResult } from '../src/shared/suiteRun'
 import { normalizeSlackWebhook, postToSlack, slackMessages, type Fetch, type SuiteRunAlert } from '../src/main/slack'
 import { MemoryVault } from '../src/main/secrets'
 import { Store } from '../src/main/store'
-import type { Report, TestCase } from '../src/shared/types'
+import type { Report, Step, TestCase } from '../src/shared/types'
 
 const HOOK = 'https://hooks.slack.com/services/T000/B000/s3cr3tT0ken'
 
@@ -263,7 +263,7 @@ describe('suite run alerts', () => {
       browser: 'chrome',
       startUrl: ada.startUrl,
       qaNote: 'Automated replay failed',
-      steps: ada.steps,
+      steps: ada.steps as Step[],
       createdAt: Date.UTC(2026, 11, 1, 14, 3)
     }
     await store.saveReport(report)
