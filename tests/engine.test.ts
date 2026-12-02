@@ -3055,6 +3055,7 @@ describe('record → judge → replay in Chrome', () => {
     await page.waitForSelector('#size:has-text("x")')
     expect(await page.textContent('#size')).toBe('393x659 touch:true ua:iPhone')
     expect(await page.textContent('#device')).toBe('portrait-primary mobile:true')
+    expect(await page.textContent('#hints')).toBe('?1 "iOS"')
     await page.click('#go')
     const recorded = await c.finishRecording({ verdict: 'pass', qaNote: '' })
     if (recorded.kind !== 'test') throw new Error('expected a test')

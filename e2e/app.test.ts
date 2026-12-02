@@ -1912,6 +1912,7 @@ it('records and replays in the in-app browser at a phone’s screen size, then a
   expect(await browserWin.textContent('#size')).toBe('393x659 touch:true ua:iPhone')
   // the same device signals as Chrome and Edge give it
   expect(await browserWin.textContent('#device')).toBe('portrait-primary mobile:true')
+  expect(await browserWin.textContent('#hints')).toBe('?1 "iOS"')
   if (shots) await browserWin.screenshot({ path: join(shots, '14-phone.png') })
   await ui.getByRole('button', { name: 'Add a check' }).click()
   await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
@@ -2018,6 +2019,27 @@ it('fits a screen bigger than the display into the in-app browser while recordin
   }, at)
   await expect.poll(() => ui.getByLabel('Must show', { exact: true }).inputValue().catch(() => '')).toBe('3000x2000 touch:false ua:desktop')
   if (shots) await ui.screenshot({ path: join(shots, '16-wide-recording.png') })
+  await ui.getByRole('button', { name: 'Discard' }).click()
+  await ui.getByRole('button', { name: 'New recording', exact: true }).waitFor()
+})
+
+it('gives a popup the page size it asks for at a desktop screen in the in-app browser, as Chrome does', async () => {
+  await tree('All tests').click()
+  await newRecording('Desktop popup', site.url + 'screen-popup')
+  await ui.getByRole('dialog').getByLabel('Screen').click()
+  await ui.getByRole('option', { name: '1280 × 800' }).click()
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#open')
+  const before = new Set(app.windows())
+  await browserWin.click('#open')
+  let popup: Page | undefined
+  for (const until = Date.now() + 15_000; !popup && Date.now() < until; await new Promise((r) => setTimeout(r, 50))) {
+    popup = app.windows().find((w) => !before.has(w) && w.url().endsWith('/screen'))
+  }
+  if (!popup) throw new Error('The popup did not open.')
+  // window.open asked for width=500,height=400: the page's size, not the window's with its frame
+  await popup.waitForSelector('#first:has-text("x")')
+  expect(await popup.textContent('#first')).toBe('500x400')
   await ui.getByRole('button', { name: 'Discard' }).click()
   await ui.getByRole('button', { name: 'New recording', exact: true }).waitFor()
 })

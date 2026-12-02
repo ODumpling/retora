@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { validateEdit } from '../src/main/controller'
-import { asksForSize, DEVICES, POPUP_FULL_SCREEN, screenLabel, validateScreen, WINDOW_SIZES } from '../src/shared/screens'
+import { DEVICES, popupSize, POPUP_FULL_SCREEN, screenLabel, validateScreen, WINDOW_SIZES } from '../src/shared/screens'
 
 describe('screen sizes', () => {
   it('keeps presets as they are, so a saved device matches its preset', () => {
@@ -32,11 +32,12 @@ describe('screen sizes', () => {
     expect(open('noopener')).toBe('noopener')
     expect(open('')).toBe('')
     expect(open(undefined)).toBeUndefined()
-    // a size of its own takes a width and a height, as Playwright takes them in Chrome and Edge
-    expect(asksForSize('noopener width = 500 height=400')).toBe(true)
-    expect(asksForSize('noopener height=400')).toBe(false)
-    expect(asksForSize('left=10,top=10')).toBe(false)
-    expect(asksForSize('noopener,popup')).toBe(false)
+    // a size of its own takes a width and a height, as Chrome and Edge take them
+    expect(popupSize('noopener width = 500 height=400')).toEqual({ width: 500, height: 400 })
+    expect(popupSize('innerWidth=500,innerHeight=400')).toEqual({ width: 500, height: 400 })
+    expect(popupSize('noopener height=400')).toBeUndefined()
+    expect(popupSize('left=10,top=10')).toBeUndefined()
+    expect(popupSize('noopener,popup')).toBeUndefined()
   })
 
   it('labels a device with its size', () => {

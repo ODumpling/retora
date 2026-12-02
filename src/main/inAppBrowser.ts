@@ -2,9 +2,9 @@ import { app, BrowserWindow, ipcMain, screen as displays, session, WebContentsVi
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { InAppNavAction, InAppNavState } from '../shared/types'
-import { closedTab, emulateScreen, once, type BrowserHandle, type BrowserTab, type LaunchOptions } from './browsers'
+import { closedTab, emulateScreen, once, userAgentMetadata, type BrowserHandle, type BrowserTab, type LaunchOptions } from './browsers'
 import { STATE_SEED_PATH } from './browserState'
-import { asksForSize } from '../shared/screens'
+import { popupSize } from '../shared/screens'
 import { fromElectronDebugger, type CdpSession } from './cdp'
 import { normalizeUrl } from './urls'
 
@@ -121,7 +121,18 @@ export async function launchInApp({ headless, replay, screen }: LaunchOptions): 
   const partition = await takePartition()
   // A device's user agent goes on the partition, so every page and popup sends it from its first request.
   // A reused partition gets the default back.
-  session.fromPartition(partition).setUserAgent(screen?.userAgent ?? app.userAgentFallback)
+  const browserSession = session.fromPartition(partition)
+  browserSession.setUserAgent(screen?.userAgent ?? app.userAgentFallback)
+  // And the client hints that say what the device is, which a server may pick its layout by, as Chrome sends them.
+  const hints = screen?.userAgent ? userAgentMetadata(screen.userAgent, !!screen.mobile) : undefined
+  browserSession.webRequest.onBeforeSendHeaders(
+    hints
+      ? (details, callback) => {
+          const headers = Object.fromEntries(Object.entries(details.requestHeaders).filter(([name]) => !/^sec-ch-ua-(mobile|platform)$/i.test(name)))
+          callback({ requestHeaders: { ...headers, 'Sec-CH-UA-Mobile': hints.mobile ? '?1' : '?0', 'Sec-CH-UA-Platform': `"${hints.platform}"` } })
+        }
+      : null
+  )
   // With a screen size, the window fits it, so the emulated page shows whole.
   // On the display the user is on, where the fit is measured.
   const display = displays.getDisplayNearestPoint(displays.getCursorScreenPoint()).workArea
@@ -198,16 +209,17 @@ export async function launchInApp({ headless, replay, screen }: LaunchOptions): 
   let announcing = Promise.resolve()
   const allowPopups = (opener: WebContents): void => {
     /** The popup being opened asked for a size of its own and, at a desktop screen, gets it, as a desktop browser gives it. */
-    let ownSize = false
+    let ownSize: { width: number; height: number } | undefined
     opener.setWindowOpenHandler(({ url, features }) => {
       // On a phone or tablet a popup takes the whole screen, as the test's other tabs do.
-      ownSize = !!screen && !screen.mobile && asksForSize(features)
+      ownSize = screen && !screen.mobile ? popupSize(features) : undefined
       return /^(https?:|about:blank$)/i.test(url)
         ? {
             action: 'allow',
             overrideBrowserWindowOptions: {
               show: !headless,
-              ...(size && !ownSize ? { ...size, useContentSize: true } : {}),
+              // The size is the page's, as in Chrome and Edge, not the window's with its frame.
+              ...(ownSize ? { ...ownSize, useContentSize: true } : size ? { ...size, useContentSize: true } : {}),
               webPreferences: { partition, sandbox: true, contextIsolation: true, backgroundThrottling: false }
             }
           }
@@ -215,7 +227,7 @@ export async function launchInApp({ headless, replay, screen }: LaunchOptions): 
     })
     opener.on('did-create-window', (popup) => {
       const atScreen = !!screen && !ownSize
-      ownSize = false
+      ownSize = undefined
       const openedAt = Date.now()
       const contents = popup.webContents
       popups.add(popup)

@@ -124,7 +124,7 @@ const NOISY = `<!doctype html><h1 id="title">Prices</h1>
 
 // Shows the page's size, whether it has touch and which device its user agent names.
 const SCREEN = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><h1>Screen</h1>
-<p id="size"></p><p id="device"></p><p id="first"></p><button id="go">Go</button>
+<p id="size"></p><p id="device"></p><p id="first"></p><p id="hints"></p><button id="go">Go</button>
 <script>
 // #first is the size as the page's first script ran, never updated; a popup tells its opener too
 document.getElementById('first').textContent = innerWidth + 'x' + innerHeight;
@@ -669,7 +669,8 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
     }
     if (req.url === '/screen') {
       res.writeHead(200, { 'content-type': 'text/html' })
-      return res.end(SCREEN)
+      // #hints: the client hints the page was asked for with, which a server may pick a mobile layout by
+      return res.end(SCREEN.replace('<p id="hints"></p>', `<p id="hints">${req.headers['sec-ch-ua-mobile'] ?? 'none'} ${req.headers['sec-ch-ua-platform'] ?? 'none'}</p>`))
     }
     if (req.url === '/screen-popup') {
       // opens /screen in a popup window of its own size, as a sign-in window does

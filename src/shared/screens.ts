@@ -78,10 +78,16 @@ const SIZE_FEATURES = /^(width|height|innerwidth|innerheight|outerwidth|outerhei
 /** A window.open feature, `name` or `name=value`. Features are split at commas or whitespace, with spaces allowed round `=`. */
 const FEATURE = /([^\s,=]+)(?:\s*=\s*([^\s,=]*))?/g
 
-/** Whether window.open's features ask for a size of the popup's own: a width and a height, as Playwright takes them. */
-export function asksForSize(features: string): boolean {
-  const value = (name: string): number => parseInt([...features.matchAll(FEATURE)].find((t) => t[1].toLowerCase() === name)?.[2] ?? '', 10)
-  return !Number.isNaN(value('width')) && !Number.isNaN(value('height'))
+/**
+ * The page size window.open's features ask for: a width and a height (innerWidth and innerHeight are the same), as
+ * Chrome and Edge take them. Undefined if they don't ask for both.
+ */
+export function popupSize(features: string): { width: number; height: number } | undefined {
+  const found = [...features.matchAll(FEATURE)]
+  const value = (...names: string[]): number => parseInt(found.find((t) => names.includes(t[1].toLowerCase()))?.[2] ?? '', 10)
+  const width = value('width', 'innerwidth')
+  const height = value('height', 'innerheight')
+  return Number.isNaN(width) || Number.isNaN(height) ? undefined : { width, height }
 }
 
 /**

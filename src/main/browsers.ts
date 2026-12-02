@@ -310,7 +310,10 @@ export async function emulateScreen(session: CdpSession, screen: ScreenSize, fit
 }
 
 /** What navigator.userAgentData says for a user agent, worked out as Playwright does for Chrome and Edge. */
-export function userAgentMetadata(ua: string, mobile: boolean): Record<string, unknown> {
+export function userAgentMetadata(
+  ua: string,
+  mobile: boolean
+): { mobile: boolean; model: string; architecture: string; platform: string; platformVersion: string } {
   const metadata = { mobile, model: '', architecture: 'x86', platform: 'Windows', platformVersion: '' }
   const android = /Android (\d+(\.\d+)?(\.\d+)?)/.exec(ua)
   const ios = /iPhone OS (\d+(_\d+)?)/.exec(ua) ?? /iPad; CPU OS (\d+(_\d+)?)/.exec(ua)
@@ -324,4 +327,3 @@ export function userAgentMetadata(ua: string, mobile: boolean): Record<string, u
   if (ua.includes('ARM')) metadata.architecture = 'arm'
   return metadata
 }
-
