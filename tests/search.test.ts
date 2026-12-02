@@ -85,6 +85,22 @@ describe('test search', () => {
     expect(shown.text).toContain('••••••')
   })
 
+  it('masks a password a URL encodes only in part, as a browser leaves @ in a query', () => {
+    const t = testOf([
+      { type: 'fill', selector: '#pw', value: 'p@ss word', secret: true, at: 0 },
+      { type: 'navigate', url: 'https://farm.example/done?pw=p@ss%20word', at: 1 },
+      { type: 'navigate', url: 'https://farm.example/done?pw=P%40SS%2bword', at: 2 }
+    ])
+    expect(searchTest(t, '/done')!.steps.map((s) => s.text)).toEqual(['Go to https://farm.example/done?pw=••••••', 'Go to https://farm.example/done?pw=P%40SS%2bword'])
+    expect(searchTest(t, 'p@ss')).toBeNull()
+  })
+
+  it('matches any run of whitespace in the query to any in the step, as typed text may hold a line break', () => {
+    const t = testOf([{ type: 'fill', selector: 'textarea', value: 'Delivery\ninstructions: back door', at: 0 }])
+    expect(searchTest(t, 'delivery  instructions')?.steps.map((s) => s.index)).toEqual([0])
+    expect(highlightParts('Delivery\ninstructions', 'delivery instructions')).toEqual([{ text: 'Delivery\ninstructions', match: true }])
+  })
+
   it('doesn’t fail on a saved password that isn’t well-formed text', () => {
     const t = testOf([{ type: 'fill', selector: '#pw', value: 'ab\uD800cd', secret: true, at: 0 }, { type: 'click', selector: '#go', at: 1 }])
     expect(searchTest(t, 'go')?.steps.map((s) => s.index)).toEqual([1])

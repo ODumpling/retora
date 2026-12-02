@@ -24,22 +24,37 @@ const KINDS = new Set(['type', 'match', 'dialog', 'kind', 'attr', 'key'])
 
 const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+/** A pattern for the text in which any run of whitespace matches any other, as text may read with its spaces collapsed or wrapped. */
+const loose = (text: string): string => escapeRe(text).replace(/\s+/g, '\\s+')
+
 /** A case-insensitive pattern for the query's text, or null for a blank query. */
 function pattern(query: string): RegExp | null {
   const q = query.trim()
-  return q ? new RegExp(escapeRe(q), 'iu') : null
+  return q ? new RegExp(loose(q), 'iu') : null
 }
 
-/** How a URL may carry the text: as encodeURIComponent encodes it, or as a form sends it (which also encodes !'()~), with spaces as %20 or +. */
-function urlEncodings(text: string): string[] {
-  try {
-    const uri = encodeURIComponent(text)
-    const form = uri.replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
-    return [uri, form].flatMap((e) => [e, e.replace(/%20/g, '+')])
-  } catch {
-    // Text that isn't well-formed UTF-16 (a lone surrogate) has no URL encoding.
-    return []
+/** A run of whitespace as text or a URL may carry it: spaces and line breaks, as themselves, + or percent-encoded. */
+const ANY_SPACE = '(?:\\s|\\+|%20|%09|%0A|%0D)+'
+
+/**
+ * A pattern for a secret as it may read anywhere: each character as itself or percent-encoded, as a URL or form may
+ * encode all, some or none of it; and any run of whitespace as any other. Used ignoring case, as a page may show it in capitals.
+ */
+function secretPattern(secret: string): string {
+  let out = ''
+  let inSpace = false
+  for (const c of secret) {
+    if (/\s/.test(c)) {
+      if (!inSpace) out += ANY_SPACE
+      inSpace = true
+      continue
+    }
+    inSpace = false
+    // UTF-8, as URLs encode it. A lone surrogate encodes as U+FFFD rather than failing.
+    const encoded = [...new TextEncoder().encode(c)].map((b) => `%${b.toString(16).padStart(2, '0')}`).join('')
+    out += `(?:${escapeRe(c)}|${encoded})`
   }
+  return out
 }
 
 /**
@@ -51,17 +66,14 @@ function masker(test: TestCase): ((text: string) => string) | null {
   for (const s of test.steps) {
     // However short: a PIN is a secret too. One of only spaces can't be told from the spaces around it.
     const value = s.type === 'fill' && s.secret ? s.value.trim() : ''
-    if (!value) continue
-    secrets.add(value)
-    for (const encoded of urlEncodings(value)) secrets.add(encoded)
+    if (value) secrets.add(value)
   }
   if (!secrets.size) return null
-  // Longest first, so a secret containing another is masked whole. A run of spaces matches any other, as a check or
-  // dialog may show the text with its spaces collapsed, and any case matches, as a page may show it in capitals.
+  // Longest first, so a secret containing another is masked whole.
   const re = new RegExp(
     [...secrets]
       .sort((a, b) => b.length - a.length)
-      .map((x) => escapeRe(x).replace(/\s+/g, '\\s+'))
+      .map(secretPattern)
       .join('|'),
     'giu'
   )
