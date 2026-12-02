@@ -103,9 +103,10 @@ export function slackMessages(run: SuiteRunAlert, notifyOnPass: boolean): { text
     lines.push(`• *${esc(clip(f.test, MAX_TEST_NAME))}* failed${step}${error}\n    ${report}`)
   }
   const messages = [`:x: ${where}: ${failed} of ${plural(run.ran, 'test')} failed ${against}.${stopped}`]
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     const last = messages.length - 1
-    if (messages[last].length + 1 + line.length <= MAX_TEXT) messages[last] += `\n${line}`
+    // The first failure goes with the heading, however long, so no message is a heading alone.
+    if (i === 0 || messages[last].length + 1 + line.length <= MAX_TEXT) messages[last] += `\n${line}`
     else messages.push(`:x: ${where}, continued:\n${line}`)
   }
   return messages.map((text) => ({ text }))

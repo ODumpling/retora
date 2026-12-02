@@ -91,6 +91,11 @@ describe('Slack message', () => {
       expect(text).toContain(`• *${long}${who}* failed: Timed out`)
       expect(text).toContain(`Report: ${long}${who}, `)
     }
+    // a failure longer than a message still goes with the heading
+    const huge = 'x'.repeat(1900)
+    const messages = slackMessages(run({ total: 1, ran: 1, failures: [{ test: huge, report: { testName: huge, createdAt: at } }] }), false)
+    expect(messages).toHaveLength(1)
+    expect(messages[0].text).toMatch(/^:x: \*Farm House\*: 1 of 1 test failed on the recorded site\.\n• \*x+\* failed\n {4}Report: x+, /)
   })
 
   it('lists every failure, over several messages when there are many', () => {
