@@ -143,6 +143,19 @@ describe('posting', () => {
       throw Object.assign(new TypeError(`fetch failed for ${HOOK}`), { cause: Object.assign(new Error(`connect ECONNREFUSED ${HOOK}`), { code: 'ECONNREFUSED' }) })
     }
     await expect(postToSlack(HOOK, { text: 'hi' }, failing)).rejects.toThrow(/^Couldn’t reach Slack \(ECONNREFUSED\)\.$/)
+    // Electron's net.fetch, as the app uses, names its errors net::ERR_…, and aborts a timed-out post
+    const netFailing: Fetch = async () => {
+      throw new Error('net::ERR_NAME_NOT_RESOLVED')
+    }
+    await expect(postToSlack(HOOK, { text: 'hi' }, netFailing)).rejects.toThrow(/^Couldn’t reach Slack \(ERR_NAME_NOT_RESOLVED\)\.$/)
+    const quoting: Fetch = async () => {
+      throw new Error(`net::ERR_FAILED ${HOOK}`)
+    }
+    await expect(postToSlack(HOOK, { text: 'hi' }, quoting)).rejects.toThrow(/^Couldn’t reach Slack\.$/)
+    const aborted: Fetch = async () => {
+      throw new DOMException('This operation was aborted', 'AbortError')
+    }
+    await expect(postToSlack(HOOK, { text: 'hi' }, aborted)).rejects.toThrow(/^Slack didn’t answer in time\.$/)
   })
 })
 

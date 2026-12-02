@@ -119,10 +119,13 @@ export async function postToSlack(webhookUrl: string, message: { text: string },
       signal: AbortSignal.timeout(15_000)
     })
   } catch (err) {
-    // Network errors can name the address; keep only a code such as ENOTFOUND.
-    const e = err as { name?: string; cause?: { code?: unknown } }
-    const code = typeof e.cause?.code === 'string' && /^[A-Z_]+$/.test(e.cause.code) ? ` (${e.cause.code})` : ''
-    throw new Error(e.name === 'TimeoutError' ? 'Slack didn’t answer in time.' : `Couldn’t reach Slack${code}.`)
+    // Network errors can name the address; keep only a code such as ENOTFOUND, or net::ERR_NAME_NOT_RESOLVED from net.fetch.
+    const e = err as { name?: string; message?: unknown; cause?: { code?: unknown } }
+    const netCode = typeof e.message === 'string' ? /^net::(ERR_[A-Z_]+)$/.exec(e.message)?.[1] : undefined
+    const causeCode = typeof e.cause?.code === 'string' && /^[A-Z_]+$/.test(e.cause.code) ? e.cause.code : undefined
+    const code = causeCode ?? netCode ? ` (${causeCode ?? netCode})` : ''
+    // Node's fetch says TimeoutError; Electron's net.fetch says AbortError.
+    throw new Error(e.name === 'TimeoutError' || e.name === 'AbortError' ? 'Slack didn’t answer in time.' : `Couldn’t reach Slack${code}.`)
   }
   // Read the answer either way, so the connection is freed.
   const body = (await res.text().catch(() => '')).trim()

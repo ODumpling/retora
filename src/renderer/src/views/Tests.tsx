@@ -264,7 +264,8 @@ export function TestsView(props: {
     if (alert && results.length) {
       api
         .invoke('suites:run-done', { ...alert, environmentId: env?.id, total: items.length, results })
-        .catch((err) => setError(`The Slack alert wasn’t sent. ${errorText(err)}`))
+        // After any error the run showed, not instead of it.
+        .catch((err) => setError((prev) => [prev, `The Slack alert wasn’t sent. ${errorText(err)}`].filter(Boolean).join(' ')))
     }
   }
   /** Whether a suite's retry setting is being saved; a replay waits for it, so it runs with the new setting. */

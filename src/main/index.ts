@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { writeSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -13,6 +13,7 @@ import { SCRIPT_LANGUAGES, type ScriptLanguage } from './exportScript'
 import { launchInApp, registerInAppBrowserIpc } from './inAppBrowser'
 import { failureNotice, Scheduler, toastXml } from './scheduler'
 import { KeychainVault } from './secrets'
+import { postToSlack, type Fetch } from './slack'
 import { Store, type VariableInput } from './store'
 
 let mainWindow: BrowserWindow | null = null
@@ -124,7 +125,14 @@ function createWindow(): void {
 app.whenReady().then(() => {
   if (otherInstance) return
   const store = new Store(process.env.RETORA_DATA_DIR ?? join(app.getPath('userData'), 'data'), new KeychainVault(process.env.RETORA_KEYCHAIN_SERVICE || undefined))
-  controller = new Controller(store, (kind, opts) => launchBrowser(kind, launchInApp, opts), emit)
+  controller = new Controller(
+    store,
+    (kind, opts) => launchBrowser(kind, launchInApp, opts),
+    emit,
+    undefined,
+    // Through Chromium's network stack, so Slack alerts use the system's proxy, as replays do.
+    (url, message) => postToSlack(url, message, net.fetch as unknown as Fetch)
+  )
   registerInAppBrowserIpc()
   if (cli) return runFromCommandLine(cli, store)
 
@@ -258,7 +266,8 @@ app.whenReady().then(() => {
       const notice = failureNotice(outcome)
       if (notice) notify(notice.title, notice.body, notice.reportId)
       const results = outcome.results.map((r) => suiteRunResult(r.testId, r.result))
-      await controller
+      // Not waited for, so a slow Slack doesn't hold up the next suite that's due.
+      void controller
         .alertSuiteRun({ suiteId, environmentId, total: outcome.total, results })
         .catch((err) => notify(`The Slack alert for “${outcome.suite}” wasn’t sent`, (err as Error).message))
     },
