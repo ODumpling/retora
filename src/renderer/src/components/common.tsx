@@ -77,7 +77,7 @@ export function PlaceSelect(props: { id?: string; label?: string; suites: TestSu
 export function Tokens({ text }: { text: string }) {
   return (
     <>
-      {text.split(/((?<!\\)\{\{[^}]*\}\})/).map((part, i) =>
+      {text.split(/((?<=(?:^|[^\\])(?:\\\\)*)\{\{[^}]*\}\})/).map((part, i) =>
         /^\{\{[^}]*\}\}$/.test(part) ? (
           <span key={i} className="rounded border border-capture-border bg-capture-soft px-1 font-semibold text-capture">
             {part}

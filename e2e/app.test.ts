@@ -835,6 +835,9 @@ it('runs a suite against one of its environments', async () => {
     await typed.fill('Grace')
     await ui.getByRole('button', { name: 'Save changes' }).click()
     await graceRow.waitFor()
+    // saving cleared its last replay, which a later test shows after a restart
+    await graceRow.getByRole('button', { name: 'Replay', exact: true }).click()
+    await graceRow.locator('.ok:has-text("Passed")').waitFor({ timeout: 60_000 })
     await farm.getByRole('button', { name: 'Delete variable customer' }).click()
     await ui.getByRole('button', { name: 'Delete variable' }).click()
     await farm.getByRole('button', { name: 'Add variable' }).waitFor()

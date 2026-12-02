@@ -2299,6 +2299,24 @@ describe('record → judge → replay in Chrome', () => {
     await c.finishRecording({ verdict: 'fail', qaNote: 'The price changed.' })
   })
 
+  it('types text recorded with {{name}} in it as it is, even when the suite has the variable', async () => {
+    const suite = await store.createSuite('Typed braces')
+    await store.createVariable(suite.id, { name: 'customer', value: 'Ada' })
+    const c = controller()
+    await c.startRecording({ name: 'Braces', place: { suiteId: suite.id }, startUrl: site.url, browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#order')
+    await page.click('input[name=customer]')
+    await page.keyboard.type('Dear {{customer}}')
+    await page.keyboard.press('Enter')
+    await page.waitForSelector('#done')
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps[2]).toMatchObject({ type: 'fill', value: 'Dear \\{{customer}}' })
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
+    expect(site.orders.at(-1)).toBe('customer=Dear+%7B%7Bcustomer%7D%7D&pin=&size=s')
+  })
+
   it('lets a capture replace a suite variable of the same name on replay', async () => {
     site.price = '£42.50'
     const c = controller()

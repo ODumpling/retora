@@ -1,4 +1,4 @@
-import { isStateMatch, PAGE_URL, referencedNames, STATE_PROBE, TEMPLATE_PART, TEXT_OF_SOURCE, URL_ORIGIN, variableEnvName } from '../shared/checks'
+import { isStateMatch, PAGE_URL, referencedNames, STATE_PROBE, templatePieces, TEXT_OF_SOURCE, URL_ORIGIN, variableEnvName } from '../shared/checks'
 import { isCriterion } from '../shared/requests'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, oneLine, readsOnly, stepList, usesTabs } from '../shared/steps'
 import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
@@ -116,25 +116,10 @@ interface PlanDialog {
   text: string | null
 }
 
-/** Typed text or a check's expected text as literal text and values; an escaped \{{name}} is text, without its backslash. */
+/** Typed text or a check's expected text as literal text and values, read as Retora reads it (templatePieces). */
 function parts(template: string): Part[] {
-  const out: Part[] = []
-  const text = (t: string): void => {
-    if (!t) return
-    const last = out.at(-1)
-    if (last && 'text' in last) last.text += t
-    else out.push({ text: t })
-  }
-  let pos = 0
-  for (const m of template.matchAll(TEMPLATE_PART)) {
-    text(template.slice(pos, m.index))
-    if (m[1] !== undefined) text(m[1])
-    else out.push({ value: m[2] })
-    pos = m.index + m[0].length
-  }
-  text(template.slice(pos))
-  if (out.length === 0) out.push({ text: '' })
-  return out
+  const out = templatePieces(template).map((p): Part => ('text' in p ? p : { value: p.name }))
+  return out.length ? out : [{ text: '' }]
 }
 
 /** An environment variable name for a password field, such as RETORA_PASSWORD for input[name=password]. */
@@ -331,13 +316,16 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
   const envs = p.site ? (p.suite?.environments ?? []) : []
   if (envs.length) {
     const width = Math.max(...envs.map((e) => e.name.length))
-    const flags = (env: string): string[] => p.vars.flatMap((v) => v.byEnv.filter((b) => b.env === env).map((b) => `${v.name}=${b.value}`))
+    const values = (env: string) => p.vars.flatMap((v) => v.byEnv.filter((b) => b.env === env).map((b) => ({ v, flag: `${v.name}=${b.value}` })))
+    /** A value with a line break can't be shown on a comment line; its environment variable is named instead. */
+    const breaks = /[\r\n\u0085\u2028\u2029]/
+    const flag = ({ v, flag }: ReturnType<typeof values>[number]): string => (breaks.test(flag) ? ` (and set ${v.env})` : ` --var ${shellWord(flag)}`)
     lines.push(
       '',
       `Environments of the ${p.suite!.name} suite:`,
-      ...envs.map((e) => `  ${e.name.padEnd(width)}  --base-url ${e.baseUrl}${flags(e.name).map((f) => ` --var ${shellWord(f)}`).join('')}`)
+      ...envs.map((e) => `  ${e.name.padEnd(width)}  --base-url ${e.baseUrl}${values(e.name).map(flag).join('')}`)
     )
-    if (envs.some((e) => flags(e.name).some((f) => shellWord(f) !== f))) {
+    if (envs.some((e) => values(e.name).some((x) => !breaks.test(x.flag) && shellWord(x.flag) !== x.flag))) {
       lines.push('Values are quoted for a POSIX shell. In PowerShell or cmd, set the RETORA_VAR_ environment variable instead.')
     }
   }
@@ -946,6 +934,9 @@ function readVariables() {
   for (const [name, { env, value }] of Object.entries(VARIABLES)) {
     const set = process.env[env] ?? value
     if (set !== null) v[name] = set
+  }
+  for (const name of Object.keys(options.vars)) {
+    if (!Object.hasOwn(VARIABLES, name)) console.error(\`--var \${name} has no effect: no step uses {{\${name}}} before a capture gives it a value.\`)
   }
   return Object.assign(v, options.vars)
 }
@@ -1574,6 +1565,9 @@ def read_variables():
         val = os.environ.get(env, default)
         if val is not None:
             found[name] = val
+    for name in options.vars:
+        if name not in VARIABLES:
+            print(f"--var {name} has no effect: no step uses {{{{{name}}}}} before a capture gives it a value.", file=sys.stderr)
     found.update(options.vars)
     return found
 
@@ -1770,7 +1764,11 @@ foreach (var (varName, (envName, recorded)) in variables)
     var set = Environment.GetEnvironmentVariable(envName) ?? recorded;
     if (set is not null) values[varName] = set;
 }
-foreach (var (varName, flagValue) in varFlags) values[varName] = flagValue;
+foreach (var (varName, flagValue) in varFlags)
+{
+    if (!variables.ContainsKey(varName)) Console.Error.WriteLine($"--var {varName} has no effect: no step uses {{{{{varName}}}}} before a capture gives it a value.");
+    values[varName] = flagValue;
+}
 var currentStep = 0;
 // How long the current step waits for its element, and a check for its text.
 var actionTimeout = ActionTimeout;

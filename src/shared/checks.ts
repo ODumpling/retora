@@ -18,14 +18,42 @@ export function suiteValues(variables: SuiteVariable[] | undefined, envId?: stri
 /** Collapses whitespace so layout differences don't fail a check. */
 export const normalizeText = (v: string): string => v.replace(/\s+/g, ' ').trim()
 
-/** A suite variable or captured value in a template: `{{name}}`, unless escaped as `\{{name}}`. */
-export const TOKEN = /(?<!\\)\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
+/**
+ * A suite variable or captured value in a template: `{{name}}`, unless escaped as `\{{name}}`, that is, after an
+ * odd number of backslashes. See templatePieces.
+ */
+export const TOKEN = /(?<=(?:^|[^\\])(?:\\\\)*)\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
+
+/** `{{name}}` with the backslashes right before it (group 1) and its name (group 2). */
+const TOKEN_AFTER_BACKSLASHES = /(\\*)\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
+
+/** A piece of a template: literal text, or a `{{name}}` to fill in. */
+export type TemplatePiece = { text: string } | { name: string }
 
 /**
- * A template's tokens and escaped tokens: group 1 is an escaped one's text without its backslash
- * (`\{{name}}` is typed or checked as `{{name}}`), group 2 a token's name.
+ * Typed text or a check's expected text in pieces. Backslashes right before a `{{name}}` pair up, each pair one
+ * literal backslash; one left over escapes it, so `\{{name}}` is the text `{{name}}` and `\\{{name}}` a backslash
+ * and the value. Backslashes anywhere else are text as they are. Adjacent text is joined.
  */
-export const TEMPLATE_PART = /\\(\{\{\s*[A-Za-z_][\w-]*\s*\}\})|(?<!\\)\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
+export function templatePieces(template: string): TemplatePiece[] {
+  const out: TemplatePiece[] = []
+  const text = (t: string): void => {
+    if (!t) return
+    const last = out.at(-1)
+    if (last && 'text' in last) last.text += t
+    else out.push({ text: t })
+  }
+  let pos = 0
+  for (const m of template.matchAll(TOKEN_AFTER_BACKSLASHES)) {
+    const slashes = m[1].length
+    text(template.slice(pos, m.index) + '\\'.repeat(Math.floor(slashes / 2)))
+    if (slashes % 2) text(m[0].slice(slashes))
+    else out.push({ name: m[2] })
+    pos = m.index + m[0].length
+  }
+  text(template.slice(pos))
+  return out
+}
 
 /** A name for a value or variable. `__proto__` can't be a key of a plain object, so it isn't one. */
 export const isValidName = (name: string): boolean => /^[A-Za-z_][\w-]*$/.test(name) && name !== '__proto__'
@@ -45,23 +73,31 @@ export function unknownNamesText(names: string[]): string {
 
 /** Names referenced by typed text or a check's expected text. */
 export function referencedNames(template: string): string[] {
-  return [...new Set([...template.matchAll(TOKEN)].map((m) => m[1]))]
+  return [...new Set(templatePieces(template).flatMap((p) => ('name' in p ? [p.name] : [])))]
 }
 
 /**
- * Replaces `{{name}}` with suite variables and captured values, and `\{{name}}` with `{{name}}` as it is.
- * Unknown names are listed in `missing`.
+ * Fills in each `{{name}}` with suite variables and captured values; an escaped one is text (see templatePieces).
+ * Unknown names are listed in `missing`, and stay as `{{name}}`.
  */
 export function fillTemplate(template: string, vars: Vars): { text: string; missing: string[] } {
   const missing: string[] = []
-  const text = template.replace(TEMPLATE_PART, (whole, escaped: string | undefined, name: string) => {
-    if (escaped !== undefined) return escaped
-    if (Object.hasOwn(vars, name)) return vars[name]
-    missing.push(name)
-    return whole
-  })
+  const text = templatePieces(template)
+    .map((p) => {
+      if ('text' in p) return p.text
+      if (Object.hasOwn(vars, p.name)) return vars[p.name]
+      missing.push(p.name)
+      return `{{${p.name}}}`
+    })
+    .join('')
   return { text, missing }
 }
+
+/**
+ * Text as a template that fills in to exactly that text: the backslashes before each `{{name}}` doubled and one
+ * added. For what the user typed while recording, and page text a check is made from.
+ */
+export const escapeTemplate = (text: string): string => text.replace(TOKEN_AFTER_BACKSLASHES, (whole, slashes: string) => `${slashes}\\${whole}`)
 
 /** Selector of a check on the whole page rather than one element. */
 export const PAGE = 'body'
@@ -267,11 +303,19 @@ export function linkValues(text: string, vars: Vars): string {
     .map(([name, value]) => [name, normalizeText(value)] as const)
     .filter(([, value]) => value)
     .sort((a, b) => b[1].length - a[1].length)
-  if (entries.length === 0) return normalizeText(text)
+  if (entries.length === 0) return escapeTemplate(normalizeText(text))
   const byValue = new Map<string, string>()
   for (const [name, value] of entries) if (!byValue.has(value)) byValue.set(value, name)
   const pattern = new RegExp([...byValue.keys()].map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g')
-  return normalizeText(text).replace(pattern, (v) => `{{${byValue.get(v)}}}`)
+  // The page's own text stays as it is: escaped where it looks like {{name}}, and its backslashes before a value doubled.
+  const t = normalizeText(text)
+  let out = ''
+  let pos = 0
+  for (const m of t.matchAll(pattern)) {
+    out += escapeTemplate(t.slice(pos, m.index)).replace(/\\+$/, (s) => s + s) + `{{${byValue.get(m[0])}}}`
+    pos = m.index + m[0].length
+  }
+  return out + escapeTemplate(t.slice(pos))
 }
 
 /** A name for a captured value that isn't taken yet: `value`, `value2`, … */

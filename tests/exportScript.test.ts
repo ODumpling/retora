@@ -253,7 +253,8 @@ describe('exported scripts', () => {
     } else if (lang === 'dotnet') {
       expect(script).toContain('case "--var" when i + 1 < args.Length:')
       expect(script).toContain('var set = Environment.GetEnvironmentVariable(envName) ?? recorded;')
-      expect(script).toContain('foreach (var (varName, flagValue) in varFlags) values[varName] = flagValue;')
+      expect(script).toContain('    values[varName] = flagValue;')
+      expect(script).toContain('if (!variables.ContainsKey(varName)) Console.Error.WriteLine(')
     } else {
       expect(script).toContain("else if (a === '--var' && i + 1 < argv.length) {")
       expect(script).toContain('const set = process.env[env] ?? value')
@@ -306,6 +307,16 @@ describe('exported scripts', () => {
     )
     expect(script).toContain('"RETORA_SECRET_VAR_EMAIL": "typed into #var-email at step 2"')
     expect(script).toContain('"email": { env: "RETORA_VAR_EMAIL", value: "qa@farm.example" }')
+  })
+
+  it('names the environment variable for a value with a line break, which a header line can’t show', () => {
+    const suite = { ...farm, variables: [{ ...farm.variables![0], byEnv: { e1: 'a\u0085b' } }] }
+    expect(exportScript(signUp, 'node', { suite })).toContain('//   Staging  --base-url https://staging.farm.example (and set RETORA_VAR_EMAIL)\n')
+  })
+
+  it.each(LANGS)('types a backslash and a value as Retora does in the %s script', (lang) => {
+    const script = exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }, { type: 'fill', selector: '#path', value: 'C:\\\\{{user}}' }]), lang)
+    expect(script).toMatch(/[fF]ill\("#path", "C:\\\\" \+ [vV]alue\("user"\)\)/)
   })
 
   it.each(LANGS)('escapes U+0085, which ends a line in C#, in the %s script', (lang) => {
@@ -466,6 +477,11 @@ describe('exported Node.js script', () => {
     expect(site.orders.at(-1)).toContain('customer=Customer+Cy%3D1')
     expect(await run(file, ['--var', 'customer'])).toMatchObject({ code: 2, err: expect.stringContaining('--var takes NAME=VALUE') })
     expect(await run(file, ['--var', ''])).toMatchObject({ code: 2, err: expect.stringContaining('--var takes NAME=VALUE') })
+    // a mistyped name says so, and the run goes on
+    expect(await run(file, ['--var', 'custmer=Di'])).toMatchObject({
+      code: 0,
+      err: '--var custmer has no effect: no step uses {{custmer}} before a capture gives it a value.\n'
+    })
 
     const unknown = await save(testCase([{ type: 'navigate', url: site.url }, { type: 'fill', selector: 'input[name=customer]', value: '{{who}}' }], { name: 'Unknown' }))
     const r = await run(unknown, [])

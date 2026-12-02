@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { validateEdit } from '../src/main/controller'
 import { fillValues } from '../src/main/replayer'
-import { isValidName, referencedNames, suiteValues, variableEnvName } from '../src/shared/checks'
+import { escapeTemplate, fillTemplate, isValidName, linkValues, referencedNames, suiteValues, variableEnvName } from '../src/shared/checks'
 import type { Step, SuiteVariable, TestEdit } from '../src/shared/types'
 
 const email: SuiteVariable = { id: 'v1', name: 'email', value: 'qa@farm.example', byEnv: { stage: 'qa@staging.farm.example' } }
@@ -30,6 +30,32 @@ describe('suite variables', () => {
     expect(fillValues('C:\\{{dir and \\{x}', {})).toBe('C:\\{{dir and \\{x}')
     // a value is put in once, not read again as a template
     expect(fillValues('{{a}}', { a: '\\{{b}}' })).toBe('\\{{b}}')
+  })
+
+  it('pair backslashes before a name, so a backslash can come before a value', () => {
+    expect(fillValues('C:\\\\{{user}}', { user: 'ada' })).toBe('C:\\ada')
+    expect(fillValues('C:\\\\\\{{user}}', { user: 'ada' })).toBe('C:\\{{user}}')
+    expect(referencedNames('\\\\{{a}} \\{{b}} \\\\\\{{c}}')).toEqual(['a'])
+    // backslashes elsewhere are text as they are
+    expect(fillValues('a\\\\b \\ {{user}}', { user: 'ada' })).toBe('a\\\\b \\ ada')
+  })
+
+  it('make a check from page text that fills in to that text', () => {
+    for (const [page, vars] of [
+      ['C:\\Grace', { folder: 'Grace' }],
+      ['Hi {{name}}, Grace', { who: 'Grace' }],
+      ['\\{{x}}', {}]
+    ] as const) {
+      const template = linkValues(page, vars)
+      expect(fillTemplate(template, vars)).toEqual({ text: page, missing: [] })
+    }
+    expect(linkValues('C:\\Grace', { folder: 'Grace' })).toBe('C:\\\\{{folder}}')
+  })
+
+  it('escape recorded typing so it fills in to exactly what was typed', () => {
+    for (const typed of ['Dear {{ name }}', '\\{{name}}', '\\\\{{name}} {{a}}{{b}}', 'C:\\{{dir', 'plain'])
+      expect(fillTemplate(escapeTemplate(typed), { name: 'x', a: 'y', b: 'z' })).toEqual({ text: typed, missing: [] })
+    expect(referencedNames(escapeTemplate('{{name}}'))).toEqual([])
   })
 
   it('can’t be called __proto__, which a plain object can’t hold', () => {

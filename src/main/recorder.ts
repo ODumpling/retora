@@ -1,3 +1,4 @@
+import { escapeTemplate } from '../shared/checks'
 import { isCriterion } from '../shared/requests'
 import type { DialogKind, PickedElement, Step, UploadFile } from '../shared/types'
 import { cleanLocators } from '../shared/locators'
@@ -258,7 +259,10 @@ export class Recorder {
         this.activate(t)
         if (data.type === 'upload') this.pushUpload(t, data)
         else if (data.type === 'scroll') this.pushScroll(t, data)
-        else this.push({ ...data, at: Date.now(), ...tabField(t.index) })
+        else if (data.type === 'fill' && !data.secret && typeof data.value === 'string') {
+          // What the user typed is typed as it is on replay, even text such as {{name}} meant for the page.
+          this.push({ ...data, value: escapeTemplate(data.value), at: Date.now(), ...tabField(t.index) })
+        } else this.push({ ...data, at: Date.now(), ...tabField(t.index) })
       }
     })
     // A navigation commits after its document request; remember when it began.
