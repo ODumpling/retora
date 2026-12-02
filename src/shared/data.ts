@@ -21,7 +21,7 @@ export const MAX_DATA_COLUMNS = 100
  * Reads CSV text as RFC 4180 has it: values separated by commas, one row per line, a value in double quotes able to
  * hold commas, line breaks and "" for a quote. The first row names the columns. A file whose first line has semicolons
  * and no commas, as spreadsheets save CSV where the comma is the decimal mark, is read with semicolons. Blank lines
- * (spaces only, too) are skipped, and so is an empty last column, as a comma at the end of each line makes. Values are
+ * (spaces or delimiters only, too) are skipped, and so is an empty last column, as a comma at the end of each line makes. Values are
  * kept as written (spaces included); column names are trimmed. Throws, naming the line, for text that isn't such CSV.
  */
 export function parseCsv(text: string): Pick<TestData, 'columns' | 'rows'> {
@@ -81,7 +81,8 @@ function csvRecords(text: string, delimiter: ',' | ';'): { line: number; values:
   let i = 0
   const endRecord = (): void => {
     values.push(value)
-    if (values.length > 1 || values[0].trim() !== '' || quotedAny) out.push({ line: start, values })
+    // A line of only spaces or delimiters (spreadsheets write ",," for a cleared row) is blank; "","" is a row of empty values.
+    if (quotedAny || values.some((v) => v.trim() !== '')) out.push({ line: start, values })
     values = []
     value = ''
     quotedAny = false

@@ -812,20 +812,26 @@ export class Controller {
       // The suite's variables at their values for the environment, or the recorded site.
       const vars = suiteValues(suite?.variables, environment?.id)
       let result: ReplayResult
-      // A missing saved state would fail every row the same way, so the replay fails once, before any row, as without data.
-      const noState = !!test.startState && !(await this.store.findState(test.startState, siteOf(test.startUrl)))
-      if (!test.data || noState) result = await this.runReplay(test, environment, visible, retry, vars)
+      if (!test.data) result = await this.runReplay(test, environment, visible, retry, vars)
       else {
         // Once per row, each in a fresh browser, every row run even after one fails. A row's value wins over a suite variable.
         const rows: RowResult[] = []
+        let single: ReplayResult | undefined
         for (const [i] of test.data.rows.entries()) {
           const values = rowValues(test.data, i)
           const row: DataRow = { row: i + 1, of: test.data.rows.length, file: test.data.file, values }
           const started = Date.now()
-          const r = await this.runReplay(test, environment, visible, retry, { ...vars, ...values }, row)
+          const ran = { step: false }
+          const r = await this.runReplay(test, environment, visible, retry, { ...vars, ...values }, row, ran)
+          // The first row failing before its first step (a saved state missing, a browser that can't start) would fail
+          // every row the same way: the replay fails once, with that row's result and report.
+          if (i === 0 && !r.ok && !ran.step) {
+            single = r
+            break
+          }
           rows.push({ row: i + 1, values, ...r, ms: Date.now() - started })
         }
-        result = rowsResult(rows)
+        result = single ?? rowsResult(rows)
       }
       const replay: PastReplay = { ...result, ...(environment ? { env: environment.name } : {}), at: Date.now() }
       // Added to the test's history. A result that can't be kept still shows until the app restarts.
@@ -844,7 +850,9 @@ export class Controller {
     visible: boolean,
     retryFailedSteps: boolean,
     vars: Vars,
-    row?: DataRow
+    row?: DataRow,
+    /** Set once the replay starts its first step. */
+    ran: { step: boolean } = { step: false }
   ): Promise<ReplayResult> {
     const id = test.id
     // Made once as the run starts, so a check later in the run sees the value typed earlier.
@@ -934,6 +942,7 @@ export class Controller {
           screencast?.show(session)
         },
         onStep: (index) => {
+          ran.step = true
           startedAt[index] = Date.now()
           screencast?.pin()
           this.emit('replay:progress', { testId: id, index, total: test.steps.length, ...(row ? { row: row.row, rows: row.of } : {}) })
