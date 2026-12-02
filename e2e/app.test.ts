@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { clickIn, startFixture } from '../tests/fixture'
+import { clickIn, startFixture, startSlackHook } from '../tests/fixture'
 
 // Drives the built app. Run with `npm run e2e`.
 let app: ElectronApplication
@@ -1554,8 +1554,9 @@ it('saves a signed-in state while recording, and records and replays a test that
   await ui.getByRole('button', { name: 'Back to tests' }).click()
 })
 
-it('runs a suite on its schedule against its environment, and a failure’s notification opens its report', async () => {
+it('runs a suite on its schedule against its environment, and a failure’s notification opens its report and posts to Slack', async () => {
   const staging = await startFixture()
+  const hook = await startSlackHook()
   try {
     await ui.getByRole('button', { name: 'New suite' }).click()
     await ui.getByLabel('Suite name').fill('Coop')
@@ -1586,6 +1587,11 @@ it('runs a suite on its schedule against its environment, and a failure’s noti
     }))
     await mkdir(join(dataDir, 'tests'), { recursive: true })
     for (const t of tests) await writeFile(join(dataDir, 'tests', `${t.id}.json`), JSON.stringify(t))
+    // A scheduled run posts to Slack as Run suite does.
+    await coop.getByRole('button', { name: 'Slack alerts for Coop' }).click()
+    await ui.getByRole('dialog').getByLabel('Webhook URL').fill(hook.url)
+    await ui.getByRole('dialog').getByRole('button', { name: 'Save alerts' }).click()
+    await coop.getByRole('button', { name: 'Slack alerts for Coop' }).filter({ hasText: 'Slack alerts on' }).waitFor()
 
     // Notifications and opened files are kept here instead of shown.
     await app.evaluate(({ Notification, shell }) => {
@@ -1639,6 +1645,8 @@ it('runs a suite on its schedule against its environment, and a failure’s noti
     expect(await notices()).toEqual([
       { title: 'Coop on Staging: 1 of 2 tests failed', body: expect.stringMatching(/^“Coop order, wrongly checked” failed at step 3: /) }
     ])
+    await expect.poll(() => hook.posts.length).toBe(1)
+    expect(hook.posts[0].text).toMatch(/^:x: \*Coop\*: 1 of 2 tests failed on Staging\.\n• \*Coop order, wrongly checked\* failed at step 3: .+\n {4}Report: Coop order, wrongly checked, <!date\^\d+\^/)
     // Each test shows the result the scheduled run saved.
     await coop.locator('li', { hasText: 'Coop order, wrongly checked' }).getByText(/^Failed on Staging at step 3: /).waitFor()
     await coop.locator('li', { hasText: /^Coop order(?!,)/ }).locator('.ok:has-text("Passed on Staging")').waitFor()
@@ -1656,5 +1664,105 @@ it('runs a suite on its schedule against its environment, and a failure’s noti
     expect('schedule' in JSON.parse(await readFile(join(dataDir, 'suites.json'), 'utf8')).find((s: { id: string }) => s.id === suiteId)).toBe(false)
   } finally {
     await staging.close()
+    await hook.close()
   }
 }, 180_000)
+
+it('posts a suite run’s failures to Slack, and a summary of a passing run when asked', async () => {
+  const hook = await startSlackHook()
+  try {
+    await ui.getByRole('button', { name: 'New suite' }).click()
+    await ui.getByLabel('Suite name').fill('Pond')
+    await ui.getByRole('button', { name: 'Create suite' }).click()
+    const pond = ui.getByRole('region', { name: 'Pond' })
+    await pond.waitFor()
+    await pond.getByRole('button', { name: 'New group in Pond' }).click()
+    await ui.getByLabel('Group name').fill('Ducks')
+    await ui.getByRole('button', { name: 'Create group' }).click()
+    await pond.getByRole('region', { name: /^Ducks/ }).waitFor()
+    const suite: { id: string; groups: { id: string }[] } = JSON.parse(await readFile(join(dataDir, 'suites.json'), 'utf8')).find((s: { name: string }) => s.name === 'Pond')
+    // The ducks' order is thanked as expected; the pond's expects other words, so it fails at its check.
+    const tests = [
+      { id: 'pond-0', name: 'Duck order', groupId: suite.groups[0].id, expected: 'Thanks' },
+      { id: 'pond-1', name: 'Pond order, wrongly checked', expected: 'Nope' }
+    ].map(({ expected, ...t }, i) => ({
+      ...t,
+      suiteId: suite.id,
+      startUrl: site.url,
+      browser: 'inapp',
+      capture: { network: false, database: null },
+      createdAt: Date.now() - i * 1000,
+      steps: [
+        { type: 'navigate', url: site.url, at: 0 },
+        { type: 'click', selector: 'button[type=submit]', at: 0 },
+        { type: 'check', selector: '#done', expected, match: 'equals', at: 0 }
+      ]
+    }))
+    for (const t of tests) await writeFile(join(dataDir, 'tests', `${t.id}.json`), JSON.stringify(t))
+
+    // A webhook URL is checked; saving it reloads the list.
+    const slackButton = pond.getByRole('button', { name: 'Slack alerts for Pond' })
+    await slackButton.click()
+    const dialog = ui.getByRole('dialog')
+    await dialog.getByLabel('Webhook URL').fill('hooks.slack.com/services/T000')
+    await dialog.getByRole('button', { name: 'Save alerts' }).click()
+    await dialog.getByText(/^That isn’t a web address\./).waitFor()
+    await dialog.getByLabel('Webhook URL').fill(hook.url)
+    if (shots) await ui.screenshot({ path: join(shots, '29-slack-alerts.png') })
+    await dialog.getByRole('button', { name: 'Save alerts' }).click()
+    await slackButton.filter({ hasText: 'Slack alerts on' }).waitFor()
+    await pond.locator('li', { hasText: 'Pond order, wrongly checked' }).waitFor()
+
+    // Run two at once: the failure is posted with its step and report, against the recorded site.
+    await pond.getByLabel('Tests at once').click()
+    await ui.getByRole('option', { name: '2', exact: true }).click()
+    await pond.getByRole('button', { name: 'Run suite' }).click()
+    await pond.getByText('1 of 2 passed', { exact: true }).waitFor({ timeout: 90_000 })
+    await expect.poll(() => hook.posts.length).toBe(1)
+    expect(hook.posts[0].text).toMatch(
+      /^:x: \*Pond\*: 1 of 2 tests failed on the recorded site\.\n• \*Pond order, wrongly checked\* failed at step 3: .+\n {4}Report: Pond order, wrongly checked, <!date\^\d+\^\{date_short_pretty\} \{time\}\|[^>]+>$/
+    )
+    // The webhook is in no report.
+    const reports = join(dataDir, 'reports')
+    for (const d of await readdir(reports)) {
+      for (const f of await readdir(join(reports, d))) {
+        if (f.endsWith('.json') || f.endsWith('.html')) expect(await readFile(join(reports, d, f), 'utf8')).not.toContain('s3cr3tT0ken')
+      }
+    }
+
+    // A group's passing run posts nothing...
+    await tree('Ducks').click()
+    const ducks = ui.getByRole('region', { name: 'Ducks' })
+    await ducks.getByRole('button', { name: 'Run group' }).click()
+    await ducks.getByText('1 of 1 passed', { exact: true }).waitFor({ timeout: 60_000 })
+    await new Promise((r) => setTimeout(r, 2000))
+    expect(hook.posts).toHaveLength(1)
+
+    // ...unless a summary is asked for.
+    await tree('Pond').click()
+    await slackButton.click()
+    await expect(dialog.getByLabel('Webhook URL').inputValue()).resolves.toBe(hook.url)
+    await dialog.getByLabel('Also post a short summary when every test passes').check()
+    await dialog.getByRole('button', { name: 'Save alerts' }).click()
+    await dialog.waitFor({ state: 'detached' })
+    await tree('Ducks').click()
+    await ducks.getByRole('button', { name: 'Run group' }).click()
+    await expect.poll(() => hook.posts.length, { timeout: 60_000 }).toBe(2)
+    expect(hook.posts[1].text).toBe(':white_check_mark: *Pond* › Ducks: 1 test passed on the recorded site.')
+
+    // A webhook Slack refuses says why.
+    hook.answer.status = 404
+    hook.answer.body = 'no_service'
+    await ducks.getByRole('button', { name: 'Run group' }).click()
+    await ui.getByText('The Slack alert wasn’t sent. Slack refused the alert (HTTP 404: no_service).').waitFor({ timeout: 60_000 })
+
+    // Turned off, the suite has no webhook.
+    await tree('Pond').click()
+    await slackButton.click()
+    await dialog.getByRole('button', { name: 'Turn off Slack alerts' }).click()
+    await slackButton.filter({ hasText: /^Slack alerts$/ }).waitFor()
+    expect('slack' in JSON.parse(await readFile(join(dataDir, 'suites.json'), 'utf8')).find((s: { id: string }) => s.id === suite.id)).toBe(false)
+  } finally {
+    await hook.close()
+  }
+}, 240_000)

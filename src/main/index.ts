@@ -1,17 +1,19 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { writeSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, SuiteSchedule, TestEdit, TestPlace } from '../shared/types'
+import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, SlackAlerts, SuiteRunDone, SuiteSchedule, TestEdit, TestPlace } from '../shared/types'
+import { suiteRunResult } from '../shared/suiteRun'
 import { launchBrowser } from './browsers'
 import { parseCliArgs, runCli, type CliCommand } from './cli'
-import { Controller } from './controller'
+import { Controller, type SuiteRunOutcome } from './controller'
 import { testDatabase } from './db'
 import { SCRIPT_LANGUAGES, type ScriptLanguage } from './exportScript'
 import { launchInApp, registerInAppBrowserIpc } from './inAppBrowser'
 import { failureNotice, Scheduler, toastXml } from './scheduler'
 import { KeychainVault } from './secrets'
+import { postToSlack, type Fetch } from './slack'
 import { Store, type VariableInput } from './store'
 
 let mainWindow: BrowserWindow | null = null
@@ -123,7 +125,14 @@ function createWindow(): void {
 app.whenReady().then(() => {
   if (otherInstance) return
   const store = new Store(process.env.RETORA_DATA_DIR ?? join(app.getPath('userData'), 'data'), new KeychainVault(process.env.RETORA_KEYCHAIN_SERVICE || undefined))
-  controller = new Controller(store, (kind, opts) => launchBrowser(kind, launchInApp, opts), emit)
+  controller = new Controller(
+    store,
+    (kind, opts) => launchBrowser(kind, launchInApp, opts),
+    emit,
+    undefined,
+    // Through Chromium's network stack, so Slack alerts use the system's proxy, as replays do.
+    (url, message) => postToSlack(url, message, net.fetch as unknown as Fetch)
+  )
   registerInAppBrowserIpc()
   if (cli) return runFromCommandLine(cli, store)
 
@@ -171,6 +180,8 @@ app.whenReady().then(() => {
   ipcMain.handle('suites:stop-scheduled-run', () => controller.stopScheduledRun())
   // A Run suite under way in the window, so a scheduled run doesn't start between its tests.
   ipcMain.handle('suites:hold', (_e, on: boolean) => controller.holdForSuiteRun(on))
+  ipcMain.handle('suites:slack', (_e, req: { suiteId: string; slack: SlackAlerts | null }) => store.setSlackAlerts(req.suiteId, req.slack))
+  ipcMain.handle('suites:run-done', (_e, run: SuiteRunDone) => controller.alertSuiteRun(run))
   ipcMain.handle('groups:create', (_e, req: { suiteId: string; name: string }) => store.createGroup(req.suiteId, req.name))
   ipcMain.handle('groups:delete', (_e, req: { suiteId: string; groupId: string }) => controller.deleteGroup(req.suiteId, req.groupId))
   ipcMain.handle('environments:create', (_e, req: { suiteId: string; name: string; baseUrl: string }) =>
@@ -244,13 +255,21 @@ app.whenReady().then(() => {
     listSuites: () => store.listSuites(),
     isBusy: () => controller.isBusy,
     run: async (suiteId, environmentId) => {
+      let outcome: SuiteRunOutcome
       try {
-        const notice = failureNotice(await controller.runScheduledSuite(suiteId, environmentId))
-        if (notice) notify(notice.title, notice.body, notice.reportId)
+        outcome = await controller.runScheduledSuite(suiteId, environmentId)
       } catch (err) {
         const suite = (await store.listSuites().catch(() => [])).find((s) => s.id === suiteId)
         notify(`Scheduled run of ${suite ? `“${suite.name}”` : 'a suite'} couldn’t start`, (err as Error).message)
+        return
       }
+      const notice = failureNotice(outcome)
+      if (notice) notify(notice.title, notice.body, notice.reportId)
+      const results = outcome.results.map((r) => suiteRunResult(r.testId, r.result))
+      // Not waited for, so a slow Slack doesn't hold up the next suite that's due.
+      void controller
+        .alertSuiteRun({ suiteId, environmentId, total: outcome.total, results })
+        .catch((err) => notify(`The Slack alert for “${outcome.suite}” wasn’t sent`, (err as Error).message))
     },
     tickMs: Number(process.env.RETORA_SCHEDULE_TICK_MS) || undefined
   })
@@ -274,6 +293,7 @@ async function runFromCommandLine(cmd: CliCommand, store: Store): Promise<void> 
     listTests: () => store.listTests(),
     listSuites: () => store.listSuites(),
     replayTest: (id, environmentId) => controller.replayTest(id, { environmentId }),
+    alertSuiteRun: (run) => controller.alertSuiteRun(run),
     reportPath: (id) => store.reportHtmlPath(id),
     writeFile: async (file, content) => {
       // Relative to the folder the command was run in; a missing folder, such as `results/`, is created.

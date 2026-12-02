@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import type { BrowserKind, TestCase } from '../src/shared/types'
-import { startFixture } from '../tests/fixture'
+import { startFixture, startSlackHook } from '../tests/fixture'
 
 // Runs the built app as `retora run <test>`. Run with `npm run e2e`.
 let site: Awaited<ReturnType<typeof startFixture>>
@@ -147,6 +147,37 @@ it('exits 0 when every test in a suite passes', async () => {
     expect(r.code, r.err).toBe(0)
     expect(r.out).toBe('Running 1 test in “Farm House”.\nReplaying “Buy a mug”…\nPassed (1 of 1 checks passed).\n1 of 1 passed.\n')
   } finally {
+    await rm(data, { recursive: true, force: true })
+  }
+})
+
+it('posts a suite run’s failures to the suite’s Slack webhook', async () => {
+  const data = await mkdtemp(join(tmpdir(), 'retora-cli-'))
+  const hook = await startSlackHook()
+  try {
+    await writeFile(join(data, 'suites.json'), JSON.stringify([{ id: 'farm', name: 'Farm House', groups: [], slack: { webhookUrl: hook.url, notifyOnPass: false } }]))
+    await saveTest('mug-pass', 'Buy a mug', 'inapp', data, { suiteId: 'farm' })
+    await saveTest('mug-fail', 'Buy a cheap mug', 'inapp', data, { suiteId: 'farm', expected: '£5.00' })
+    const r = await retora(['run', '--suite', 'Farm House'], { data })
+    expect(r.code, r.err).toBe(1)
+    expect(r.out).toMatch(/\n1 of 2 passed\.\nPosted the results to Slack\.\n$/)
+    expect(r.out + r.err).not.toContain('s3cr3tT0ken')
+    expect(hook.posts).toHaveLength(1)
+    expect(hook.posts[0].text).toMatch(/^:x: \*Farm House\*: 1 of 2 tests failed on the recorded site\.\n• \*Buy a cheap mug\* failed at step 2: .+\n {4}Report: Buy a cheap mug, <!date\^\d+\^/)
+
+    // A passing run posts nothing; a webhook that can't be reached is reported without its address, and the exit code stays 0.
+    await saveTest('mug-fail', 'Buy a cheap mug', 'inapp', data, { suiteId: 'farm' })
+    expect((await retora(['run', '--suite', 'Farm House'], { data })).code).toBe(0)
+    expect(hook.posts).toHaveLength(1)
+    await writeFile(join(data, 'suites.json'), JSON.stringify([{ id: 'farm', name: 'Farm House', groups: [], slack: { webhookUrl: hook.url, notifyOnPass: true } }]))
+    hook.answer.status = 404
+    hook.answer.body = 'no_service'
+    const refused = await retora(['run', '--suite', 'Farm House'], { data })
+    expect(refused.code, refused.err).toBe(0)
+    expect(refused.err).toBe('The Slack alert wasn’t sent. Slack refused the alert (HTTP 404: no_service).\n')
+    expect(hook.posts[1].text).toBe(':white_check_mark: *Farm House*: All 2 tests passed on the recorded site.')
+  } finally {
+    await hook.close()
     await rm(data, { recursive: true, force: true })
   }
 })

@@ -230,6 +230,10 @@ export function FormDialog(props: {
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // A dialog closed by its owner, not by Cancel, opens again without the last error.
+  useEffect(() => {
+    if (!props.open) setError('')
+  }, [props.open])
   const close = (): void => {
     if (busy) return
     setError('')

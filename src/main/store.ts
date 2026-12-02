@@ -12,6 +12,7 @@ import {
   type ReportSummary,
   type SavedState,
   type SavedStateSummary,
+  type SlackAlerts,
   type Step,
   type SuiteSchedule,
   type SuiteVariable,
@@ -27,6 +28,7 @@ import { formatBytes, MAX_UPLOAD_BYTES, safeFileName } from '../shared/uploads'
 import { oneLine } from '../shared/steps'
 import { addReplay } from '../shared/replays'
 import { renderReportHtml, requestsByStep } from './report'
+import { normalizeSlackWebhook } from './slack'
 import { account, hasPlainSecrets, joinSecrets, keepUnresolved, KeychainError, slotsOf, splitSecrets, type SecretVault, type StoredTest } from './secrets'
 import { normalizeBaseUrl } from './urls'
 
@@ -354,7 +356,12 @@ export class Store {
       if (err.code === 'ENOENT') return '[]'
       throw err
     })
-    return JSON.parse(text)
+    try {
+      return JSON.parse(text)
+    } catch {
+      // The parse error quotes the file, which holds Slack webhooks.
+      throw new Error('suites.json is damaged and can’t be read.')
+    }
   }
 
   /** Throws unless the suite, and the group in it, exist. Queued, so it answers after suite changes already under way. */
@@ -494,6 +501,16 @@ export class Store {
     })
   }
 
+  /** Sets the Slack webhook the suite posts to after a run, or turns alerts off with null. */
+  setSlackAlerts(suiteId: string, slack: SlackAlerts | null): Promise<TestSuite> {
+    return this.changeSuites((suites) => {
+      const suite = findSuite(suites, suiteId)
+      if (slack) suite.slack = { webhookUrl: normalizeSlackWebhook(slack.webhookUrl), notifyOnPass: slack.notifyOnPass === true }
+      else delete suite.slack
+      return suite
+    })
+  }
+
   updateVariable(suiteId: string, id: string, input: VariableInput): Promise<SuiteVariable> {
     return this.changeSuites((suites) => {
       const suite = findSuite(suites, suiteId)
@@ -578,7 +595,8 @@ export class Store {
       const suites = await this.listSuites()
       const result = await change(suites)
       await mkdir(this.root, { recursive: true })
-      await writeWhole(this.suitesFile, JSON.stringify(suites, null, 2))
+      // It holds Slack webhooks, which anyone can post with: readable by this user only.
+      await writeWhole(this.suitesFile, JSON.stringify(suites, null, 2), 0o600)
       return result
     })
   }
@@ -623,6 +641,16 @@ export class Store {
       }
     }
     return out.sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  /** The report's name as the Reports tab lists it, or undefined if it was deleted. */
+  async reportName(id: string): Promise<{ testName: string; createdAt: number } | undefined> {
+    try {
+      const r: StoredReport = JSON.parse(await readFile(join(this.reportsDir, safeId(id), 'report.json'), 'utf8'))
+      return typeof r.testName === 'string' && typeof r.createdAt === 'number' && Number.isFinite(new Date(r.createdAt).getTime()) ? { testName: r.testName, createdAt: r.createdAt } : undefined
+    } catch {
+      return undefined
+    }
   }
 
   async deleteReport(id: string): Promise<void> {

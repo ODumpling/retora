@@ -818,3 +818,31 @@ export async function clickIn(page: Page, path: string[], selector: string, arri
   if (arrives) await until('click', () => b.el.evaluate((e) => e.hasAttribute('data-clicked')), async () => undefined)
   await b.el.evaluate((e) => (e.removeAttribute('data-clicked'), e.removeAttribute('data-hovered')))
 }
+
+/** A stand-in Slack incoming webhook on this computer: keeps the messages posted to it, and answers with `answer`. */
+export async function startSlackHook(): Promise<{
+  /** The webhook URL. Its last part, `s3cr3tT0ken`, must show up nowhere but the posts. */
+  url: string
+  posts: { text: string }[]
+  answer: { status: number; body: string }
+  close(): Promise<void>
+}> {
+  const posts: { text: string }[] = []
+  const answer = { status: 200, body: 'ok' }
+  const server: Server = createServer((req, res) => {
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      posts.push(JSON.parse(body))
+      res.writeHead(answer.status).end(answer.body)
+    })
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/services/T000/B000/s3cr3tT0ken`,
+    posts,
+    answer,
+    close: () => new Promise<void>((r) => server.close(() => r()))
+  }
+}
