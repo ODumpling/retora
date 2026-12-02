@@ -282,11 +282,8 @@ describe('runCli with a suite', () => {
     expect(r.replayed.map(([id]) => id)).toEqual(['t3', 't2', 't4', 't1'])
     expect(r.out.slice(-3)).toEqual(['3 of 4 passed.', 'JUnit results: /work/out/junit.xml', 'JSON results: /work/out/results.json'])
     const junit = r.files['out/junit.xml']
-    const d = new Date(1_800_000_000_000)
-    const two = (n: number): string => String(n).padStart(2, '0')
-    const localTime = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
     expect(junit).toContain('<testsuites name="Retora" tests="4" failures="1" errors="0" skipped="0" time="6.000">')
-    expect(junit).toContain(`<testsuite name="Farm House" tests="4" failures="1" errors="0" skipped="0" time="6.000" timestamp="${localTime}">`)
+    expect(junit).toContain(`<testsuite name="Farm House" tests="4" failures="1" errors="0" skipped="0" time="6.000" timestamp="2027-01-15T08:00:00Z">`)
     expect(junit).toContain('<testcase name="Open the shop" classname="Farm House" time="1.500"/>')
     expect(junit).toContain(
       [

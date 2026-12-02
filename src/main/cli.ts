@@ -185,6 +185,7 @@ export interface RunResults {
 }
 
 const status = (r: TestRun): 'passed' | 'failed' | 'error' => (!r.result ? 'error' : r.result.ok ? 'passed' : 'failed')
+const count = (runs: TestRun[], s: ReturnType<typeof status>): number => runs.filter((r) => status(r) === s).length
 
 /** What a replay's result says, as printed: passed, failed at a step, or couldn't run. */
 function describeResult(result: ReplayResult, test: TestCase): string {
@@ -271,14 +272,13 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     run({ result, message, ...(report ? { report } : {}) })
   }
   const results: RunResults = { scope, env, startedAt, ms: Math.max(0, now() - startedAt), runs }
-  const count = (s: ReturnType<typeof status>): number => runs.filter((r) => status(r) === s).length
   if (scope) {
-    const errors = count('error')
-    deps.out(`${count('passed')} of ${runs.length} passed${errors ? `; ${errors} could not be replayed` : ''}.`)
+    const errors = count(runs, 'error')
+    deps.out(`${count(runs, 'passed')} of ${runs.length} passed${errors ? `; ${errors} could not be replayed` : ''}.`)
   }
   // Any failed test makes it 1, as CI expects; 2 only when nothing failed but something couldn't be done.
-  const failed = count('failed') > 0
-  let code = failed ? 1 : count('error') ? 2 : 0
+  const failed = count(runs, 'failed') > 0
+  let code = failed ? 1 : count(runs, 'error') ? 2 : 0
   const files: [string | undefined, string, () => string][] = [
     [options.junit, 'JUnit', () => junitXml(results)],
     [options.json, 'JSON', () => JSON.stringify(jsonResults(results), null, 2) + '\n']
@@ -301,13 +301,6 @@ export function samePath(a: string, b: string, platform: NodeJS.Platform = proce
   return fold(a) === fold(b)
 }
 
-/** A JUnit timestamp: local time with no zone, as Ant writes it and Jenkins reads it. */
-function localTimestamp(t: number): string {
-  const d = new Date(t)
-  const two = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
-}
-
 const placeName = (place: FoundPlace | undefined): { suite: string | null; group: string | null } => ({
   suite: place?.suite.name ?? null,
   group: place?.group?.name ?? null
@@ -315,16 +308,15 @@ const placeName = (place: FoundPlace | undefined): { suite: string | null; group
 
 /** The results as JSON: totals, then each test with its status, message and report. Step numbers count from 1. */
 export function jsonResults({ scope, env, startedAt, ms, runs }: RunResults): unknown {
-  const count = (s: ReturnType<typeof status>): number => runs.filter((r) => status(r) === s).length
   return {
     ...placeName(scope),
     environment: env ? { name: env.name, baseUrl: env.baseUrl } : null,
     startedAt: new Date(startedAt).toISOString(),
     durationMs: ms,
     total: runs.length,
-    passed: count('passed'),
-    failed: count('failed'),
-    errors: count('error'),
+    passed: count(runs, 'passed'),
+    failed: count(runs, 'failed'),
+    errors: count(runs, 'error'),
     tests: runs.map((r) => ({
       id: r.test.id,
       name: r.test.name,
@@ -354,14 +346,13 @@ function xml(text: string, attribute = false): string {
  * couldn't be replayed. Report paths are in the failure text, or in <system-out> for a pass that needed a retry.
  */
 export function junitXml({ scope, env, startedAt, ms, runs }: RunResults): string {
-  const count = (s: ReturnType<typeof status>): number => runs.filter((r) => status(r) === s).length
   const seconds = (n: number): string => (n / 1000).toFixed(3)
-  const totals = `tests="${runs.length}" failures="${count('failed')}" errors="${count('error')}" skipped="0" time="${seconds(ms)}"`
+  const totals = `tests="${runs.length}" failures="${count(runs, 'failed')}" errors="${count(runs, 'error')}" skipped="0" time="${seconds(ms)}"`
   const name = scope ? placePath(scope) : (runs[0]?.test.name ?? 'Retora')
   const lines = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<testsuites name="Retora" ${totals}>`,
-    `  <testsuite name="${xml(name, true)}" ${totals} timestamp="${localTimestamp(startedAt)}">`
+    `  <testsuite name="${xml(name, true)}" ${totals} timestamp="${new Date(startedAt).toISOString().replace(/\.\d+Z$/, 'Z')}">`
   ]
   if (env) {
     lines.push(
