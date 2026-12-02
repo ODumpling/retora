@@ -122,14 +122,16 @@ export class Store {
 
   /** Removes copies of files the test's steps no longer upload. */
   private async pruneUploads(test: TestCase): Promise<void> {
-    const used = new Set(test.steps.flatMap((s) => (s.type === 'upload' ? s.files.flatMap((f) => (f.sha256 ? [this.uploadPath(test.id, f)] : [])) : [])))
+    // In NFC, as an older (HFS+) Mac disk lists an accented name decomposed.
+    const nfc = (path: string): string => path.normalize('NFC')
+    const used = new Set(test.steps.flatMap((s) => (s.type === 'upload' ? s.files.flatMap((f) => (f.sha256 ? [nfc(this.uploadPath(test.id, f))] : [])) : [])))
     const list = (path: string): Promise<string[]> => readdir(path).catch(() => [] as string[])
     const dir = this.uploadsDir(test.id)
     for (const sha of await list(dir)) {
       for (const key of await list(join(dir, sha))) {
         const folder = join(dir, sha, key)
         // Compared exactly: on a case-insensitive disk, a copy of “report.pdf” isn't one of “Report.pdf”.
-        for (const name of await list(folder)) if (!used.has(join(folder, name))) await rm(join(folder, name), { recursive: true, force: true })
+        for (const name of await list(folder)) if (!used.has(nfc(join(folder, name)))) await rm(join(folder, name), { recursive: true, force: true })
         if (!(await list(folder)).length) await rm(folder, { recursive: true, force: true })
       }
       if (!(await list(join(dir, sha))).length) await rm(join(dir, sha), { recursive: true, force: true })

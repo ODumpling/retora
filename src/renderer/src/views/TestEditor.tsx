@@ -116,7 +116,7 @@ export function TestEditor(props: {
       <form className="flex flex-col gap-5" onBlur={() => setHistory(endGroup)} onSubmit={(e) => (e.preventDefault(), void save())}>
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <Button type="button" variant="ghost" size="xs" className="-ml-2 mb-1 text-muted-foreground" disabled={saving} onClick={onClose}>
+            <Button type="button" variant="ghost" size="xs" className="-ml-2 mb-1 text-muted-foreground" disabled={saving || copying > 0} onClick={onClose}>
               <ArrowLeft />
               Back to tests
             </Button>
@@ -150,7 +150,7 @@ export function TestEditor(props: {
             >
               <Redo2 />
             </Button>
-            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            <Button type="button" variant="outline" disabled={saving || copying > 0} onClick={onClose}>
               Cancel
             </Button>
             <Button type="submit" disabled={saving || copying > 0}>
