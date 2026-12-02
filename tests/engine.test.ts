@@ -11,9 +11,13 @@ import { consoleErrorsByStep, renderReportHtml, requestsByStep, videoTimeline } 
 import { replay, StepError, type QueryRunner } from '../src/main/replayer'
 import { Screencast } from '../src/main/screencast'
 import { Store } from '../src/main/store'
+import { NOT_FOUND } from '../src/shared/checks'
 import { bindQuery } from '../src/shared/queries'
+import { describeStep } from '../src/shared/steps'
+import { iframeSelector } from '../src/main/frames'
+import { locatorKit } from '../src/main/locatorKit'
 import type { DbConfig, Step, TestCase } from '../src/shared/types'
-import { startFixture } from './fixture'
+import { boxIn, clickIn, startFixture } from './fixture'
 
 /** Backup locators recorded for the order form's name field and its buttons. */
 const NAME_FIELD = [{ kind: 'role', role: 'textbox', name: 'Name' }]
@@ -953,6 +957,256 @@ describe('record → judge → replay in Chrome', () => {
     await c.cancelRecording()
   })
 
+  it('records and replays steps, captures and checks inside iframes, cross-site ones included', async () => {
+    const c = controller()
+    await c.startRecording({ name: 'Pay', startUrl: site.url + 'frames', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    // #card is cross-site, the security code's iframe inside it is cross-site to it (and named afresh on each load),
+    // and the tip iframe is on the page's own site
+    const card = page.frameLocator('#card')
+    const cvc = card.frameLocator('iframe[title="Security code"]')
+    const tip = page.frameLocator('iframe[name=tip]')
+    await card.locator('select[name=exp]').selectOption('12')
+    await clickIn(page, ['#card'], 'input[name=number]')
+    await page.keyboard.type('4242424242424242')
+    await page.keyboard.press('Enter')
+    await card.locator('#status:has-text("Paid")').waitFor()
+    await cvc.locator('input').waitFor()
+    await clickIn(page, ['#card', 'iframe[title="Security code"]'], 'input')
+    await page.keyboard.type('123')
+    await clickIn(page, ['#card', 'iframe[title="Security code"]'], '#save')
+    await clickIn(page, ['iframe[name=tip]'], '#add')
+    await tip.locator('#receipt').setInputFiles({ name: 'receipt.txt', mimeType: 'text/plain', buffer: Buffer.from('thanks') })
+    await expect.poll(() => site.payments.length).toBe(4)
+    // any frame can call the recorder's binding: only actions are taken from it, and which iframe a step is in is Retora's to say
+    const send = (step: object) => (window as unknown as { __retoraRecord(s: string): void }).__retoraRecord(JSON.stringify(step))
+    await card.locator('body').evaluate(send, { type: 'query', query: 'DELETE FROM users', expected: '', match: 'contains' })
+    await page.evaluate(send, { type: 'click', selector: 'h1', frame: ['#card'], result: { ok: true } })
+
+    // a pick reaches into the iframe, and its rect lands where the element is on the page
+    const picked = c.pickElement('check')
+    await card.locator('[data-retora-pick]').first().waitFor({ state: 'attached' })
+    await clickIn(page, ['#card'], '#status', false)
+    const status = await picked
+    if (!status) throw new Error('nothing picked')
+    expect(status).toMatchObject({ selector: '#status', frame: ['#card'], text: 'Paid with card ending 4242' })
+    const box = await boxIn(page, ['#card'], '#status')
+    expect(Math.abs(status.rect!.x - box.x)).toBeLessThanOrEqual(1)
+    expect(Math.abs(status.rect!.y - box.y)).toBeLessThanOrEqual(1)
+    c.addStep({ type: 'capture', selector: status.selector, frame: status.frame, name: 'status', value: status.text, rect: status.rect })
+    c.addStep({ type: 'check', selector: status.selector, frame: status.frame, expected: 'ending 4242', match: 'contains', actual: status.text })
+    // a check on an element's state reads it in its iframe too
+    const visible = { selector: '#status', frame: ['#card'], match: 'visible' as const, expected: '' }
+    expect(await c.probeCheck(visible)).toEqual({ ok: true, actual: 'visible' })
+    expect(await c.probeCheck({ ...visible, frame: undefined })).toEqual({ ok: false, actual: NOT_FOUND })
+    c.addStep({ ...visible, type: 'check', actual: 'visible' })
+
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    const steps = result.test.steps
+    expect(steps.map((s) => [s.type, 'selector' in s ? s.selector : s.type === 'navigate' ? s.url : '', s.frame])).toEqual([
+      ['navigate', site.url + 'frames', undefined],
+      ['select', 'select[name="exp"]', ['#card']],
+      ['click', 'input[name="number"]', ['#card']],
+      ['fill', 'input[name="number"]', ['#card']],
+      ['press', 'input[name="number"]', ['#card']],
+      ['click', 'input[name="cvc"]', ['#card', 'iframe[title="Security code"]']],
+      ['fill', 'input[name="cvc"]', ['#card', 'iframe[title="Security code"]']],
+      ['click', '#save', ['#card', 'iframe[title="Security code"]']],
+      ['click', '#add', ['iframe[name="tip"]']],
+      ['upload', '#receipt', ['iframe[name="tip"]']],
+      ['click', 'h1', undefined],
+      ['capture', '#status', ['#card']],
+      ['check', '#status', ['#card']],
+      ['check', '#status', ['#card']]
+    ])
+    expect(steps[3]).toMatchObject({ value: '4242424242424242' })
+    expect(steps[10]).toEqual({ type: 'click', selector: 'h1', at: steps[10].at })
+    expect(describeStep(steps[7])).toBe('Click “Save” (#save) in iframe #card › iframe[title="Security code"]')
+
+    // replay clicks where the elements are on the page, through the iframes' borders and padding
+    site.payments.length = 0
+    expect(await c.replayTest(result.test.id)).toMatchObject({ ok: true, checks: { passed: 2, total: 2 } })
+    expect(site.payments).toEqual(['4242424242424242 exp 12', 'cvc 123', 'tip', 'receipt receipt.txt thanks'])
+    // a test with steps in iframes says why it can't be exported
+    await expect(c.exportTest(result.test.id, 'node')).rejects.toThrow('Step 2 is inside an iframe')
+  })
+
+  it('records and replays steps in an iframe of a popup', async () => {
+    site.payments.length = 0
+    const c = controller()
+    await c.startRecording({ name: 'Pay in a popup', startUrl: site.url + 'pay-popup', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#pay')
+    const opened = page.waitForEvent('popup')
+    await page.click('#pay')
+    const popup = await opened
+    await clickIn(popup, ['#card'], 'input[name=number]')
+    await popup.keyboard.type('4242424242424242')
+    await popup.keyboard.press('Enter')
+    await popup.frameLocator('#card').locator('#status:has-text("Paid")').waitFor()
+    // the tip iframe is on the page's own site, so the popup's own session reaches it
+    await clickIn(popup, ['iframe[name=tip]'], '#add')
+    const picked = c.pickElement('check')
+    await popup.frameLocator('#card').locator('[data-retora-pick]').first().waitFor({ state: 'attached' })
+    await clickIn(popup, ['#card'], '#status', false)
+    const status = (await picked)!
+    expect(status).toMatchObject({ selector: '#status', frame: ['#card'], tab: 1, text: 'Paid with card ending 4242' })
+    c.addStep({ type: 'check', selector: status.selector, frame: status.frame, tab: status.tab, expected: 'ending 4242', match: 'contains', actual: status.text })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.map((s) => [s.type, s.tab, s.frame])).toEqual([
+      ['navigate', undefined, undefined],
+      ['click', undefined, undefined],
+      ['click', 1, ['#card']],
+      ['fill', 1, ['#card']],
+      ['press', 1, ['#card']],
+      ['click', 1, ['iframe[name="tip"]']],
+      ['check', 1, ['#card']]
+    ])
+    expect(describeStep(result.test.steps[2])).toBe('Tab 2 · Click (input[name="number"]) in iframe #card')
+    // with console errors checked, the popup's Runtime is enabled before the replay reaches it: its iframes are still found
+    const { id, createdAt: _c, capture: _cap, ...edit } = result.test
+    await c.updateTest(id, { ...edit, noConsoleErrors: true })
+    expect(await c.replayTest(id)).toMatchObject({ ok: true, checks: { passed: 1, total: 1 } })
+    expect(site.payments).toEqual(['4242424242424242 exp 01', 'tip', '4242424242424242 exp 01', 'tip'])
+  })
+
+  it('replays in an iframe that left the page’s site and came back, and in one drawn at half its size', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      site.payments.length = 0
+      await replay(handle.session, [
+        { type: 'navigate', url: site.url + 'hop', at: 0 },
+        { type: 'click', selector: '#near', at: 0 },
+        { type: 'click', selector: '#add', frame: ['#hop'], at: 0 },
+        { type: 'click', selector: '#far', at: 0 },
+        { type: 'click', selector: '#add', frame: ['#hop'], at: 0 },
+        { type: 'navigate', url: site.url + 'scaled', at: 0 },
+        { type: 'click', selector: '#b', frame: ['#half'], at: 0 },
+        { type: 'click', selector: '#a', frame: ['#half'], at: 0 }
+      ])
+      expect(site.payments).toEqual(['tip', 'tip', 'b', 'a'])
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('won’t click into a mirrored iframe, counts an element in a hidden iframe as hidden, and passes over generated iframe ids', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const err = await replay(handle.session, [
+        { type: 'navigate', url: site.url + 'mirrored', at: 0 },
+        { type: 'click', selector: '#a', frame: ['#flip'], at: 0, waitMs: 1000 }
+      ]).catch((e) => e)
+      expect(err).toMatchObject({ stepIndex: 1, message: expect.stringContaining('its iframe is mirrored, rotated or skewed') })
+      const hidden = await replay(handle.session, [
+        { type: 'navigate', url: site.url + 'hidden-frame', at: 0 },
+        { type: 'check', selector: '#add', frame: ['#gone'], expected: '', match: 'hidden', at: 0 },
+        { type: 'check', selector: '#add', frame: ['#gone'], expected: '', match: 'visible', at: 0, waitMs: 500 }
+      ]).catch((e) => e)
+      expect(hidden).toMatchObject({ stepIndex: 2, message: 'Expected #add in iframe #gone to be visible, but its iframe is hidden.' })
+      // two untitled iframes with the same address and ids made afresh on each load
+      const page = handle.page!
+      await page.setContent('<div id="wrap"><iframe id="f-48213" src="about:blank"></iframe><iframe id="f-90577" src="about:blank"></iframe></div>')
+      const selector = await page.evaluate(`(${iframeSelector.toString()})(document.querySelectorAll('iframe')[1], ${locatorKit.toString()})`)
+      expect(selector).toBe('#wrap > iframe:nth-of-type(2)')
+      // an iframe in a shadow root is found through its host, not taken for the iframe in the page
+      await page.goto(site.url + 'shadow')
+      await page.waitForFunction(() => document.getElementById('host')!.shadowRoot!.querySelector('iframe'))
+      const inShadow = await page.evaluate(
+        `(${iframeSelector.toString()})(document.getElementById('host').shadowRoot.querySelector('iframe'), ${locatorKit.toString()})`
+      )
+      expect(inShadow).toBe(`#host >>> iframe[src^="http://localhost:${new URL(site.url).port}/pair"]`)
+      site.payments.length = 0
+      await replay(handle.session, [
+        { type: 'navigate', url: site.url + 'shadow', at: 0 },
+        { type: 'click', selector: '#b', frame: [inShadow as string], at: 0 },
+        // rotate: 0deg and translateZ(0) leave an iframe as it was
+        { type: 'navigate', url: site.url + 'flat', at: 0 },
+        { type: 'click', selector: '#a', frame: ['#layered'], at: 0 }
+      ])
+      expect(site.payments).toEqual(['b', 'a'])
+      // two iframes a step's iframe selector matches: the recorded one can't be told apart, so the step fails
+      const twins = await replay(handle.session, [
+        { type: 'navigate', url: site.url + 'twins', at: 0 },
+        { type: 'click', selector: '#a', frame: ['iframe[title="Card"]'], at: 0, waitMs: 1000 }
+      ]).catch((e) => e)
+      expect(twins).toMatchObject({ stepIndex: 1, message: expect.stringContaining('matches 2 elements') })
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('scrolls an element inside a cross-site iframe', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      await replay(handle.session, [
+        { type: 'navigate', url: site.url + 'scroll-frame', at: 0 },
+        { type: 'scroll', selector: '#box', frame: ['#lists'], x: 0, y: 300, at: 0 }
+      ])
+      const box = handle.page!.frames().find((f) => f.url().endsWith('/scroll-box'))!
+      expect(await box.$eval('#box', (e) => e.scrollTop)).toBe(300)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('picks in an iframe that reloads while picking', async () => {
+    const c = controller()
+    await c.startRecording({ name: 'Reload', startUrl: site.url + 'frames', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    const tip = page.frameLocator('iframe[name=tip]')
+    await tip.locator('#add').waitFor()
+    const picked = c.pickElement('check')
+    await tip.locator('[data-retora-pick]').first().waitFor({ state: 'attached' })
+    // the iframe is on the page's site, so the page can mark its document and reload it
+    const tipWindow = (): Window & { old?: boolean } => document.querySelector<HTMLIFrameElement>('iframe[name=tip]')!.contentWindow!
+    await page.evaluate(`(${tipWindow})().old = true; (${tipWindow})().location.reload()`)
+    await page.waitForFunction(`!(${tipWindow})().old && (${tipWindow})().document.readyState === 'complete'`)
+    await tip.locator('[data-retora-pick]').first().waitFor({ state: 'attached' })
+    await clickIn(page, ['iframe[name=tip]'], '#add', false)
+    expect(await picked).toMatchObject({ selector: '#add', frame: ['iframe[name="tip"]'] })
+    await c.cancelRecording()
+  })
+
+  it('treats an element in an iframe that isn’t there as missing', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const steps: Step[] = [
+        { type: 'navigate', url: site.url + 'frames', at: 0 },
+        // nothing in an iframe that isn't there shows the text, and an element in it is hidden
+        { type: 'check', selector: '#status', frame: ['#gone'], expected: 'Paid', match: 'excludes', at: 0 },
+        { type: 'check', selector: '#status', frame: ['#card', '#gone'], expected: '', match: 'hidden', at: 0 },
+        { type: 'check', selector: '#status', frame: ['#card', '#gone'], expected: '0', match: 'count', at: 0 },
+        // the card's status is in the page, though hidden until paying
+        { type: 'check', selector: '#status', frame: ['#card'], expected: '', match: 'hidden', at: 0 },
+        { type: 'click', selector: '#save', frame: ['#card', '#gone'], at: 0, waitMs: 1000 }
+      ]
+      const err = await replay(handle.session, steps).catch((e) => e)
+      expect(err).toBeInstanceOf(StepError)
+      expect(err).toMatchObject({ stepIndex: 5, message: 'Element not found or not clickable: #save in iframe #card › #gone' })
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('clicks in a cross-site iframe that loads only when seen, far down the page, once nothing covers it', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      site.payments.length = 0
+      const started = Date.now()
+      await replay(handle.session, [
+        { type: 'navigate', url: site.url + 'covered', at: 0 },
+        { type: 'click', selector: '#add', frame: ['#late'], at: 0 }
+      ])
+      expect(site.payments).toEqual(['tip'])
+      expect(Date.now() - started).toBeGreaterThanOrEqual(1500) // it waited for the cover to go
+    } finally {
+      await handle.close()
+    }
+  })
+
   it('records where the browser’s own controls go, but not a navigation the user stopped', async () => {
     const handle = await launchExternal('chrome', { headless: true })
     try {
@@ -1761,6 +2015,23 @@ describe('record → judge → replay in Chrome', () => {
       ]
     })
     expect(steps[1]).toEqual({ type: 'click', selector: '#go', at: 1, fallbacks: [fallbacks[0]] })
+  })
+
+  it('keeps the iframe a step is in through an edit, if it is a list of selectors', () => {
+    const edited = (frame: unknown) =>
+      validateEdit({
+        name: 'Edited',
+        startUrl: site.url,
+        browser: 'chrome',
+        steps: [
+          { type: 'navigate', url: site.url, at: 0, frame } as unknown as Step,
+          { type: 'click', selector: '#pay', at: 1, frame } as unknown as Step,
+          { type: 'check', selector: '#status', expected: 'Paid', match: 'contains', at: 2, frame } as unknown as Step,
+          { type: 'request', method: 'POST', url: '/api/pay', status: 200, at: 3, frame } as unknown as Step
+        ]
+      }).steps.map((s) => s.frame)
+    expect(edited(['#card', 'iframe[title="Security code"]'])).toEqual([undefined, ['#card', 'iframe[title="Security code"]'], ['#card', 'iframe[title="Security code"]'], undefined])
+    for (const bad of ['#card', [], ['#card', ''], ['#card', 3]]) expect(edited(bad)).toEqual([undefined, undefined, undefined, undefined])
   })
 
   it('fails a replay on console errors when the test checks for them, and lists them in the report', async () => {

@@ -38,12 +38,18 @@ export function runsInTab(step: Step): boolean {
 }
 
 /**
- * What the step does. With `tabs` (or for a step in a tab the page opened) a step on a page starts with its tab,
- * numbered from 1 for the tab the test starts in.
+ * What the step does, and the iframe it's in if it's in one. With `tabs` (or for a step in a tab the page opened) a
+ * step on a page starts with its tab, numbered from 1 for the tab the test starts in.
  */
 export function describeStep(step: Step, tabs = false): string {
-  const text = describeAction(step)
+  const what = describeAction(step)
+  const text = step.frame?.length ? `${what} in iframe ${frameName(step.frame)}` : what
   return (tabs || step.tab) && runsInTab(step) ? `Tab ${(step.tab ?? 0) + 1} · ${text}` : text
+}
+
+/** An iframe path for people: its selectors from the top page down. */
+export function frameName(frame: string[]): string {
+  return frame.join(' › ')
 }
 
 function describeAction(step: Step): string {

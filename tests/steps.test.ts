@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { announceStep, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, passedOnRetry, stepList, stepWaitMs } from '../src/shared/steps'
+import { announceStep, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, passedOnRetry, stepList, stepWaitMs } from '../src/shared/steps'
 
 describe('step announcements', () => {
   it('names the step number and what it does', () => {
@@ -19,6 +19,12 @@ describe('step announcements', () => {
     expect(announceStep(1, { ...click, tab: 1 })).toBe('Step 1: Tab 2 · Click (#buy)')
     expect(announceStep(1, click, true)).toBe('Step 1: Tab 1 · Click (#buy)')
     expect(announceStep(1, click)).toBe('Step 1: Click (#buy)')
+  })
+
+  it('says which iframe the step is in', () => {
+    expect(describeStep({ type: 'fill', selector: 'input[name="cvc"]', value: '123', frame: ['#card', '#cvc'], at: 0 })).toBe(
+      'Type “123” into input[name="cvc"] in iframe #card › #cvc'
+    )
   })
 })
 

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { startFixture } from '../tests/fixture'
+import { clickIn, startFixture } from '../tests/fixture'
 
 // Drives the built app. Run with `npm run e2e`.
 let app: ElectronApplication
@@ -205,6 +205,57 @@ it('captures a value and checks it at checkout', async () => {
   await row.getByRole('button', { name: 'Replay', exact: true }).click()
   await row.locator('.ok:has-text("Passed · 3 of 3 checks met")').waitFor()
   site.price = '£100.00'
+})
+
+it('records steps and checks inside iframes, cross-site ones included, and replays them', async () => {
+  await newRecording('Pay by card', site.url + 'frames')
+  const { page: browserWin } = await startRecording()
+  site.payments.length = 0
+  // #card is cross-site, the security code's iframe inside it is cross-site to it, and the tip iframe is on the page's own site
+  await clickIn(browserWin, ['#card'], 'input[name=number]')
+  await browserWin.keyboard.type('4242424242424242')
+  await browserWin.keyboard.press('Enter')
+  await browserWin.frameLocator('#card').locator('#status:has-text("Paid")').waitFor()
+  await clickIn(browserWin, ['#card', 'iframe[title="Security code"]'], 'input')
+  await browserWin.keyboard.type('123')
+  await clickIn(browserWin, ['#card', 'iframe[title="Security code"]'], '#save')
+  await clickIn(browserWin, ['iframe[name=tip]'], '#add')
+  await ui.waitForSelector('.steps li:nth-child(8)')
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual([
+    `Go to ${site.url}frames`,
+    'Click (input[name="number"]) in iframe #card',
+    'Type “4242424242424242” into input[name="number"] in iframe #card',
+    'Press Enter in input[name="number"] in iframe #card',
+    'Click (input[name="cvc"]) in iframe #card › iframe[title="Security code"]',
+    'Type “123” into input[name="cvc"] in iframe #card › iframe[title="Security code"]',
+    'Click “Save” (#save) in iframe #card › iframe[title="Security code"]',
+    'Click “Add a tip” (#add) in iframe iframe[name="tip"]'
+  ])
+
+  // a check picks an element inside the cross-site iframe
+  await ui.getByRole('button', { name: 'Add a check' }).click()
+  await browserWin.frameLocator('#card').locator('[data-retora-pick]').first().waitFor({ state: 'attached' })
+  await clickIn(browserWin, ['#card'], '#status', false)
+  expect(await ui.getByLabel('Must show', { exact: true }).inputValue()).toBe('Paid with card ending 4242')
+  await ui.getByText('in iframe #card').first().waitFor()
+  await ui.waitForSelector('text=Matches the page now')
+  await ui.getByRole('button', { name: 'Add check' }).click()
+  await ui.waitForSelector('.steps li.met:nth-child(9)')
+  if (shots) await ui.screenshot({ path: join(shots, '8b-iframe-check.png') })
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  await ui.waitForSelector('text=Pay by card')
+  expect(site.payments).toEqual(['4242424242424242 exp 01', 'cvc 123', 'tip'])
+
+  // headless, then watched
+  const row = ui.locator('.list li', { hasText: 'Pay by card' })
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · 1 of 1 checks met")').waitFor()
+  expect(site.payments.slice(3)).toEqual(['4242424242424242 exp 01', 'cvc 123', 'tip'])
+  await row.getByRole('button', { name: 'Watch', exact: true }).click()
+  await row.getByRole('button', { name: 'Replay', exact: true }).waitFor() // done replaying
+  await row.locator('.ok:has-text("Passed · 1 of 1 checks met")').waitFor()
+  expect(site.payments.slice(6)).toEqual(['4242424242424242 exp 01', 'cvc 123', 'tip'])
 })
 
 it('checks a request picked from the ones the page made, or written by hand, and edits it', async () => {

@@ -38,6 +38,11 @@ export interface Located {
   fallbacks?: Locator[]
   /** In a replay's report: the backup that found the element, when the selector didn't. */
   foundBy?: Locator
+  /**
+   * The iframe the element is in: a selector for each iframe from the top page down, each found in the
+   * document of the one before. Missing for the top page.
+   */
+  frame?: string[]
 }
 
 export type Step = (
@@ -186,6 +191,8 @@ export interface RecentRequests {
 /** An element picked in the page while recording, to capture or check. */
 export interface PickedElement {
   selector: string
+  /** The iframe the element is in, as on a step. */
+  frame?: string[]
   text: string
   rect?: StepRect
   fallbacks?: Locator[]
@@ -196,9 +203,20 @@ export interface PickedElement {
 }
 
 export type NewCheckStep =
-  | { type: 'capture'; selector: string; name: string; value: string; rect?: StepRect; fallbacks?: Locator[]; tab?: number }
+  | { type: 'capture'; selector: string; frame?: string[]; name: string; value: string; rect?: StepRect; fallbacks?: Locator[]; tab?: number }
   /** `actual` is what the element showed when it was picked. */
-  | { type: 'check'; selector: string; expected: string; match: CheckMatch; attribute?: string; actual: string; rect?: StepRect; fallbacks?: Locator[]; tab?: number }
+  | {
+      type: 'check'
+      selector: string
+      frame?: string[]
+      expected: string
+      match: CheckMatch
+      attribute?: string
+      actual: string
+      rect?: StepRect
+      fallbacks?: Locator[]
+      tab?: number
+    }
   | { type: 'request'; method: string; url: string; status: number }
   /** Run straight away on the recording's database, to show how it goes. */
   | { type: 'query'; query: string; expected: string; match: TextMatch }

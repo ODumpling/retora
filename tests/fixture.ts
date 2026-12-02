@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import type { ElementHandle, Page } from 'playwright-core'
 
 const FORM = `<!doctype html><html><body>
 <h1>Order</h1>
@@ -240,6 +241,51 @@ const UPLOAD = `<!doctype html><h1>Send documents</h1>
 </form>`
 
 /**
+ * A checkout with a card form in a cross-site iframe (localhost, not 127.0.0.1), which has an iframe of its own back
+ * on the page's site, and a same-site iframe beside it. The card iframe sits below the fold's top, with a border and
+ * padding, so a click in it has to land at the right place on the page.
+ */
+const FRAMES = (port: number): string => `<!doctype html><h1>Pay</h1>
+<iframe id="card" src="http://localhost:${port}/card" style="display:block;width:420px;height:300px;margin:60px 0 0 30px;border:4px solid #888;padding:6px"></iframe>
+<iframe name="tip" src="/tip" style="display:block;width:420px;height:120px"></iframe>`
+
+// Enter in the card number pays. The security code's iframe gets a new name on each load, as payment providers' do.
+const CARD = (port: number): string => `<!doctype html><form id="pay"><input name="number" placeholder="Card number">
+<select name="exp"><option value="01">01</option><option value="12">12</option></select><button type="submit">Pay</button></form>
+<p id="status" hidden></p>
+<iframe name="__privateFrame${Math.floor(Math.random() * 1e6)}" title="Security code" src="http://127.0.0.1:${port}/cvc" style="width:300px;height:60px"></iframe>
+<script>
+document.getElementById('pay').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const number = e.target.number.value;
+  await fetch('/api/pay', { method: 'POST', body: number + ' exp ' + e.target.exp.value });
+  const status = document.getElementById('status');
+  status.textContent = 'Paid with card ending ' + number.slice(-4);
+  status.hidden = false;
+});
+</script>`
+
+/** A cross-site iframe that loads only when seen, far down the page, under a cover that goes 1.5 s after the page loads. */
+const COVERED = (port: number): string => `<!doctype html><div style="height:1500px">Scroll down</div>
+<iframe id="late" loading="lazy" src="http://localhost:${port}/tip" style="width:300px;height:80px"></iframe>
+<div id="cover" style="position:fixed;inset:0;background:rgba(0,0,0,.3)"></div>
+<script>addEventListener('load', () => setTimeout(() => document.getElementById('cover').remove(), 1500))</script>`
+
+const CVC = `<!doctype html><input name="cvc"><button id="save">Save</button>
+<script>
+document.getElementById('save').addEventListener('click', () => fetch('/api/pay', { method: 'POST', body: 'cvc ' + document.querySelector('input').value }));
+</script>`
+
+const TIP = `<!doctype html><button id="add">Add a tip</button><input type="file" id="receipt">
+<script>
+document.getElementById('add').addEventListener('click', () => fetch('/api/pay', { method: 'POST', body: 'tip' }));
+document.getElementById('receipt').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  fetch('/api/pay', { method: 'POST', body: 'receipt ' + file.name + ' ' + (await file.text()) });
+});
+</script>`
+
+/**
  * The upload form after a redesign: the file input is shown and renamed, and only its test id stays; or
  * the test id moved to a text field, which an upload mustn't take for its file input.
  */
@@ -442,12 +488,16 @@ export async function startFixture(): Promise<{
   signins: string[]
   /** When set, /dialogs acts without showing its dialogs. */
   dialogsOff: boolean
+  /** What the iframes of /frames sent. */
+  payments: string[]
   close(): Promise<void>
 }> {
   const orders: string[] = []
   const feedTops: number[] = []
   const uploads: string[] = []
   const drops: string[] = []
+  const payments: string[] = []
+  let port = 0
   const state: {
     clicks: number
     price: string
@@ -539,6 +589,48 @@ export async function startFixture(): Promise<{
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(req.url === '/basket' ? BASKET : NOISY)
     }
+    if (['/frames', '/card', '/cvc', '/tip', '/covered', '/pay-popup', '/hop', '/scaled', '/pair', '/mirrored', '/hidden-frame', '/shadow', '/twins', '/flat', '/scroll-frame', '/scroll-box'].includes(req.url ?? '')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      const pages: Record<string, string> = {
+        '/frames': FRAMES(port),
+        '/card': CARD(port),
+        '/cvc': CVC,
+        '/tip': TIP,
+        '/covered': COVERED(port),
+        // the checkout with its card iframe opens in a popup
+        '/pay-popup': `<!doctype html><button id="pay" onclick="window.open('/frames', 'pay', 'width=600,height=700')">Pay</button>`,
+        // an iframe that moves from a cross-site page to one on the page's site and back
+        '/hop': `<!doctype html><button id="near" onclick="hop.src = '/tip'">Near</button>
+<button id="far" onclick="hop.src = 'http://localhost:${port}/tip'">Far</button>
+<iframe id="hop" src="http://localhost:${port}/tip" style="width:300px;height:80px"></iframe>`,
+        // a cross-site iframe drawn at half its size
+        '/scaled': `<!doctype html><iframe id="half" src="http://localhost:${port}/pair"
+style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin:0 0;border:10px solid #888"></iframe>`,
+        '/mirrored': `<!doctype html><iframe id="flip" src="http://localhost:${port}/pair" style="width:500px;height:200px;transform:scaleX(-1)"></iframe>`,
+        // a cross-site iframe in a shadow root, after an iframe in the page itself
+        '/shadow': `<!doctype html><iframe src="/tip"></iframe><div id="host"></div>
+<script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<iframe src="http://localhost:${port}/pair" style="width:500px;height:200px"></iframe>'</script>`,
+        // a list that scrolls inside a cross-site iframe
+        '/scroll-frame': `<!doctype html><iframe id="lists" src="http://localhost:${port}/scroll-box" style="width:300px;height:200px"></iframe>`,
+        '/scroll-box': '<!doctype html><div id="box" style="height:100px;overflow:auto"><div style="height:1000px"></div></div>',
+        '/twins': '<!doctype html><iframe title="Card" src="/pair"></iframe><iframe title="Card" src="/pair"></iframe>',
+        // transforms that leave an iframe as it was
+        '/flat': `<!doctype html><div style="transform:translateZ(0)"><iframe id="layered" src="http://localhost:${port}/pair" style="width:500px;height:200px;rotate:0deg"></iframe></div>`,
+        '/hidden-frame': '<!doctype html><iframe id="gone" src="/tip" style="visibility:hidden"></iframe>',
+        '/pair': `<!doctype html><button id="a" style="width:220px;height:150px">A</button><button id="b" style="width:220px;height:150px">B</button>
+<script>for (const b of document.querySelectorAll('button')) b.onclick = () => fetch('/api/pay', { method: 'POST', body: b.id })</script>`
+      }
+      return res.end(pages[req.url!])
+    }
+    if (req.url === '/api/pay' && req.method === 'POST') {
+      let body = ''
+      req.on('data', (c) => (body += c))
+      req.on('end', () => {
+        payments.push(body)
+        res.end('ok')
+      })
+      return
+    }
     if (req.url === '/state') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(STATE)
@@ -604,13 +696,14 @@ export async function startFixture(): Promise<{
     res.end(FORM)
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
-  const { port } = server.address() as AddressInfo
+  port = (server.address() as AddressInfo).port
   return {
     url: `http://127.0.0.1:${port}/`,
     orders,
     feedTops,
     uploads,
     drops,
+    payments,
     get clicks() {
       return state.clicks
     },
@@ -653,4 +746,58 @@ export async function startFixture(): Promise<{
     },
     close: () => new Promise((r) => server.close(() => r()))
   }
+}
+
+/**
+ * Where an element inside iframes is on the page, from where each iframe's content starts in its parent. Playwright's
+ * own boxes and clicks leave out a cross-site iframe's border and padding, so they can miss what's inside it.
+ */
+export async function boxIn(
+  page: Page,
+  path: string[],
+  selector: string
+): Promise<{ x: number; y: number; width: number; height: number; el: ElementHandle<Element> }> {
+  let frame = page.mainFrame()
+  let x = 0
+  let y = 0
+  for (const sel of path) {
+    const iframe = (await frame.waitForSelector(sel))!
+    const at = await iframe.evaluate((f) => {
+      const r = f.getBoundingClientRect()
+      const cs = getComputedStyle(f)
+      return { x: r.left + f.clientLeft + parseFloat(cs.paddingLeft), y: r.top + f.clientTop + parseFloat(cs.paddingTop) }
+    })
+    x += at.x
+    y += at.y
+    frame = (await iframe.contentFrame())!
+  }
+  const el = (await frame.waitForSelector(selector))!
+  const r = await el.evaluate((e) => e.getBoundingClientRect().toJSON())
+  return { x: x + r.x, y: y + r.y, width: r.width, height: r.height, el }
+}
+
+/**
+ * Clicks an element inside iframes with the mouse. The browser sends the mouse into a cross-site iframe only once it
+ * has drawn it there, so the pointer is moved over the element until it arrives (moves are safe to repeat, clicks
+ * aren't), then clicked; a click arrives a moment after the mouse call returns, so this waits for it too, unless
+ * `arrives` is false (a pick swallows it).
+ */
+export async function clickIn(page: Page, path: string[], selector: string, arrives = true): Promise<void> {
+  const b = await boxIn(page, path, selector)
+  const [x, y] = [b.x + b.width / 2, b.y + b.height / 2]
+  await b.el.evaluate((e) => {
+    e.addEventListener('pointermove', () => e.setAttribute('data-hovered', ''))
+    e.addEventListener('click', () => e.setAttribute('data-clicked', ''), { once: true })
+  })
+  const until = async (what: string, done: () => Promise<boolean>, retry: (i: number) => Promise<void>): Promise<void> => {
+    for (let i = 0, end = Date.now() + 10_000; !(await done()); i++) {
+      if (Date.now() > end) throw new Error(`The ${what} on ${selector} in ${path.join(' › ')} didn’t arrive.`)
+      await retry(i)
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  }
+  await until('pointer', () => b.el.evaluate((e) => e.hasAttribute('data-hovered')), (i) => page.mouse.move(x + (i % 2), y))
+  await page.mouse.click(x, y)
+  if (arrives) await until('click', () => b.el.evaluate((e) => e.hasAttribute('data-clicked')), async () => undefined)
+  await b.el.evaluate((e) => (e.removeAttribute('data-clicked'), e.removeAttribute('data-hovered')))
 }

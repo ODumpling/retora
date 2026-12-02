@@ -146,6 +146,7 @@ export class Controller {
       active.closed = true
       recorder.cancelPick()
       recorder.dropUnreadUploads() // saving needn't wait for reads that can't finish
+      void recorder.settled().then(() => recorder.dropUnreadUploads()) // nor for uploads still finding their iframes
       if (this.active === active) this.emit('record:closed')
     })
     handle.onUserNavigation?.((kind) => recorder.userNavigated(kind))
@@ -306,17 +307,30 @@ export class Controller {
   }
 
   /** How a check on an element's state stands on the recorded page now, to show before it's added and to judge it by. */
-  async probeCheck(check: { selector: string; match: StateMatch; attribute?: string; expected: string; tab?: number }): Promise<{ ok: boolean; actual: string }> {
+  async probeCheck(check: {
+    selector: string
+    frame?: string[]
+    match: StateMatch
+    attribute?: string
+    expected: string
+    tab?: number
+  }): Promise<{ ok: boolean; actual: string }> {
     const a = this.requireLiveRecording()
     await a.recorder.flushToRead() // typing comes before the check
-    // Read in the tab the element was picked in.
-    const session = a.recorder.tabSession(validTab(check.tab) ?? 0)
-    if (!session) throw new Error('The tab the element was picked in has closed.')
+    // Read in the tab, and the iframe, the element was picked in.
+    const frames = a.recorder.tabFrames(validTab(check.tab) ?? 0)
+    if (!frames) throw new Error('The tab the element was picked in has closed.')
     let { text } = fillTemplate(normalizeText(String(check.expected ?? '')), recordingValues(a))
     // As addStep saves a count, so 03 is judged as 3 here too.
     if (check.match === 'count' && /^\d+$/.test(text)) text = String(Number(text))
     // The attribute's name as addStep saves it.
-    const now = await probeState(session, { selector: check.selector, match: check.match, attribute: String(check.attribute ?? '').trim(), expected: text })
+    const now = await probeState(frames, {
+      selector: check.selector,
+      ...inFrame(check.frame),
+      match: check.match,
+      attribute: String(check.attribute ?? '').trim(),
+      expected: text
+    })
     if (!now) throw new Error('Couldn’t read the page: it’s loading, or the selector isn’t valid CSS.')
     return now
   }
@@ -371,7 +385,17 @@ export class Controller {
       // A capture may share a suite variable's name; from then on, the test uses what it captured.
       if (Object.hasOwn(capturedValues(a.recorder.steps), name)) throw new Error(`A value is already captured as {{${name}}}.`)
       if (!normalizeText(input.value)) throw new Error('That element shows no text to capture.')
-      step = { type: 'capture', selector: input.selector, name, value: normalizeText(input.value), at: Date.now(), rect: input.rect, ...located(input), ...tabField(validTab(input.tab)) }
+      step = {
+        type: 'capture',
+        selector: input.selector,
+        name,
+        value: normalizeText(input.value),
+        at: Date.now(),
+        rect: input.rect,
+        ...located(input),
+        ...inFrame(input.frame),
+        ...tabField(validTab(input.tab))
+      }
     } else if (isStateMatch(input.match)) {
       if (input.selector === PAGE_URL) throw new Error('Pick an element to check its state.')
       const fields = stateCheckFields(input.match, input.expected, input.attribute)
@@ -386,6 +410,7 @@ export class Controller {
         rect: input.rect,
         // A count is of what the selector matches, so backups for one element don't apply.
         ...(input.match === 'count' ? {} : located(input)),
+        ...inFrame(input.frame),
         ...tabField(validTab(input.tab)),
         result: { ok: stateMatches(input.match, actual, text), expected: text, actual }
       }
@@ -405,6 +430,7 @@ export class Controller {
         at: Date.now(),
         rect: input.rect,
         ...located(input),
+        ...inFrame(input.frame),
         ...tabField(validTab(input.tab)),
         result: { ok: textMatches(actual, text, input.match), expected: text, actual: excerpt(actual, text, input.match) }
       }
@@ -496,7 +522,10 @@ export class Controller {
     a.recorder.cancelPick()
     // Text typed just before finishing is still buffered in the page.
     if (!a.closed) await a.recorder.flush()
-    else await a.recorder.dialogsAdded()
+    else {
+      await a.recorder.settled() // steps still finding their iframes
+      await a.recorder.dialogsAdded()
+    }
     // Say, a confirm answered while the alert it led to is still open: the page can't record anything more, so add it now.
     a.recorder.addAnswered()
     // The recording stays active until saved, so a failed save can be retried.
@@ -1060,7 +1089,10 @@ export function validateEdit(
     })()
     // The tab is kept as it was; the first step opens the first tab, and network and database checks aren't in one.
     const tab = i > 0 && runsInTab(fields) ? tabField(validTab(raw.tab)) : {}
-    return wait === undefined ? { ...fields, ...tab } : { ...fields, ...tab, waitMs: wait }
+    // A step on an element stays in the iframe it's in.
+    // (A drag is replayed in the page itself.)
+    const frame = 'selector' in fields && fields.type !== 'drag' ? inFrame(raw.frame) : {}
+    return wait === undefined ? { ...fields, ...frame, ...tab } : { ...fields, ...frame, ...tab, waitMs: wait }
   })
   return { name, startUrl, browser: edit.browser, steps, ...(edit.noConsoleErrors === true ? { noConsoleErrors: true } : {}) }
 }
@@ -1073,6 +1105,11 @@ function stepWait(raw: unknown, n: number): number | undefined {
     throw new Error(`Step ${n}: wait more than 0 and at most ${MAX_WAIT_MS / 1000} seconds, or leave it empty for the default.`)
   }
   return ms
+}
+
+/** A step's iframe path, kept only if it's a list of selectors. */
+function inFrame(frame: unknown): { frame?: string[] } {
+  return Array.isArray(frame) && frame.length > 0 && frame.every((f) => typeof f === 'string' && f.trim() !== '') ? { frame: [...frame] } : {}
 }
 
 /** A step's backup locators, if it has well-formed ones. */
