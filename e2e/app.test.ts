@@ -1375,3 +1375,59 @@ function inKeychain(account: string): Promise<boolean> {
   if (process.platform === 'win32') return new AsyncEntry(KEYCHAIN, account).getPassword().then((v) => v !== null)
   return new Promise((resolve) => execFile('security', ['find-generic-password', '-s', KEYCHAIN, '-a', account], (err) => resolve(!err)))
 }
+
+it('saves a signed-in state while recording, and records and replays a test that starts from it', async () => {
+  site.loginBroken = false
+  await newRecording('Sign in', site.url + 'login')
+  const signIn = await startRecording()
+  await signIn.page.waitForSelector('#login')
+  await signIn.page.fill('input[name=email]', 'ada@example.com')
+  await signIn.page.fill('input[name=password]', 'hunter2')
+  await signIn.page.click('button[type=submit]')
+  await signIn.page.waitForSelector('#welcome')
+  await ui.getByRole('textbox', { name: 'Save the state as' }).fill('Ada')
+  await ui.getByRole('button', { name: 'Save', exact: true }).click()
+  await ui.getByText(`Saved “Ada” for ${new URL(site.url).origin}.`).waitFor()
+  if (shots) await ui.screenshot({ path: join(shots, '24-save-state.png') })
+  await ui.getByRole('button', { name: 'Discard' }).click()
+
+  // each in-app browser starts empty: the sign-in stayed with the one it happened in
+  await newRecording('Fresh browser', site.url + 'me')
+  const fresh = await startRecording()
+  await fresh.page.waitForSelector('#token:has-text("No token")')
+  expect(await fresh.page.textContent('#who')).toBe('Signed out')
+  await ui.getByRole('button', { name: 'Discard' }).click()
+
+  await newRecording('My account', site.url + 'me')
+  await ui.getByRole('dialog').getByLabel('Start from').click()
+  await ui.getByRole('option', { name: /^Ada/ }).click()
+  if (shots) await ui.screenshot({ path: join(shots, '25-start-from-state.png') })
+  const { page, toolbar } = await startRecording()
+  await page.waitForSelector('#token:has-text("t-123")')
+  expect(await page.textContent('#who')).toBe('Signed in')
+  // the page the state was loaded on isn't somewhere to go back to
+  expect(await toolbar.getByRole('button', { name: 'Back', exact: true }).isDisabled()).toBe(true)
+  await ui.getByText('Started from: Ada').waitFor()
+  await ui.waitForSelector('.steps li:nth-child(1)')
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual([`Go to ${site.url}me`])
+  // signed in by the cookie, and by the token in local storage
+  for (const [n, text] of [[2, 'Signed out'], [3, 'No token']] as const) {
+    await ui.getByRole('button', { name: 'Check the whole page' }).click()
+    await ui.getByLabel('Page must not show').fill(text)
+    await ui.getByRole('button', { name: 'Add check' }).click()
+    await ui.waitForSelector(`.steps li.met:nth-child(${n})`)
+  }
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'My account' })
+  await row.waitFor()
+
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed")').waitFor()
+  expect(site.paths).not.toContain('/__retora_state__')
+
+  await row.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect.poll(() => ui.getByLabel('Start from').textContent()).toMatch(/^Ada/)
+  if (shots) await ui.screenshot({ path: join(shots, '26-edit-start-state.png') })
+  await ui.getByRole('button', { name: 'Back to tests' }).click()
+})

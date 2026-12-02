@@ -1,7 +1,7 @@
-import { useCallback, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { isCriterion } from '../../../shared/requests'
-import type { Step, TestSuite } from '../../../shared/types'
-import { allPlaces, errorText, NO_SUITE, placePath, placeValueOf } from '@/lib/app'
+import type { SavedStateSummary, Step, TestSuite } from '../../../shared/types'
+import { allPlaces, api, errorText, NO_SUITE, placePath, placeValueOf } from '@/lib/app'
 import { cn } from '@/lib/utils'
 import {
   AlertDialog,
@@ -66,6 +66,54 @@ export function PlaceSelect(props: { id?: string; label?: string; suites: TestSu
         {allPlaces(props.suites).map((p) => (
           <SelectItem key={placeValueOf(p)} value={placeValueOf(p)}>
             {placePath(p)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
+/** The saved browser states, loaded each time `active` turns true. Empty until they arrive, or if they can't be read. */
+export function useSavedStates(active = true): SavedStateSummary[] {
+  const [states, setStates] = useState<SavedStateSummary[]>([])
+  useEffect(() => {
+    if (!active) return
+    let live = true
+    api.invoke<SavedStateSummary[]>('states:list').then((s) => live && setStates(s), () => undefined)
+    return () => void (live = false)
+  }, [active])
+  return states
+}
+
+/**
+ * Picks a saved state to start from, by name. Each name lists the sites it's saved for,
+ * by environment name where a suite has one there.
+ */
+export function StatePicker(props: { id?: string; states: SavedStateSummary[]; suites: TestSuite[]; value: string; disabled?: boolean; onChange: (name: string) => void }) {
+  const byName = new Map<string, { name: string; origins: string[] }>()
+  for (const st of props.states) {
+    const key = st.name.toLowerCase()
+    const entry = byName.get(key) ?? { name: st.name, origins: [] }
+    entry.origins.push(st.origin)
+    byName.set(key, entry)
+  }
+  // A test can name a state that isn't saved (yet); keep it pickable.
+  if (props.value && !byName.has(props.value.toLowerCase())) byName.set(props.value.toLowerCase(), { name: props.value, origins: [] })
+  const siteName = (origin: string): string =>
+    props.suites.flatMap((s) => s.environments ?? []).find((e) => e.baseUrl === origin)?.name ?? origin.replace(/^https?:\/\//, '')
+  const current = props.value ? byName.get(props.value.toLowerCase())?.name : undefined
+  return (
+    // Values are `state:` and a name, or `none` to start from an empty browser.
+    <Select value={current ? `state:${current}` : 'none'} disabled={props.disabled} onValueChange={(v) => props.onChange(v.startsWith('state:') ? v.slice(6) : '')}>
+      <SelectTrigger id={props.id} className="w-full bg-card">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="none">An empty browser</SelectItem>
+        {[...byName.values()].map((e) => (
+          <SelectItem key={e.name.toLowerCase()} value={`state:${e.name}`}>
+            {e.name}
+            <span className="text-muted-foreground">{e.origins.length ? `· ${[...new Set(e.origins.map(siteName))].join(', ')}` : '· not saved'}</span>
           </SelectItem>
         ))}
       </SelectContent>

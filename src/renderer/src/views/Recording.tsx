@@ -39,6 +39,7 @@ import type {
   RecordFinishResult,
   RecordStartRequest,
   SeenRequest,
+  SavedStateSummary,
   StateMatch,
   Step,
   SuiteVariable,
@@ -152,6 +153,11 @@ export function RecordingView(props: {
         <p className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
           <span>{browserLabel(session.browser)}</span>·<span>Network requests: {session.capture.network ? 'on' : 'off'}</span>·
           <span>Database snapshot: {session.capture.database ? 'on' : 'off'}</span>
+          {session.startState && (
+            <>
+              ·<span>Started from: {session.startState}</span>
+            </>
+          )}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -288,6 +294,7 @@ export function RecordingView(props: {
                 disabled={busy || browserClosed || paused}
                 onError={setError}
               />
+              <SaveState disabled={busy || browserClosed} />
             </div>
           </div>
         )}
@@ -422,6 +429,56 @@ function urlPath(href: string): string {
   } catch {
     return href
   }
+}
+
+/**
+ * Saves the browser's cookies and storage under a name, such as after signing in, so tests can start
+ * from it. Works paused too, so signing in needn't be part of the test.
+ */
+function SaveState({ disabled }: { disabled: boolean }) {
+  const [name, setName] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState<SavedStateSummary | null>(null)
+  const [error, setError] = useState('')
+  const save = async (): Promise<void> => {
+    if (disabled || saving || !name.trim()) return // Enter in the field submits even while saving
+    setSaving(true)
+    setError('')
+    setSaved(null)
+    try {
+      setSaved(await api.invoke<SavedStateSummary>('record:save-state', name))
+      setName('')
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <form className="rounded-xl border bg-card p-4 shadow-xs" onSubmit={(e) => (e.preventDefault(), void save())}>
+      <h3 className="text-sm font-semibold">Save browser state</h3>
+      <p className="mt-0.5 text-xs text-muted-foreground">
+        Keep the cookies and local storage, such as after signing in, so tests can start from them instead of signing in each time.
+      </p>
+      <div className="mt-3 flex gap-2">
+        <Input
+          aria-label="Save the state as"
+          className="h-8"
+          value={name}
+          disabled={disabled}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Signed in as admin"
+        />
+        <Button type="submit" variant="outline" size="sm" disabled={disabled || saving || !name.trim()}>
+          {saving ? 'Saving…' : 'Save'}
+        </Button>
+      </div>
+      <p className="mt-2 text-xs text-success empty:hidden" role="status">
+        {saved && `Saved “${saved.name}” for ${saved.origin}.`}
+      </p>
+      <ErrorText>{error}</ErrorText>
+    </form>
+  )
 }
 
 /**
