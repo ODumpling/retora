@@ -108,6 +108,30 @@ describe('recording tabs', () => {
     closeC()
     expect(r.activeTab.index).toBe(0)
   })
+
+  it('keeps a dialog answered in a popup before an action in another tab, while a second dialog holds the popup up', async () => {
+    const first = fakeSession()
+    const r = new Recorder(first)
+    await r.start('https://shop.test/')
+    const fake = fakeSession()
+    // The popup's second dialog stops its page, so flushing it for the first answer never finishes.
+    const popup: typeof fake = { ...fake, send: async (method: string) => (method === 'Runtime.evaluate' ? new Promise(() => undefined) : {}) } as typeof fake
+    expect(r.addTab(tab({ session: popup, openedByPage: true }))).toBe(true)
+    await sleep(0)
+    const record = (s: typeof fake, step: object): void => s.fire('Runtime.bindingCalled', { name: '__retoraRecord', payload: JSON.stringify(step) })
+    record(popup, { type: 'click', selector: '#delete' })
+    popup.fire('Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete?' })
+    popup.fire('Page.javascriptDialogClosed', { result: true })
+    popup.fire('Page.javascriptDialogOpening', { type: 'confirm', message: 'Really?' })
+    await sleep(0)
+    record(first, { type: 'click', selector: '#elsewhere' })
+    expect(r.steps.map(({ at: _at, ...s }) => s)).toEqual([
+      { type: 'navigate', url: 'https://shop.test/' },
+      { type: 'click', selector: '#delete', tab: 1 },
+      { type: 'dialog', dialog: 'confirm', message: 'Delete?', accept: true, tab: 1 },
+      { type: 'click', selector: '#elsewhere' }
+    ])
+  })
 })
 
 describe('request log', () => {

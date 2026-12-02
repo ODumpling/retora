@@ -84,11 +84,17 @@ function dialogMessage(message: string): string {
  * (or at it), before the next action. Checks and captures only read the page, so a dialog can't be theirs: one that
  * opens late, after a check was added, still belongs to the action before. Undefined if the page wasn't expected to show one.
  */
-export function nextDialogStep(steps: Step[], current: number, answered: { has(index: number): boolean }): number | undefined {
+export function nextDialogStep(
+  steps: Step[],
+  current: number,
+  answered: { has(index: number): boolean },
+  /** The tab that shows the dialog: dialog steps recorded in other tabs aren't its. */
+  tab?: number
+): number | undefined {
   for (let i = Math.max(0, current); i < steps.length; i++) {
     const step = steps[i]
     if (step.type === 'dialog') {
-      if (!answered.has(i)) return i
+      if (!answered.has(i) && (tab === undefined || (step.tab ?? 0) === tab)) return i
     } else if (i !== current && !readsOnly(step)) {
       return undefined
     }

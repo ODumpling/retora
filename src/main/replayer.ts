@@ -90,7 +90,7 @@ export interface ReplayTabs {
   get(index: number, timeoutMs: number): Promise<CdpSession>
   isClosed(index: number): boolean
   /** Calls `listener` with each tab the page opens from now on, as it opens. */
-  onOpen?(listener: (session: CdpSession) => void): void
+  onOpen?(listener: (session: CdpSession, index: number) => void): void
 }
 
 /** A browser with only the one tab. */
@@ -121,8 +121,8 @@ export async function replay(browser: CdpSession | ReplayTabs, steps: Step[], op
   const first = await tabs.get(0, 0)
   // A dialog can open in any tab, say a popup asking as it loads.
   const dialogs = answerDialogs(steps)
-  dialogs.add(first)
-  tabs.onOpen?.((s) => dialogs.add(s, true))
+  dialogs.add(first, 0)
+  tabs.onOpen?.((s, index) => dialogs.add(s, index, true))
   // A network check sees the requests of every tab, such as a sign-in popup's.
   const requests = steps.some((s) => s.type === 'request') ? new RequestLog(first) : undefined
   await requests?.start()
@@ -312,8 +312,8 @@ type CheckStep = Extract<Step, { type: 'check' }>
  */
 export function answerDialogs(steps: Step[]): {
   current: number
-  /** Answers the dialogs of a tab's page; `enable` turns on its page events, for a tab the replay hasn't entered yet. */
-  add(session: CdpSession, enable?: boolean): void
+  /** Answers the dialogs of tab `tab`'s page; `enable` turns on its page events, for a tab the replay hasn't entered yet. */
+  add(session: CdpSession, tab: number, enable?: boolean): void
   /** Waits for step `index`'s dialog to have been answered; resolves with the tab it showed in. */
   waitFor(index: number, timeoutMs: number): Promise<CdpSession>
   forget(index: number): void
@@ -356,15 +356,15 @@ export function answerDialogs(steps: Step[]): {
         }
       }
     },
-    add(session: CdpSession, enable = false): void {
-      session.on('Page.javascriptDialogOpening', (p) => opened(session, p))
+    add(session: CdpSession, tab: number, enable = false): void {
+      session.on('Page.javascriptDialogOpening', (p) => opened(session, tab, p))
       if (enable) session.send('Page.enable').catch(() => undefined) // the tab may have closed already
     }
   }
-  const opened = (session: CdpSession, p: { type: string; message?: string }): void => {
+  const opened = (session: CdpSession, tab: number, p: { type: string; message?: string }): void => {
     const handle = (accept: boolean, promptText?: string): Promise<unknown> =>
       session.send('Page.handleJavaScriptDialog', { accept, ...(promptText !== undefined ? { promptText } : {}) })
-    const index = p.type === 'beforeunload' ? undefined : nextDialogStep(steps, state.current, claimed)
+    const index = p.type === 'beforeunload' ? undefined : nextDialogStep(steps, state.current, claimed, tab)
     if (index === undefined) {
       if (p.type !== 'beforeunload') unexpected = { kind: p.type, message: oneLine(String(p.message ?? '')), step: state.current }
       handle(p.type === 'beforeunload').catch(() => undefined) // the page may have gone meanwhile

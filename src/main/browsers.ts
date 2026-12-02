@@ -1,4 +1,4 @@
-import { chromium, type Page } from 'playwright-core'
+import { chromium, type Dialog, type Page } from 'playwright-core'
 import type { BrowserKind } from '../shared/types'
 import type { CdpSession } from './cdp'
 
@@ -91,8 +91,17 @@ export async function launchExternal(
   }
   const context = await browser.newContext({ viewport: opts.headless ? HEADLESS_VIEWPORT : null })
   const page = await context.newPage()
-  // Playwright dismisses dialogs nobody listens for. Leave them to the user while recording and to the replayer.
-  page.on('dialog', () => undefined)
+  // Playwright dismisses dialogs nobody listens for. Leave them to the user while recording and to the replayer,
+  // in every tab; listening on the context catches a popup's dialog before Playwright has announced the popup.
+  const latest = new Map<Page, Dialog>()
+  context.on('dialog', (d) => {
+    const p = d.page()
+    // Retora attaches to the first tab before it loads, so it answers all of its dialogs.
+    if (!opts.replay || !p || p === page) return
+    latest.set(p, d)
+    // Answered by Retora, or replaced by a newer dialog by then, it isn't this one to dismiss.
+    setTimeout(() => void (latest.get(p) === d ? d.dismiss().catch(() => undefined) : undefined), UNANSWERED_DIALOG_MS)
+  })
   const session = (await context.newCDPSession(page)) as unknown as CdpSession
   const closed = once()
   page.on('close', closed.fire)
@@ -110,10 +119,6 @@ export async function launchExternal(
   const ownTargets = new Set<string>()
   context.on('page', (p) => {
     if (p === page) return
-    // As for the first tab, a popup's dialogs are the user's, or the replayer's; one a replay can't see is dismissed.
-    p.on('dialog', (d) => {
-      if (opts.replay) setTimeout(() => void d.dismiss().catch(() => undefined), UNANSWERED_DIALOG_MS) // fails if answered
-    })
     const openedAt = Date.now()
     const tabClosed = once()
     p.on('close', tabClosed.fire)
@@ -160,7 +165,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 /** A browser's tabs by number: 0 is the one it started with, then the tabs the page opened, in order. */
 export class Tabs {
   private tabs: { session: CdpSession; closed: boolean }[]
-  private openListeners: ((session: CdpSession) => void)[] = []
+  private openListeners: ((session: CdpSession, index: number) => void)[] = []
 
   constructor(handle: BrowserHandle) {
     const first = { session: handle.session, closed: false }
@@ -170,12 +175,13 @@ export class Tabs {
       const tab = { session: t.session, closed: false }
       this.tabs.push(tab)
       t.onClosed(() => (tab.closed = true))
-      if (!tab.closed) this.openListeners.forEach((l) => l(t.session))
+      const index = this.tabs.length - 1
+      if (!tab.closed) this.openListeners.forEach((l) => l(t.session, index))
     })
   }
 
-  /** Calls `listener` with each tab the page opens from now on. */
-  onOpen(listener: (session: CdpSession) => void): void {
+  /** Calls `listener` with each tab the page opens from now on, and its number. */
+  onOpen(listener: (session: CdpSession, index: number) => void): void {
     this.openListeners.push(listener)
   }
 

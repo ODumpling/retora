@@ -29,12 +29,20 @@ describe('dialog steps', () => {
     expect(nextDialogStep([click, click, dialog(true)], 0, new Set())).toBeUndefined()
   })
 
+  it('answers a dialog only with a dialog step of its tab', () => {
+    const popupDialog: Step = { ...dialog(true), tab: 1 }
+    const steps = [click, popupDialog, dialog(false)]
+    expect(nextDialogStep(steps, 0, new Set(), 1)).toBe(1)
+    expect(nextDialogStep(steps, 0, new Set(), 0)).toBe(2)
+    expect(nextDialogStep([click, popupDialog], 0, new Set(), 0)).toBeUndefined()
+  })
+
   it('lets a retried action open its dialogs again, past checks, without a retried check losing them', async () => {
     const listeners: Record<string, (p: unknown) => void> = {}
     const session: CdpSession = { on: (event, listener) => void (listeners[event] = listener), send: async <T>() => ({}) as T }
     const check: Step = { type: 'check', selector: '#log', expected: 'x', match: 'contains', at: 0 }
     const dialogs = answerDialogs([click, check, dialog(true)])
-    dialogs.add(session)
+    dialogs.add(session, 0)
     const open = (): void => listeners['Page.javascriptDialogOpening']({ type: 'confirm', message: 'Sure?' })
     open() // while the click runs
     await dialogs.waitFor(2, 100)
@@ -371,7 +379,10 @@ describe('record and replay dialogs in Chrome', () => {
     const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
     if (result.kind !== 'test') throw new Error('expected a test')
     const steps = [...result.test.steps, { type: 'check', selector: '#got', expected: 'left;', match: 'equals', at: 0 } as Step]
-    expect(steps.map(unstamp).slice(1, 2)).toEqual([{ type: 'click', selector: '#open-now', text: 'Open now' }])
+    expect(result.test.steps.map(unstamp)).toEqual([
+      { type: 'navigate', url: site.url + 'asker' },
+      { type: 'click', selector: '#open-now', text: 'Open now' }
+    ])
     await store.editTest(result.test.id, validateEdit({ ...result.test, steps }))
     expect(await controller().replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
   }, 120_000)
