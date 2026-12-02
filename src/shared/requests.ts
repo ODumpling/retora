@@ -20,13 +20,14 @@ export const isValidUrlPattern = (url: string): boolean => /^(\/|\*|[a-z][a-z\d+
 
 /**
  * A URL pattern as checks compare it: trimmed, with an address's scheme and host in lowercase and a bare
- * address given its root path, as browsers report them (https://shop.example is https://shop.example/).
+ * address given its root path, as browsers report them (https://shop.example is https://shop.example/), and no fragment.
  */
 export const normalizeUrlPattern = (url: string): string =>
   url
     .trim()
+    .replace(/#.*$/, '') // never sent, so never seen
     .replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, (origin) => origin.toLowerCase())
-    .replace(/^(https?:\/\/[^/?#*]+)(?=[?#]|$)/, '$1/')
+    .replace(/^(https?:\/\/[^/?#]*[^/?#*])(?=[?#]|$)/, '$1/') // a host ending in * may match the path too
 
 export const isValidStatus = (status: number): boolean => Number.isInteger(status) && status >= 100 && status <= 599
 

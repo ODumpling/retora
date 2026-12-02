@@ -603,7 +603,8 @@ export class Controller {
       browser: o.browser,
       startUrl: o.startUrl,
       ...(o.environment ? { environment: o.environment } : {}),
-      qaNote: o.qaNote,
+      // The default note on a failed recording quotes unmet checks, whose request addresses can carry a typed password.
+      qaNote: maskTypedPasswords(o.qaNote, o.steps),
       steps: o.steps.map((s) => {
         if (s.type === 'fill' && s.secret) return { ...s, value: '••••••' }
         // A request's address can carry a typed password, say in a GET form's query.

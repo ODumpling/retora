@@ -445,6 +445,7 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
 
   let form: ReactNode = null
   if (requestForm) {
+    const opened = requestForm
     form = (
       <RequestCheckForm
         recent={requestForm}
@@ -455,7 +456,8 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
           onError('')
           try {
             await api.invoke('record:add-step', { type: 'request', ...fields } satisfies NewCheckStep)
-            setRequestForm(null)
+            // Only this form: one opened again meanwhile holds a newer draft.
+            setRequestForm((open) => (open === opened ? null : open))
           } catch (err) {
             onError(errorText(err))
           }

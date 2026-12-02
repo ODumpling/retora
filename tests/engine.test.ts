@@ -206,10 +206,12 @@ describe('record → judge → replay in Chrome', () => {
     await page.waitForSelector('#order')
     await page.click('input[name=pin]')
     await page.keyboard.type('4321') // no blur, Enter or click before finishing
-    const result = await c.finishRecording({ verdict: 'fail', qaNote: 'PIN rejected' })
+    // a note can quote a typed password, as the default one does from a request check's address
+    const result = await c.finishRecording({ verdict: 'fail', qaNote: 'PIN rejected: GET /check?pin=4321' })
     if (result.kind !== 'report') throw new Error('expected a report')
     const report = JSON.parse(await readFile(join(dir, 'reports', result.report.id, 'report.json'), 'utf8'))
     expect(report.steps.at(-1)).toMatchObject({ type: 'fill', selector: 'input[name="pin"]', secret: true, value: '••••••' })
+    expect(report.qaNote).toBe('PIN rejected: GET /check?pin=••••••')
     const { span, at } = report.steps.at(-1)
     expect(span.from).toBeLessThanOrEqual(span.to) // typing time, for grouping requests
     expect(span.to).toBeLessThanOrEqual(at + 50)

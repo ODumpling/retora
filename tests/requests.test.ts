@@ -48,6 +48,9 @@ describe('network checks', () => {
     expect(normalizeUrlPattern('https://Shop.example')).toBe('https://shop.example/')
     expect(normalizeUrlPattern('https://shop.example?x=1')).toBe('https://shop.example/?x=1')
     expect(normalizeUrlPattern('https://shop.example*')).toBe('https://shop.example*')
+    expect(normalizeUrlPattern('https://shop.example#top')).toBe('https://shop.example/')
+    expect(normalizeUrlPattern('https://*.shop.example')).toBe('https://*.shop.example/')
+    expect(normalizeUrlPattern('/orders#latest')).toBe('/orders')
   })
 
   it('accepts any HTTP method token, uppercased', () => {
