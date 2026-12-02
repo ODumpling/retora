@@ -61,33 +61,41 @@ export function parseCliArgs(args: string[], defaultApp = false): CliCommand | n
   if (i >= args.length) return null
   if (args[i] !== 'run') return { command: 'unknown', word: args[i] }
   const rest = args.slice(i + 1)
-  const end = rest.indexOf('--')
-  if ((end < 0 ? rest : rest.slice(0, end)).some(isHelp)) return { command: 'help' }
   const isOption = (a: string): boolean => /^--?[^-\s]/.test(a)
   const words: string[] = []
   const options: RunOptions = {}
+  // Help wins over a wrong option, as it does before the command; the first wrong option is reported otherwise.
+  let help = false
+  let error: string | undefined
+  const fail = (message: string): void => void (error ??= message)
   for (let j = 0; j < rest.length; j++) {
     const a = rest[j]
     if (a === '--') {
       words.push(...rest.slice(j + 1))
       break
     }
-    if (!isOption(a)) {
-      words.push(a)
-      continue
+    if (isHelp(a)) help = true
+    else if (!isOption(a)) words.push(a)
+    else {
+      const eq = a.indexOf('=')
+      const flag = eq < 0 ? a : a.slice(0, eq)
+      const key = VALUE_OPTIONS[flag]
+      if (!key) {
+        fail(`Unknown option ${flag}.`)
+        continue
+      }
+      // A value that starts with `-` must be given as `--suite=-x`, so a forgotten value doesn't swallow the next option.
+      // A help flag where the value goes is a missing value, not a request for help: `--env "$ENV"` with ENV=--help
+      // must not exit 0 without running anything.
+      const next = rest[j + 1]
+      const value = eq < 0 ? (next === undefined || next === '--' || (isOption(next) && !isHelp(next)) ? undefined : rest[++j]) : a.slice(eq + 1)
+      if (value === undefined || !value.trim() || isHelp(value)) fail(`${flag} needs a value.`)
+      else if (options[key] !== undefined) fail(`${flag} is given twice.`)
+      else options[key] = value
     }
-    const eq = a.indexOf('=')
-    const flag = eq < 0 ? a : a.slice(0, eq)
-    const key = VALUE_OPTIONS[flag]
-    if (!key) return { command: 'invalid', message: `Unknown option ${flag}.` }
-    if (options[key] !== undefined) return { command: 'invalid', message: `${flag} is given twice.` }
-    // A value that starts with `-` must be given as `--suite=-x`, so a forgotten value doesn't swallow the next option.
-    const value = eq < 0 ? rest[++j] : a.slice(eq + 1)
-    if (value === undefined || !value.trim() || (eq < 0 && (value === '--' || isOption(value)))) {
-      return { command: 'invalid', message: `${flag} needs a value.` }
-    }
-    options[key] = value
   }
+  if (help) return { command: 'help' }
+  if (error) return { command: 'invalid', message: error }
   return { command: 'run', test: words.join(' ').trim(), options }
 }
 

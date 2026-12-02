@@ -53,6 +53,10 @@ describe('parseCliArgs', () => {
     expect(parseCliArgs(['run', '--suite', '--', 'Farm'])).toEqual({ command: 'invalid', message: '--suite needs a value.' })
     expect(parseCliArgs(['run', '--junit='])).toEqual({ command: 'invalid', message: '--junit needs a value.' })
     expect(parseCliArgs(['run', '--env', '  '])).toEqual({ command: 'invalid', message: '--env needs a value.' })
+    // A help flag where a value goes doesn't turn a CI run into a silent exit 0.
+    expect(parseCliArgs(['run', '--suite', 'Shop', '--env', '--help'])).toEqual({ command: 'invalid', message: '--env needs a value.' })
+    expect(parseCliArgs(['run', '--suite', 'Shop', '--junit=-h'])).toEqual({ command: 'invalid', message: '--junit needs a value.' })
+    expect(parseCliArgs(['run', '-x', '-h'])).toEqual({ command: 'help' })
   })
 })
 
