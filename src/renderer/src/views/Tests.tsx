@@ -290,11 +290,15 @@ export function TestsView(props: {
                   title="Find these steps’ elements by the selectors that match them now, keeping their backups"
                   onClick={async () => {
                     setUpdatingSelectors(true)
-                    await act(async () => {
-                      const updated = await api.invoke<TestCase>('tests:update-selectors', t.id)
-                      setResults((prev) => ({ ...prev, [t.id]: updated.lastReplay ?? null }))
-                    })
-                    setUpdatingSelectors(false)
+                    try {
+                      await act(async () => {
+                        const shown = selectorUpdates(r).map(({ stepIndex, selector }) => ({ stepIndex, selector }))
+                        const updated = await api.invoke<TestCase>('tests:update-selectors', { id: t.id, shown })
+                        setResults((prev) => ({ ...prev, [t.id]: updated.lastReplay ?? null }))
+                      })
+                    } finally {
+                      setUpdatingSelectors(false)
+                    }
                   }}
                 >
                   Update selectors

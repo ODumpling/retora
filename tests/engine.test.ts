@@ -1381,13 +1381,14 @@ describe('record → judge → replay in Chrome', () => {
       ]
     }
     await store.saveTest(test)
-    expect((await c.replayTest(test.id)).foundBy?.map((f) => [f.stepIndex, f.selector])).toEqual([
+    const found = (await c.replayTest(test.id)).foundBy ?? []
+    expect(found.map((f) => [f.stepIndex, f.selector])).toEqual([
       [1, '#q-b'],
       [2, '#go-b'],
       [3, '#out-b']
     ])
 
-    const updated = await store.updateSelectors(test.id)
+    const updated = await store.updateSelectors(test.id, found.map(({ stepIndex, selector }) => ({ stepIndex, selector: selector! })))
     expect(updated.steps.map((s) => ('selector' in s ? [s.selector, s.fallbacks] : s.type))).toEqual([
       'navigate',
       ['#q-b', field],

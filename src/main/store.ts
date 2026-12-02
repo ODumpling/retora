@@ -84,23 +84,25 @@ export class Store {
   /**
    * Gives each step a backup locator found on the last replay the selector that replay found its element by,
    * keeping the step's backups, so the next replay finds it by selector. The last replay then lists only steps left as they were.
+   * `shown`: the updates the result on screen offers; they must still be the saved last replay's, as another replay may have run since.
    */
-  updateSelectors(id: string): Promise<TestCase> {
-    // Queued, and read from the saved last replay, so it only changes the steps that replay ran.
+  updateSelectors(id: string, shown: { stepIndex: number; selector: string }[]): Promise<TestCase> {
+    // Queued, and checked against the saved last replay, so it only changes the steps that replay ran.
     return this.serial(async () => {
       const test = await this.getTest(id)
-      const found = test.lastReplay?.foundBy ?? []
-      const fixes = new Map(
-        (test.lastReplay ? selectorUpdates(test.lastReplay) : []).filter((f) => test.steps[f.stepIndex] && 'selector' in test.steps[f.stepIndex]).map((f) => [f.stepIndex, f.selector])
-      )
-      if (!test.lastReplay || !fixes.size) throw new Error('No step’s selector needs updating. Replay the test, then try again.')
-      const { foundBy: _all, ...last } = test.lastReplay
-      const left = found.filter((f) => !fixes.has(f.stepIndex))
-      const updated: TestCase = {
-        ...test,
-        steps: test.steps.map((s, i) => (fixes.has(i) && 'selector' in s ? { ...s, selector: fixes.get(i)! } : s)),
-        lastReplay: { ...last, ...(left.length ? { foundBy: left } : {}) }
-      }
+      const saved = test.lastReplay ? selectorUpdates(test.lastReplay) : []
+      const same = (a: { stepIndex: number; selector: string }[], b: typeof a): boolean =>
+        JSON.stringify(a.map((f) => [f.stepIndex, f.selector])) === JSON.stringify(b.map((f) => [f.stepIndex, f.selector]))
+      if (!test.lastReplay || !saved.length) throw new Error('No step’s selector needs updating. Replay the test, then try again.')
+      if (!Array.isArray(shown) || !same(saved, shown)) throw new Error('The test was replayed again since this result. Update its selectors from the latest result.')
+      const fixes = new Map(saved.map((f) => [f.stepIndex, f.selector]))
+      const steps = test.steps.map((s, i) => {
+        const selector = fixes.get(i)
+        return selector && 'selector' in s ? { ...s, selector } : s
+      })
+      const { foundBy, ...last } = test.lastReplay
+      const left = (foundBy ?? []).filter((f) => !fixes.has(f.stepIndex))
+      const updated: TestCase = { ...test, steps, lastReplay: { ...last, ...(left.length ? { foundBy: left } : {}) } }
       await this.saveTest(updated)
       return updated
     })

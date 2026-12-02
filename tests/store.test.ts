@@ -140,7 +140,7 @@ describe('updating selectors after a backup found the element', () => {
         { stepIndex: 2, locator: buy } // from before suggested selectors were kept
       ]
     })
-    const updated = await store.updateSelectors(test.id)
+    const updated = await store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])
     expect(updated.steps).toEqual([steps[0], { ...steps[1], selector: '#name-b' }, steps[2], steps[3]])
     expect(updated.lastReplay).toEqual({ ok: true, at: 5, foundBy: [{ stepIndex: 2, locator: buy }] })
     expect(await store.getTest(test.id)).toEqual(updated)
@@ -158,16 +158,24 @@ describe('updating selectors after a backup found the element', () => {
         { stepIndex: 2, locator: buy, selector: '#buy-b' }
       ]
     })
-    const updated = await store.updateSelectors(test.id)
+    const updated = await store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])
     expect(updated.steps).toEqual([steps[0], { ...steps[1], selector: '#name-b' }, steps[2], steps[3]])
     expect(updated.lastReplay?.foundBy).toEqual([{ stepIndex: 2, locator: buy, selector: '#buy-b' }])
   })
 
   it('refuses when the last replay has no selector to take', async () => {
     await store.saveTest(ran)
-    await expect(store.updateSelectors(test.id)).rejects.toThrow('No step’s selector needs updating.')
+    await expect(store.updateSelectors(test.id, [])).rejects.toThrow('No step’s selector needs updating.')
     await store.saveLastReplay(test.id, ran, { ok: true, at: 5, foundBy: [{ stepIndex: 2, locator: buy }] })
-    await expect(store.updateSelectors(test.id)).rejects.toThrow('No step’s selector needs updating.')
+    await expect(store.updateSelectors(test.id, [])).rejects.toThrow('No step’s selector needs updating.')
+    expect((await store.getTest(test.id)).steps).toEqual(steps)
+  })
+
+  it('refuses when another replay has run since the result on screen', async () => {
+    await store.saveTest(ran)
+    // shown: step 1 from an earlier replay; saved: a later one (say, from the command line) that found step 2
+    await store.saveLastReplay(test.id, ran, { ok: true, at: 6, foundBy: [{ stepIndex: 2, locator: buy, selector: '#buy-b' }] })
+    await expect(store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])).rejects.toThrow('The test was replayed again since this result.')
     expect((await store.getTest(test.id)).steps).toEqual(steps)
   })
 })

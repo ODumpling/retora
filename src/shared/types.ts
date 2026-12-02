@@ -362,7 +362,10 @@ export interface FoundBy {
   stepIndex: number
   /** The backup locator that found the element. */
   locator: Locator
-  /** A selector for that element as the page showed it, to replace the step's. Missing in results from before this was kept. */
+  /**
+   * A selector for that element as the page showed it, to replace the step's: a test id, id, name or aria-label only it has.
+   * Missing when it has none, and in results from before this was kept.
+   */
   selector?: string
 }
 
