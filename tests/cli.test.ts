@@ -99,6 +99,8 @@ describe('runCli', () => {
     const locator = { kind: 'role' as const, role: 'button', name: 'Buy' }
     const passed = await run('Buy a mug', { ok: true, foundBy: [{ stepIndex: 1, locator }] })
     expect(passed.out.slice(1)).toEqual(['Passed.', 'Step 2’s selector matched nothing; found by button “Buy”.'])
+    const two = await run('Buy a mug', { ok: true, foundBy: [{ stepIndex: 1, locator }, { stepIndex: 2, locator: { kind: 'text', tag: 'a', text: 'Done' } }] })
+    expect(two.out.at(-1)).toBe('Step 2’s selector matched nothing; found by button “Buy”. Step 3’s selector matched nothing; found by text “Done”.')
     const failed = await run('Buy a mug', { ok: false, error: 'Gone', failedStepIndex: 3, foundBy: [{ stepIndex: 1, locator }], reportId: 'r8' })
     expect(failed.out.slice(1)).toEqual([
       'Failed at step 4: Gone',

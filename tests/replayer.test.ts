@@ -95,6 +95,23 @@ describe('backup locators', () => {
     ).rejects.toThrow('not to show “Wrong password”')
   })
 
+  it('watches the selector’s element afresh when it shows up after a backup’s', async () => {
+    // A backup finds a banner at 2 s; the selector's own banner shows up at 3 s and shows the error at 3.6 s.
+    const start = Date.now()
+    const page = {
+      send: async (method: string, params?: any): Promise<any> => {
+        if (method !== 'Runtime.evaluate') return {}
+        const ms = Date.now() - start
+        if (ms >= 3000) return { result: { value: { text: ms >= 3600 ? 'Wrong password' : 'All good' } } }
+        return { result: { value: String(params?.expression).includes('error-banner') ? { text: 'All good', via: 0 } : null } }
+      },
+      on: () => undefined
+    } as unknown as CdpSession
+    await expect(
+      replay(page, [{ type: 'check', selector: '#error', expected: 'Wrong password', match: 'excludes', fallbacks: [backup], waitMs: 6000, at: 0 }])
+    ).rejects.toThrow('not to show “Wrong password”')
+  })
+
   it('tries the backups before a short wait runs out', async () => {
     const found: unknown[] = []
     await replay(pageWithBackup('error-banner', 'Oops'), [{ type: 'capture', selector: '#error', name: 'msg', value: 'Oops', fallbacks: [backup], waitMs: 100, at: 0 }], {

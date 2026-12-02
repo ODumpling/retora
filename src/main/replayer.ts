@@ -1,4 +1,15 @@
-import { comparedUrl, excerpt, fillTemplate, normalizeText, PAGE_URL, targetName, TEXT_OF_SOURCE, textMatches, type Vars } from '../shared/checks'
+import {
+  comparedUrl,
+  ELEMENT_TEXT_SOURCE,
+  excerpt,
+  fillTemplate,
+  normalizeText,
+  PAGE_URL,
+  targetName,
+  TEXT_OF_SOURCE,
+  textMatches,
+  type Vars
+} from '../shared/checks'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS } from '../shared/steps'
 import type { CheckResult, Locator, Step } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
@@ -173,16 +184,17 @@ export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeo
   const t = target(step, timeoutMs, undefined, grace)
   let last: string | undefined
   let quietSince: number | undefined
-  let source: number | undefined // the backup that found the element, once one has
+  let source: number | undefined // what found the element once a backup has: the backup's index, or -1 for the selector
   for (;;) {
     const read = await readOnce(s, t)
     const text = step.selector === PAGE_URL && typeof read?.text === 'string' ? comparedUrl(read.text, expected) : read?.text
     if (typeof text === 'string') found?.(read?.via)
     if (text !== undefined) {
       if (step.match === 'excludes') {
-        // Watching one element doesn't count as watching another a backup then finds, nor does time the selector found nothing.
-        if (typeof text === 'string' && read?.via !== undefined && read.via !== source) {
-          source = read.via
+        // Watching one element doesn't count as watching another found another way, nor does time the selector found nothing.
+        const from = read?.via ?? -1
+        if (typeof text === 'string' && (read?.via !== undefined || source !== undefined) && from !== source) {
+          source = from
           quietSince = undefined
         }
         if (textMatches(text ?? '', expected, 'excludes')) {
@@ -223,10 +235,7 @@ const TEXT_OF = (t: Target): string =>
     : `(() => {
     const found = ${lookup(t)};
     if (!found) return null;
-    const el = found.el, via = found.via;
-    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return { text: el.value, via };
-    if (el instanceof HTMLSelectElement) return { text: el.selectedOptions[0]?.textContent ?? el.value, via };
-    return { text: (el instanceof HTMLElement ? el.innerText : el.textContent) ?? '', via };
+    return { text: (${ELEMENT_TEXT_SOURCE})(found.el), via: found.via };
   })()`
 
 /**

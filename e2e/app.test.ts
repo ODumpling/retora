@@ -589,7 +589,7 @@ it('finds a renamed element by a backup and says which one', async () => {
   // every id and class changed, and the button's accessible name: its visible text still finds it
   site.search = 'renamed'
   await row.getByRole('button', { name: 'Replay', exact: true }).click()
-  await row.locator('.ok:has-text("Passed · step 2’s selector matched nothing; found by text “Search now”.")').waitFor({ timeout: 60_000 })
+  await row.locator('.ok:has-text("Passed · Step 2’s selector matched nothing; found by text “Search now”.")').waitFor({ timeout: 60_000 })
   if (shots) await ui.screenshot({ path: join(shots, '18-found-by-backup.png') })
   site.search = 'recorded'
 })

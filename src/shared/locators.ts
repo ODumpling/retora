@@ -30,5 +30,5 @@ export function cleanLocators(raw: unknown): Locator[] | undefined {
 
 /** Says which steps' selectors missed and what found their elements instead, e.g. for a replay's result. */
 export function foundBySummary(found: { stepIndex: number; locator: Locator }[]): string {
-  return found.map((f) => `step ${f.stepIndex + 1}’s selector matched nothing; found by ${describeLocator(f.locator)}`).join('. ')
+  return found.map((f) => `Step ${f.stepIndex + 1}’s selector matched nothing; found by ${describeLocator(f.locator)}`).join('. ')
 }

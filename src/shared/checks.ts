@@ -35,6 +35,13 @@ export const PAGE = 'body'
 /** Selector of a check on the page's URL. `@` can't start a CSS selector, so it never names an element. */
 export const PAGE_URL = '@url'
 
+/** In-page script reading what an element shows: a field's value, a select's chosen option, or its text. */
+export const ELEMENT_TEXT_SOURCE = `(el) => {
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
+  if (el instanceof HTMLSelectElement) return el.selectedOptions[0]?.textContent ?? el.value;
+  return (el instanceof HTMLElement ? el.innerText : el.textContent) ?? '';
+}`
+
 /**
  * In-page script reading what a check or capture sees: the page's URL for PAGE_URL (decoded, so captured
  * values match it, even ones with / or & in them), a field's value, a select's chosen option, or an element's text; null if it's missing.
@@ -44,10 +51,7 @@ export const TEXT_OF_SOURCE = `(selector) => {
     try { return decodeURIComponent(location.href); } catch { return location.href; }
   }
   const el = document.querySelector(selector);
-  if (!el) return null;
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
-  if (el instanceof HTMLSelectElement) return el.selectedOptions[0]?.textContent ?? el.value;
-  return (el instanceof HTMLElement ? el.innerText : el.textContent) ?? '';
+  return el ? (${ELEMENT_TEXT_SOURCE})(el) : null;
 }`
 
 /** A URL's scheme and host, as a regex source the exported scripts share. */

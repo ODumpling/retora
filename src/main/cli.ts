@@ -113,8 +113,7 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
   const report = (): void => void (result.reportId && deps.out(`Report: ${deps.reportPath(result.reportId)}`))
   // Which steps' selectors missed, so they can be updated.
   const foundBy = (): void => {
-    const s = result.foundBy?.length ? foundBySummary(result.foundBy) : ''
-    if (s) deps.out(`${s[0].toUpperCase()}${s.slice(1)}.`)
+    if (result.foundBy?.length) deps.out(`${foundBySummary(result.foundBy)}.`)
   }
   if (result.ok) {
     // A pass that needed retries also gets a report, as in the app.
