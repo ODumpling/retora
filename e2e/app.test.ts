@@ -891,7 +891,9 @@ it('searches tests by name, start URL and steps', async () => {
 
   // a name, then a start URL
   await search.fill('egg to the')
-  await results.getByRole('status').filter({ hasText: '1 test matches “egg to the”' }).waitFor()
+  await results.getByText('1 test matches “egg to the”', { exact: true }).waitFor()
+  // and screen readers hear the count from a live region that was there before the search
+  await ui.getByRole('status').filter({ hasText: '1 test matches “egg to the”' }).waitFor({ state: 'attached' })
   await hit('Add an egg to the basket').locator('mark', { hasText: 'egg to the' }).waitFor()
   await search.fill('/shop')
   await hit('Buy mug').getByText(`Starts at ${site.url}shop`).waitFor()
@@ -1160,9 +1162,9 @@ it('tags tests, filters the list by tag, and runs every test with a tag', async 
   const search = ui.getByRole('searchbox', { name: 'Search tests' })
   const results = ui.getByRole('region', { name: 'Search results' })
   await search.fill('egg')
-  await results.getByRole('status').filter({ hasText: '1 test tagged “smoke” matches “egg”' }).waitFor()
+  await results.getByText('1 test tagged “smoke” matches “egg”', { exact: true }).waitFor()
   await pickTag('checkout')
-  await results.getByRole('status').filter({ hasText: 'No tests tagged “checkout” match “egg”.' }).waitFor()
+  await results.getByText('No tests tagged “checkout” match “egg”.', { exact: false }).waitFor()
   await search.fill('grace')
   await expect.poll(() => results.locator('.list > li').allTextContents()).toEqual([expect.stringContaining('Order as Grace')])
   await search.press('Escape')

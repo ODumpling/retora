@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { Bell, Braces, CalendarClock, Ellipsis, Eye, Globe, Pencil, Play, Plus, Search, Tag, Trash2, X } from 'lucide-react'
-import { highlightParts, searchTest, type TestMatch } from '../../../shared/search'
+import { highlightParts, searchedUrl, searchTest, type TestMatch } from '../../../shared/search'
 import { passedOnRetry, stepList } from '../../../shared/steps'
 import { generatedSummary } from '../../../shared/generated'
 import { dayName, describeSchedule, WEEK } from '../../../shared/schedule'
@@ -177,6 +177,8 @@ export function TestsView(props: {
   const searching = query.trim() !== ''
   /** Tests whose matching steps are all listed, not just the first few. */
   const [allStepMatches, setAllStepMatches] = useState<ReadonlySet<string>>(new Set())
+  /** Each test's match for the last query it was searched for, so re-renders (say, during a replay) don't search again. */
+  const searchCache = useRef(new WeakMap<TestCase, { query: string; match: TestMatch | null }>())
   const [confirmDialog, confirm] = useConfirm()
   /** The ⋯ button of the last menu opened, to return focus to after a dialog it opened. */
   const menuTrigger = useRef<HTMLButtonElement | null>(null)
@@ -421,20 +423,28 @@ export function TestsView(props: {
             {t.data ? ` · ${plural(t.data.rows.length, 'data row')}` : ''} · {browserLabel(t.browser)} · {formatDate(t.createdAt)}
           </div>
           {match?.url && (
-            <div className="truncate text-xs text-muted-foreground">
-              Starts at <span className="font-mono">{marked(t.startUrl)}</span>
+            <div className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
+              Starts at <span className="font-mono">{marked(searchedUrl(t))}</span>
             </div>
           )}
           {match && stepsShown && stepsShown.length > 0 && (
             <ul className="step-matches mt-1 flex flex-col gap-0.5 text-xs" aria-label={`Matching steps in ${t.name}`}>
               {stepsShown.map((s) => (
-                <li key={s.index} className="truncate" title={s.text}>
+                // Wraps, so a match at the end of a long step still shows.
+                <li key={s.index} id={`step-match-${t.id}-${s.index}`} tabIndex={-1} className="[overflow-wrap:anywhere] outline-none">
                   <span className="text-muted-foreground">Step {s.index + 1}:</span> {marked(s.text)}
+                  {s.also && <span className="text-muted-foreground"> · matches {marked(s.also)}</span>}
                 </li>
               ))}
               {match.steps.length > stepsShown.length && (
                 <li>
-                  <Button variant="link" size="xs" className="h-auto p-0" onClick={() => setAllStepMatches((prev) => new Set(prev).add(t.id))}>
+                  <Button variant="link" size="xs" className="h-auto p-0" onClick={() => {
+                      // The button goes, so focus moves to the first step it showed.
+                      const first = match.steps[stepsShown.length]
+                      setAllStepMatches((prev) => new Set(prev).add(t.id))
+                      requestAnimationFrame(() => document.getElementById(`step-match-${t.id}-${first.index}`)?.focus())
+                    }}
+                  >
                     Show {plural(match.steps.length - stepsShown.length, 'more matching step')}
                   </Button>
                 </li>
@@ -600,25 +610,23 @@ export function TestsView(props: {
     </div>
   )
 
-  /** The tests among `items`, with the picked tag, that match the search, with what matched. */
-  const searchResults = (items: TestCase[]) => {
-    const hits = tagged(items).flatMap((t) => {
-      const match = searchTest(t, query)
-      return match ? [{ t, match }] : []
-    })
-    const q = `“${query.trim()}”`
-    const among = tag === null ? 'tests' : `tests tagged “${tag}”`
-    return (
-      <section className="flex flex-col gap-2.5" aria-label="Search results">
-        <p className="px-1 text-muted-foreground" role="status">
-          {hits.length
-            ? `${hits.length} ${hits.length === 1 ? among.replace('tests', 'test') : among} ${hits.length === 1 ? 'matches' : 'match'} ${q}`
-            : `No ${among} match ${q}. Search looks in names, start URLs and steps.`}
-        </p>
-        {hits.length > 0 && <ul className="list overflow-hidden rounded-xl border bg-card shadow-xs">{hits.map(({ t, match }) => row(t, match))}</ul>}
-      </section>
-    )
+  /** The test's match for the query, from the cache if it was searched for it before. */
+  const matchOf = (t: TestCase): TestMatch | null => {
+    const cached = searchCache.current.get(t)
+    if (cached?.query === query) return cached.match
+    const match = searchTest(t, query)
+    searchCache.current.set(t, { query, match })
+    return match
   }
+
+  /** The search results: the tests in view, with the picked tag, that match, and what matched. */
+  const searchResults = () => (
+    <section className="flex flex-col gap-2.5" aria-label="Search results">
+      <p className="px-1 text-muted-foreground">{searchSummary}</p>
+      {hits.length > 0 && <ul className="list overflow-hidden rounded-xl border bg-card shadow-xs">{hits.map(({ t, match }) => row(t, match))}</ul>}
+    </section>
+  )
+
 
   /** A titled block of tests, such as a group. Left out when a tag is picked and none of its tests has it; an empty one still shows. */
   const block = (id: string, title: string, items: TestCase[], opts: { empty?: string; action?: ReactNode; onTitle?: () => void } = {}) => {
@@ -680,10 +688,26 @@ export function TestsView(props: {
       onStop={() => (stopSuite.current = true)}
     />
   )
+  const hits = searching
+    ? tagged(pageTests).flatMap((t) => {
+        const match = matchOf(t)
+        return match ? [{ t, match }] : []
+      })
+    : []
+  const among = tag === null ? 'tests' : `tests tagged “${tag}”`
+  const searchSummary = !searching
+    ? ''
+    : hits.length
+      ? `${hits.length} ${hits.length === 1 ? among.replace('tests', 'test') : among} ${hits.length === 1 ? 'matches' : 'match'} “${query.trim()}”`
+      : `No ${among} match “${query.trim()}”. Search looks in names, start URLs and steps.`
   /** Search, once the page has tests to find, and the tag filter. */
   const filters = (pageTests.length > 0 || searching || tagBar) && (
     <div className="flex flex-col gap-3">
       {(pageTests.length > 0 || searching) && searchBox}
+      {/* Mounted before the search starts, so screen readers announce the first count too. */}
+      <p className="sr-only" role="status">
+        {searchSummary}
+      </p>
       {tagBar}
     </div>
   )
@@ -819,7 +843,7 @@ export function TestsView(props: {
         {filters && <div className="mt-3">{filters}</div>}
         <div className="mt-5 flex flex-col gap-6">
           {searching ? (
-            searchResults(pageTests)
+            searchResults()
           ) : group ? (
             block(`group-${group.id}`, group.name, groupTests, { empty: 'No tests in this group. Pick it when you record, or move a test here.' })
           ) : (
@@ -846,7 +870,7 @@ export function TestsView(props: {
         <PageHead title="No suite" sub="Tests that aren’t in a suite. Move one into a suite from its ⋯ menu." />
         <ErrorText>{error}</ErrorText>
         {filters && <div className="mb-5">{filters}</div>}
-        {searching ? searchResults(noSuite) : noSuite.length ? list(noSuite) : <p className="text-muted-foreground">Every test is in a suite.</p>}
+        {searching ? searchResults() : noSuite.length ? list(noSuite) : <p className="text-muted-foreground">Every test is in a suite.</p>}
       </>
     )
   } else {
@@ -859,7 +883,7 @@ export function TestsView(props: {
         )}
         {filters && <div className="mb-5">{filters}</div>}
         {searching ? (
-          searchResults(pageTests)
+          searchResults()
         ) : (
           <div className="flex flex-col gap-6">
             {suites.map((suite) =>

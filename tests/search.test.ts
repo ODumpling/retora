@@ -1,22 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { highlightParts, searchTest } from '../src/shared/search'
-import type { TestCase } from '../src/shared/types'
+import { highlightParts, searchedUrl, searchTest } from '../src/shared/search'
+import type { Step, TestCase } from '../src/shared/types'
 
-const test: TestCase = {
+const testOf = (steps: Step[], startUrl = 'https://farm.example/login'): TestCase => ({
   id: 't1',
   name: 'Log in as Grace',
   browser: 'chrome',
-  startUrl: 'https://farm.example/login',
+  startUrl,
   createdAt: 0,
   capture: { network: false, database: null },
-  steps: [
-    { type: 'navigate', url: 'https://farm.example/login', at: 0 },
-    { type: 'fill', selector: '#email', value: 'grace@farm.example', at: 1 },
-    { type: 'fill', selector: '#password', value: 'hunter2', secret: true, at: 2 },
-    { type: 'click', selector: 'button[type=submit]', text: 'Sign in', at: 3 },
-    { type: 'check', selector: 'body', expected: 'Wrong email or password', match: 'excludes', at: 4 }
-  ]
-}
+  steps
+})
+
+const test = testOf([
+  { type: 'navigate', url: 'https://farm.example/login', at: 0 },
+  { type: 'fill', selector: '#email', value: 'grace@farm.example', at: 1 },
+  { type: 'fill', selector: '#password', value: 'hunter2', secret: true, at: 2 },
+  { type: 'click', selector: 'button[type=submit]', text: 'Sign in', at: 3 },
+  { type: 'check', selector: 'body', expected: 'Wrong email or password', match: 'excludes', at: 4 }
+])
 
 describe('test search', () => {
   it('finds a test by name, start URL or step, ignoring case', () => {
@@ -31,10 +33,53 @@ describe('test search', () => {
     expect(searchTest(test, 'wrong email')?.steps).toEqual([{ index: 4, text: 'Check the page doesn’t show “Wrong email or password”' }])
   })
 
+  it('doesn’t match the step list’s own wording', () => {
+    expect(searchTest(test, 'go to')).toBeNull()
+    expect(searchTest(test, 'click')).toBeNull()
+    expect(searchTest(test, 'doesn’t show')).toBeNull()
+    // the URL check's stand-in selector isn't something people see
+    expect(searchTest(testOf([{ type: 'check', selector: '@url', expected: '/done', match: 'contains', at: 0 }]), '@url')).toBeNull()
+  })
+
   it('doesn’t find a masked password, or match a blank query', () => {
     expect(searchTest(test, 'hunter2')).toBeNull()
     expect(searchTest(test, '   ')).toBeNull()
     expect(searchTest(test, 'eggs')).toBeNull()
+  })
+
+  it('masks a password wherever else the test holds it, such as in a URL a form sent it in', () => {
+    const leaky = testOf(
+      [
+        { type: 'fill', selector: '#password', value: 'p@ss word', secret: true, at: 0 },
+        { type: 'navigate', url: 'https://farm.example/session?pw=p%40ss+word', at: 1 },
+        { type: 'check', selector: '@url', expected: '/session?pw=p%40ss%20word', match: 'contains', at: 2 },
+        { type: 'check', selector: 'body', expected: 'Hello p@ss word', match: 'contains', at: 3 }
+      ],
+      'https://farm.example/session?pw=p%40ss+word'
+    )
+    expect(searchTest(leaky, 'p@ss')).toBeNull()
+    expect(searchTest(leaky, 'p%40ss')).toBeNull()
+    const found = searchTest(leaky, '/session')!
+    expect(found.steps.map((s) => s.text)).toEqual(['Go to https://farm.example/session?pw=••••••', 'Check the URL contains “/session?pw=••••••”'])
+    expect(searchTest(leaky, 'hello')!.steps[0].text).toBe('Check the page shows “Hello ••••••”')
+    expect(searchedUrl(leaky)).toBe('https://farm.example/session?pw=••••••')
+  })
+
+  it('finds a step by a backup locator or the end of a long dialog message, saying what matched', () => {
+    const t = testOf([
+      { type: 'click', selector: '#save', fallbacks: [{ kind: 'testid', attr: 'data-testid', value: 'checkout-confirm' }], at: 0 },
+      { type: 'dialog', dialog: 'alert', message: `${'Your basket was saved. '.repeat(5)}Order ref 42`, accept: true, at: 1 }
+    ])
+    expect(searchTest(t, 'checkout-confirm')?.steps).toEqual([{ index: 0, text: 'Click (#save)', also: 'data-testid="checkout-confirm"' }])
+    expect(searchTest(t, 'order ref')?.steps[0]).toMatchObject({ index: 1, also: expect.stringMatching(/Order ref 42$/) })
+  })
+
+  it('shows steps as the step list does, with their tab when the test uses several', () => {
+    const t = testOf([
+      { type: 'click', selector: '#pay', at: 0 },
+      { type: 'click', selector: '#confirm-pay', tab: 1, at: 1 }
+    ])
+    expect(searchTest(t, 'pay')?.steps.map((s) => s.text)).toEqual(['Tab 1 · Click (#pay)', 'Tab 2 · Click (#confirm-pay)'])
   })
 
   it('treats the query as plain text', () => {
