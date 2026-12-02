@@ -169,6 +169,12 @@ describe('checks on an element’s state', () => {
     expect(Date.now() - start).toBeGreaterThanOrEqual(400 + 1500)
   })
 
+  it('says when a hidden check’s wait is too short for the element to stay hidden', async () => {
+    await expect(
+      replay(stateStub(() => ({ ok: true, actual: 'hidden', failure: '' })), [{ type: 'check', selector: '#toast', match: 'hidden', expected: '', waitMs: 500, at: 0 }])
+    ).rejects.toThrow('Expected #toast to stay hidden for 1.5 seconds, but the check’s wait ran out first.')
+  })
+
   it('says when the page couldn’t be read', async () => {
     const page = {
       send: async (method: string): Promise<any> => {

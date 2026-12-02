@@ -361,7 +361,12 @@ export async function runStateCheck(
       }
     }
     if (Date.now() >= deadline && t.tried) {
-      return done(last ?? { ok: false, actual: '', failure: `Couldn’t check ${targetName(step.selector)}: the page didn’t settle, or the selector isn’t valid CSS.` })
+      const target = targetName(step.selector)
+      // Hidden, but not yet for the whole quiet time: the step's wait is shorter than it.
+      if (hidden && quietSince !== undefined && now?.ok) {
+        return done({ ok: false, actual: now.actual, failure: `Expected ${target} to stay hidden for ${EXCLUDES_QUIET_MS / 1000} seconds, but the check’s wait ran out first.` })
+      }
+      return done(last ?? { ok: false, actual: '', failure: `Couldn’t check ${target}: the page didn’t settle, or the selector isn’t valid CSS.` })
     }
     await sleep(100)
   }

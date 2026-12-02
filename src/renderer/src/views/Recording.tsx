@@ -429,14 +429,16 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
     if (!stateCheck || !selector.trim() || (match === 'attribute' && !attribute.trim())) return
     let live = true
     let timer: ReturnType<typeof setTimeout>
-    // A page mid-load can't be read; it's read again a moment later.
+    // Read again every second while the form is open, so the check is judged against the page as it is
+    // when it's added; a page mid-load can't be read, and is read again too.
     const read = (): void => {
       api
         .invoke<{ ok: boolean; actual: string }>('record:probe', { selector, match, attribute: attribute.trim(), expected })
         .then((r) => {
           if (!live) return
           setProbeError('')
-          setProbe(r)
+          setProbe((p) => (p?.ok === r.ok && p.actual === r.actual ? p : r))
+          timer = setTimeout(read, 1000)
         })
         .catch((err) => {
           if (!live) return
