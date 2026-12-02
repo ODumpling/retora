@@ -357,5 +357,22 @@ function StepFields({ first, step, onChange }: { first: boolean; step: Step; onC
           {field(step.selector === PAGE_URL ? 'Expected URL' : 'Expected text', step.expected, 'expected')}
         </>
       )
+    case 'request':
+      return (
+        <div className="grid grid-cols-[110px_1fr_90px_auto] items-end gap-3">
+          {field('Method', step.method, 'method')}
+          {field('URL (* matches anything)', step.url, 'url')}
+          <Field label="Status">
+            <Input
+              inputMode="numeric"
+              className="font-mono text-[12.5px]"
+              value={String(step.status)}
+              // A number, as saved, so typing it back leaves no unsaved change; other text is kept for the save to reject.
+              onChange={(e) => onChange({ status: (/^\d+$/.test(e.target.value) ? Number(e.target.value) : e.target.value) as number })}
+            />
+          </Field>
+          {wait}
+        </div>
+      )
   }
 }

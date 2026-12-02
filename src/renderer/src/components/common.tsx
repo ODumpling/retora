@@ -94,7 +94,7 @@ export function StepTag({ step }: { step: Step }) {
   const variant =
     step.type === 'capture'
       ? 'capture'
-      : step.type === 'check'
+      : step.type === 'check' || step.type === 'request'
         ? step.result
           ? step.result.ok
             ? 'success'

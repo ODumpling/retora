@@ -2,6 +2,7 @@ import type { Frame, NetworkEntry, Report, Step, StepRect } from '../shared/type
 import { describeStep } from '../shared/steps'
 import { describeLocator } from '../shared/locators'
 import { matchVerb, referencedNames, resultText, targetName } from '../shared/checks'
+import { describeRequest, isCriterion, isUnmet, requestResultText } from '../shared/requests'
 
 /** Header values hidden in reports, since reports are meant to be shared. */
 const REDACTED_HEADERS = new Set(['authorization', 'cookie', 'set-cookie', 'proxy-authorization', 'x-api-key'])
@@ -54,7 +55,7 @@ export function requestsByStep(r: Report): { groups: { index: number; requests: 
   // Steps that ran, by when their action began (typing starts before its fill step is recorded).
   const steps = r.steps
     .map((s, index) => ({ index, from: s.span?.from ?? s.at, to: s.span?.to ?? s.at }))
-    .filter((s) => r.steps[s.index].at && r.steps[s.index].type !== 'capture' && r.steps[s.index].type !== 'check') // those only read the page
+    .filter((s) => r.steps[s.index].at && r.steps[s.index].type !== 'capture' && !isCriterion(r.steps[s.index])) // those only read the page
     .sort((a, b) => a.from - b.from || a.index - b.index)
   let unrelated = 0
   for (const e of [...(r.network ?? [])].sort((a, b) => a.startedAt - b.startedAt)) {
@@ -122,10 +123,17 @@ function rectPercent(rect: StepRect | undefined): { l: number; t: number; w: num
   return { l: pct(x, vw), t: pct(y, vh), w: pct(w, vw), h: pct(h, vh) }
 }
 
-/** Each check with its outcome, and the captured values it refers to. */
+/** One line on how a check or network check went; a network check names the request it matched. */
+function criterionResult(s: Step): string | undefined {
+  if (s.type === 'check' && s.result) return resultText(s.match, s.result, s.selector)
+  if (s.type === 'request' && s.result) return requestResultText(s, s.result)
+  return undefined
+}
+
+/** Each check and network check with its outcome, and the captured values it refers to. */
 export function acceptanceCriteria(r: Report): {
   index: number
-  step: Extract<Step, { type: 'check' }>
+  step: Extract<Step, { type: 'check' | 'request' }>
   status: 'met' | 'unmet' | 'unchecked'
   uses: { name: string; value: string; index: number }[]
 }[] {
@@ -133,9 +141,9 @@ export function acceptanceCriteria(r: Report): {
   const out: ReturnType<typeof acceptanceCriteria> = []
   r.steps.forEach((step, index) => {
     if (step.type === 'capture') captures.set(step.name, { value: step.value, index })
-    if (step.type !== 'check') return
+    if (!isCriterion(step)) return
     const status = !step.result ? 'unchecked' : step.result.ok ? 'met' : 'unmet'
-    const uses = referencedNames(step.expected).flatMap((name) => {
+    const uses = (step.type === 'check' ? referencedNames(step.expected) : []).flatMap((name) => {
       const c = captures.get(name)
       return c ? [{ name, ...c }] : []
     })
@@ -151,13 +159,13 @@ function criteriaHtml(r: Report): string {
   const items = list.map(({ index, step, status, uses }) => {
     const mark = { met: '✓', unmet: '✗', unchecked: '–' }[status]
     const label = { met: 'Met', unmet: 'Not met', unchecked: 'Not checked' }[status]
-    const res = step.result
-    const detail = res ? esc(resultText(step.match, res, step.selector)) : 'The run stopped before this check.'
+    const detail = esc(criterionResult(step) ?? 'The run stopped before this check.')
+    const what = step.type === 'check' ? `${targetName(step.selector)} ${matchVerb(step.match, step.selector)} “${step.expected}”` : describeRequest(step)
     const linked = uses.length
       ? `<div class="muted">${uses.map((u) => `<code>{{${esc(u.name)}}}</code> = “${esc(u.value)}”, captured at step ${u.index + 1}`).join('<br>')}</div>`
       : ''
     return `<li class="ac ${status}"><span class="mk" aria-hidden="true">${mark}</span><div>
-  <div><span class="sr">${label}: </span>${esc(targetName(step.selector))} ${esc(matchVerb(step.match, step.selector))} “${esc(step.expected)}” <span class="muted">(step ${index + 1})</span></div>
+  <div><span class="sr">${label}: </span>${esc(what)} <span class="muted">(step ${index + 1})</span></div>
   <div class="${status === 'unmet' ? 'err' : 'muted'}">${detail}</div>${linked}
 </div></li>`
   })
@@ -195,7 +203,8 @@ function consoleHtml(r: Report): string {
 function guideHtml(r: Report): string {
   const frames = r.frames ?? []
   const items = r.steps.map((s, i) => {
-    const failed = i === r.failedStepIndex || (s.type === 'check' && s.result?.ok === false)
+    const failed = i === r.failedStepIndex || isUnmet(s)
+    const result = criterionResult(s)
     const unreached = r.failedStepIndex !== undefined && i > r.failedStepIndex
     const frame = unreached ? undefined : guideFrame(frames, r.steps, i)
     const box = rectPercent(s.rect)
@@ -203,7 +212,7 @@ function guideHtml(r: Report): string {
     return `<li class="g${failed ? ' failed' : ''}${unreached ? ' skipped' : ''}${s.retried !== undefined ? ' retried' : ''}">
   <div class="gh"><span class="n">${i + 1}</span><span class="gt">${esc(describeStep(s))}</span></div>
   ${s.foundBy ? `<div class="muted">Selector matched nothing; found by ${esc(describeLocator(s.foundBy))}.</div>` : ''}
-  ${failed && r.error && i === r.failedStepIndex ? `<div class="err">${esc(r.error)}</div>` : s.type === 'check' && s.result ? `<div class="${s.result.ok ? 'okc' : 'err'}">${esc(resultText(s.match, s.result, s.selector))}</div>` : ''}
+  ${failed && r.error && i === r.failedStepIndex ? `<div class="err">${esc(r.error)}</div>` : result !== undefined ? `<div class="${isUnmet(s) ? 'err' : 'okc'}">${esc(result)}</div>` : ''}
   ${s.retried !== undefined ? `<div class="retry">${i === r.failedStepIndex ? 'Failed again on a retry.' : 'Passed on a retry.'} First try: ${esc(s.retried)}</div>` : ''}
   ${unreached ? '<p class="muted">Not reached.</p>' : ''}
   ${frame ? `<figure class="shot"><img loading="lazy" alt="Page at step ${i + 1}" src="data:image/jpeg;base64,${esc(frame.data)}">${hl}</figure>` : ''}
@@ -235,7 +244,7 @@ export function videoTimeline(r: Report): {
     t: clock.get(s.at)!,
     n: i + 1,
     label: describeStep(s),
-    failed: i === r.failedStepIndex || (s.type === 'check' && s.result?.ok === false),
+    failed: i === r.failedStepIndex || isUnmet(s),
     r: rectPercent(s.rect)
   }))
   const end = Math.max(times.at(-1) ?? 0, ...steps.map((s) => s.t))

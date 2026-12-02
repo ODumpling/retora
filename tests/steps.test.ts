@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { announceStep, passedOnRetry, stepList } from '../src/shared/steps'
+import { announceStep, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, passedOnRetry, stepList, stepWaitMs } from '../src/shared/steps'
 
 describe('step announcements', () => {
   it('names the step number and what it does', () => {
@@ -29,5 +29,14 @@ describe('steps that passed on a retry', () => {
     expect(passedOnRetry([1, 3], 3)).toBe(' · step 2 passed on a retry')
     expect(passedOnRetry([3], 3)).toBe('')
     expect(passedOnRetry(undefined, 3)).toBe('')
+  })
+})
+
+describe('step waits', () => {
+  it('gives checks and network checks the shorter default, unless a step sets its own', () => {
+    expect(stepWaitMs({ type: 'click', selector: '#buy', at: 0 })).toBe(DEFAULT_WAIT_MS)
+    expect(stepWaitMs({ type: 'check', selector: '#total', expected: 'x', match: 'contains', at: 0 })).toBe(DEFAULT_CHECK_WAIT_MS)
+    expect(stepWaitMs({ type: 'request', method: 'POST', url: '/api/order', status: 201, at: 0 })).toBe(DEFAULT_CHECK_WAIT_MS)
+    expect(stepWaitMs({ type: 'request', method: 'POST', url: '/api/order', status: 201, at: 0, waitMs: 9000 })).toBe(9000)
   })
 })

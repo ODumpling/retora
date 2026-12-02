@@ -11,18 +11,20 @@ import {
   type Vars
 } from '../shared/checks'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS } from '../shared/steps'
-import type { CheckResult, ConsoleError, Locator, Step } from '../shared/types'
+import { isCriterion, judgeRequest, requestResultText, type RequestStep } from '../shared/requests'
+import type { CheckResult, ConsoleError, Locator, RequestResult, Step } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
 import { consoleFailure } from './console'
 import { findExpression, type Control } from './locatorKit'
+import { RequestLog } from './network'
 
-/** What a capture read, or how a check went. */
-export type StepOutcome = { value: string } | { result: CheckResult }
+/** What a capture read, or how a check or network check went. */
+export type StepOutcome = { value: string } | { result: CheckResult } | { result: RequestResult }
 
 export interface ReplayOptions {
   /** How long to wait for an element to appear. A step's own `waitMs` overrides it. */
   timeoutMs?: number
-  /** How long a check waits for the page to show the expected text. A check's own `waitMs` overrides it. */
+  /** How long a check waits for the page to show the expected text, or for the expected request. A check's own `waitMs` overrides it. */
   checkTimeoutMs?: number
   /** Errors the page has logged; given when the test fails on them. The replay stops at the step during which one is logged. */
   consoleErrors?: { readonly errors: ConsoleError[] }
@@ -73,8 +75,18 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
   }
   await session.send('Page.enable')
   await session.send('Runtime.enable')
+  const requests = steps.some((s) => s.type === 'request') ? new RequestLog(session) : undefined
+  await requests?.start()
+  /** When the last action began; a network check looks at requests made from then on. */
+  let actionStartedAt = Date.now()
   const attempt = async (i: number, step: Step, found: Found): Promise<void> => {
     const timeoutMs = step.waitMs ?? defaultTimeoutMs
+    if (step.type === 'request') {
+      const result = await runRequestCheck(requests!, step, actionStartedAt, step.waitMs ?? defaultCheckTimeoutMs)
+      opts.onOutcome?.(i, { result })
+      if (!result.ok) throw new Error(requestResultText(step, result) + '.')
+      return
+    }
     if (step.type === 'capture') {
       const value = await readText(session, target(step, timeoutMs), timeoutMs, (t) => t !== '', found).catch((err) => {
         if (!(err instanceof ReadTimeout)) throw err
@@ -107,6 +119,8 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       const logged = consoleError()
       return new StepError(i, logged ? `${(err as Error).message} ${logged}` : (err as Error).message)
     }
+    // Set once per step, so requests from a first try still count after a retry.
+    if (!isCriterion(step) && step.type !== 'capture') actionStartedAt = Date.now()
     try {
       await attempt(i, step, found)
     } catch (err) {
@@ -263,6 +277,16 @@ export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeo
   }
 }
 
+/** Waits up to `timeoutMs` for a request matching the network check, made since `from`, to return the expected status. */
+export async function runRequestCheck(log: RequestLog, step: RequestStep, from: number, timeoutMs: number): Promise<RequestResult> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const { ok, request } = judgeRequest(step, log.since(from))
+    if (ok || Date.now() >= deadline) return { ok, ...(request ? { request } : {}) }
+    await sleep(100)
+  }
+}
+
 export function checkFailure(step: CheckStep, r: CheckResult): string {
   const target = targetName(step.selector)
   if (step.selector === PAGE_URL) {
@@ -386,6 +410,7 @@ async function runStep(s: CdpSession, step: Step, timeoutMs: number, found: Foun
     }
     case 'capture':
     case 'check':
+    case 'request':
       return // handled by replay()
   }
 }

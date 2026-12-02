@@ -1,6 +1,7 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { isUnmet } from '../shared/requests'
 import type { LastReplay, Report, ReportSummary, TestCase, TestEnvironment, TestGroup, TestPlace, TestSuite } from '../shared/types'
 import { renderReportHtml, requestsByStep } from './report'
 import { normalizeBaseUrl } from './urls'
@@ -279,7 +280,7 @@ export function reportSummary(r: Omit<Report, 'frames'>, video: boolean): Report
     ...(r.environment ? { environment: r.environment.name } : {}),
     createdAt: r.createdAt,
     steps: r.steps.length,
-    unmetChecks: r.steps.filter((s) => s.type === 'check' && s.result?.ok === false).length,
+    unmetChecks: r.steps.filter(isUnmet).length,
     ...(r.steps.some((s) => s.retried !== undefined) ? { retried: r.steps.filter((s) => s.retried !== undefined).length } : {}),
     ...(r.passed ? { passed: true } : {}),
     video,

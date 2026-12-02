@@ -1,8 +1,20 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
-import { ArrowLeft, ArrowRight, Check, CircleAlert, FileText, Link, ScanLine, X } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { ArrowLeft, ArrowRight, ArrowLeftRight, Check, CircleAlert, FileText, Link, ScanLine, X } from 'lucide-react'
 import { comparedUrl, fillTemplate, linkValues, nextName, PAGE, PAGE_URL, resultText, textMatches } from '../../../shared/checks'
+import {
+  describeRequest,
+  isCriterion,
+  isUnmet,
+  isValidStatus,
+  isValidUrlPattern,
+  judgeRequest,
+  METHODS,
+  normalizeMethod,
+  patternFor,
+  requestResultText
+} from '../../../shared/requests'
 import { announceStep, describeStep } from '../../../shared/steps'
-import type { CheckMatch, NewCheckStep, PickedElement, RecordFinishResult, RecordStartRequest, Step, TestSuite } from '../../../shared/types'
+import type { CheckMatch, NewCheckStep, PickedElement, RecentRequests, RecordFinishResult, RecordStartRequest, SeenRequest, Step, TestSuite } from '../../../shared/types'
 import { api, browserLabel, errorText, findPlace, placePath, plural } from '@/lib/app'
 import { cn } from '@/lib/utils'
 import { ErrorText, Field, StepTag, Tokens } from '@/components/common'
@@ -12,7 +24,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 
-type CheckStep = Extract<Step, { type: 'check' }>
+type Criterion = Extract<Step, { type: 'check' | 'request' }>
 
 export function RecordingView(props: {
   session: RecordStartRequest
@@ -175,13 +187,13 @@ export function RecordingView(props: {
             <StepsCard title="Recorded steps" steps={steps} note="Live from the browser">
               {(s, i) =>
                 i > 0 &&
-                (s.type === 'capture' || s.type === 'check' || i === steps.length - 1) && (
+                (s.type === 'capture' || isCriterion(s) || i === steps.length - 1) && (
                   <Button
                     variant="ghost"
                     size="icon-xs"
                     disabled={busy}
                     aria-label={`Remove step ${i + 1}`}
-                    title={s.type === 'capture' || s.type === 'check' ? 'Remove' : 'Removes the step from the test. The browser stays where it is.'}
+                    title={s.type === 'capture' || isCriterion(s) ? 'Remove' : 'Removes the step from the test. The browser stays where it is.'}
                     onClick={() =>
                       run(async () => {
                         await api.invoke('record:remove-step', i)
@@ -266,7 +278,7 @@ function StepsCard(props: { title: string; steps: Step[]; note?: string; childre
             key={i}
             className={cn(
               'flex items-start gap-3 border-t px-4 py-2.5 first:border-t-0',
-              s.type === 'check' && s.result && (s.result.ok ? 'met' : 'unmet bg-danger-soft')
+              isCriterion(s) && s.result && (s.result.ok ? 'met' : 'unmet bg-danger-soft')
             )}
           >
             <span className="w-5 shrink-0 pt-0.5 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>
@@ -275,9 +287,9 @@ function StepsCard(props: { title: string; steps: Step[]; note?: string; childre
               <span className="desc font-mono text-[12.5px] [overflow-wrap:anywhere]">
                 <Tokens text={describeStep(s)} />
               </span>
-              {s.type === 'check' && s.result && (
+              {isCriterion(s) && s.result && (
                 <span className={cn('block text-[12.5px]', s.result.ok ? 'ok text-success' : 'error text-destructive')}>
-                  {s.result.ok ? 'Met' : 'Not met'}: {resultText(s.match, s.result, s.selector)}
+                  {s.result.ok ? 'Met' : 'Not met'}: {criterionText(s)}
                 </span>
               )}
             </div>
@@ -287,6 +299,12 @@ function StepsCard(props: { title: string; steps: Step[]; note?: string; childre
       </ol>
     </Panel>
   )
+}
+
+/** How a check or network check went, in one line. */
+function criterionText(s: Criterion): string {
+  if (!s.result) return ''
+  return s.type === 'check' ? resultText(s.match, s.result, s.selector) : requestResultText(s, s.result)
 }
 
 function capturedVars(steps: Step[]): Record<string, string> {
@@ -334,6 +352,8 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
   const [expected, setExpected] = useState('')
   const [match, setMatch] = useState<CheckMatch>('contains')
   const [saving, setSaving] = useState(false)
+  /** The network check being written, with the requests made since the last action to pick from. */
+  const [requestForm, setRequestForm] = useState<RecentRequests | null>(null)
   const expectedRef = useRef<HTMLInputElement>(null)
   const vars = useMemo(() => capturedVars(steps), [steps])
 
@@ -402,6 +422,15 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
     }
   }
 
+  const openRequestForm = async (): Promise<void> => {
+    onError('')
+    try {
+      setRequestForm(await api.invoke<RecentRequests>('record:requests'))
+    } catch (err) {
+      onError(errorText(err))
+    }
+  }
+
   const insert = (token: string): void => {
     const input = expectedRef.current
     const at = input?.selectionStart ?? expected.length
@@ -414,7 +443,25 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
   }
 
   let form: ReactNode = null
-  if (picking) {
+  if (requestForm) {
+    form = (
+      <RequestCheckForm
+        recent={requestForm}
+        disabled={disabled}
+        onRefresh={openRequestForm}
+        onBack={() => setRequestForm(null)}
+        onAdd={async (fields) => {
+          onError('')
+          try {
+            await api.invoke('record:add-step', { type: 'request', ...fields } satisfies NewCheckStep)
+            setRequestForm(null)
+          } catch (err) {
+            onError(errorText(err))
+          }
+        }}
+      />
+    )
+  } else if (picking) {
     form = (
       <div className="flex items-center gap-3 rounded-lg border border-brand-border bg-brand-soft p-3" role="status">
         <span className="flex-1">
@@ -548,7 +595,7 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
   const tool = (icon: ReactNode, title: string, sub: string, onClick: () => void, capture = false) => (
     <button
       className="flex items-center gap-3 rounded-lg border bg-muted px-3 py-2.5 text-left transition-colors hover:border-brand-border hover:bg-brand-soft disabled:pointer-events-none disabled:opacity-50"
-      disabled={disabled || picking !== null}
+      disabled={disabled || picking !== null || requestForm !== null}
       onClick={onClick}
     >
       <span
@@ -568,18 +615,144 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
     <div className="flex flex-col gap-3 rounded-xl border bg-card p-4 shadow-xs">
       <div>
         <h3 className="text-sm font-semibold">Acceptance criteria</h3>
-        <p className="mt-0.5 text-xs text-muted-foreground">Pick an element in the browser, or check all text on the page or its URL. Checks run on every replay.</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Pick an element in the browser, or check all text on the page, its URL or a request. Checks run on every replay.
+        </p>
       </div>
-      {!picked && (
+      {!picked && !requestForm && (
         <div className="flex flex-col gap-2">
           {tool(<ScanLine />, 'Capture a value', 'Remember what an element shows, like a price', () => pick('capture'), true)}
           {tool(<Check />, 'Add a check', 'What an element must or must not show', () => pick('check'))}
           {tool(<FileText />, 'Check the whole page', 'Text that must or must not appear anywhere', checkPage)}
           {tool(<Link />, 'Check the URL', 'Where the page must be, like /orders/{{orderId}}', checkUrl)}
+          {tool(<ArrowLeftRight />, 'Check a request', 'A request the page must make, like POST /api/order returning 201', openRequestForm)}
         </div>
       )}
       {form}
     </div>
+  )
+}
+
+/**
+ * Writes a network check: pick one of the requests made since the last action, or type the method,
+ * URL and status by hand. Shows whether the requests seen so far meet it.
+ */
+function RequestCheckForm(props: {
+  recent: RecentRequests
+  /** Paused, or the browser was closed: the check can't be added now. */
+  disabled: boolean
+  onRefresh: () => Promise<void>
+  onBack: () => void
+  onAdd: (fields: { method: string; url: string; status: number }) => Promise<void>
+}) {
+  const { recent } = props
+  const [method, setMethod] = useState('POST')
+  const [url, setUrl] = useState('')
+  const [status, setStatus] = useState('')
+  const [saving, setSaving] = useState(false)
+  const methodsId = useId()
+  const listLabelId = useId()
+
+  const use = (r: SeenRequest): void => {
+    setMethod(r.method)
+    setUrl(patternFor(r.url, recent.pageUrl))
+    setStatus(r.status !== undefined ? String(r.status) : '')
+  }
+  const fields = { method: normalizeMethod(method) ?? '', url: url.trim(), status: Number(status) }
+  const complete = fields.method !== '' && isValidUrlPattern(fields.url) && /^\d+$/.test(status.trim()) && isValidStatus(fields.status)
+  const result = complete ? judgeRequest(fields, recent.requests) : undefined
+  const since = recent.afterStep ? `since step ${recent.afterStep}` : 'so far'
+  const listed = recent.requests.filter((r) => r.pageOrFetch)
+  /** The request's address as the check would see it, with its query, which the check ignores unless you add it. */
+  const shown = (u: string): string => {
+    try {
+      return patternFor(u, recent.pageUrl) + new URL(u).search
+    } catch {
+      return u
+    }
+  }
+
+  return (
+    <form
+      className="flex flex-col gap-3 rounded-lg border bg-muted p-3"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        setSaving(true)
+        try {
+          await props.onAdd(fields)
+        } finally {
+          setSaving(false)
+        }
+      }}
+    >
+      <p className="text-muted-foreground">
+        On replay, a request like this must be made after the action before the check, and return the status. Pick one the page made, or write it by hand.
+      </p>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span id={listLabelId} className="text-[13px] font-semibold">
+            Requests {since}
+          </span>
+          <Button type="button" variant="ghost" size="xs" disabled={props.disabled} onClick={() => void props.onRefresh()}>
+            Refresh
+          </Button>
+        </div>
+        {listed.length ? (
+          <ul aria-labelledby={listLabelId} className="flex max-h-48 flex-col overflow-auto rounded-md border bg-card">
+            {listed.map((r, i) => (
+              <li key={i} className="border-t first:border-t-0">
+                <button
+                  type="button"
+                  className="flex w-full items-baseline gap-2 px-2.5 py-1.5 text-left font-mono text-xs hover:bg-brand-soft"
+                  onClick={() => use(r)}
+                >
+                  <span className="w-12 shrink-0 font-semibold">{r.method}</span>
+                  <span className={cn('w-9 shrink-0 tabular-nums', (r.failed !== undefined || (r.status ?? 0) >= 400) && 'text-destructive')}>
+                    {r.failed !== undefined ? 'failed' : (r.status ?? '…')}
+                  </span>
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{shown(r.url)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-xs text-muted-foreground">No page loads or fetches {since}. Use the site, then refresh, or write the request below.</p>
+        )}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="Method">
+          <Input required className="bg-card font-mono" list={methodsId} value={method} onChange={(e) => setMethod(e.target.value)} />
+          <datalist id={methodsId}>
+            {METHODS.map((m) => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+        </Field>
+        <Field label="Status">
+          <Input required className="bg-card font-mono" inputMode="numeric" value={status} placeholder="201" onChange={(e) => setStatus(e.target.value)} />
+        </Field>
+        <Field label="URL" className="col-span-2">
+          <Input required className="bg-card font-mono" value={url} placeholder="/api/order" onChange={(e) => setUrl(e.target.value)} />
+        </Field>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        <code className="font-mono">*</code> matches anything. A URL starting with / is matched against the path, so it works on any copy of the site; the query is
+        ignored unless you include one.
+      </p>
+      {result && (
+        <p className={cn('text-[13px]', result.ok ? 'text-success' : 'text-destructive')} aria-live="polite">
+          {result.ok ? `Met now: ${requestResultText(fields, result)}.` : `Not met now: ${requestResultText(fields, result)}. Add it anyway to record a failed criterion.`}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={props.onBack}>
+          Back
+        </Button>
+        <Button type="submit" size="sm" disabled={saving || !complete || props.disabled}>
+          Add check
+        </Button>
+      </div>
+    </form>
   )
 }
 
@@ -594,11 +767,11 @@ function Judge(props: {
   setQaDraft: (note: string) => void
 }) {
   const { steps } = props
-  const checks = steps.filter((s): s is CheckStep => s.type === 'check')
-  const unmet = checks.filter((s) => s.result && !s.result.ok)
+  const checks = steps.filter(isCriterion)
+  const unmet = checks.filter(isUnmet)
   const [failing, setFailing] = useState(unmet.length > 0)
   // Starts from the unmet checks until the user edits it.
-  const qaNote = props.qaDraft ?? unmet.map((s) => `Check not met: ${resultText(s.match, s.result!, s.selector)}.`).join('\n')
+  const qaNote = props.qaDraft ?? unmet.map((s) => `Check not met: ${criterionText(s)}.`).join('\n')
   const setQaNote = props.setQaDraft
 
   return (
@@ -632,19 +805,23 @@ function Judge(props: {
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <Badge variant={!s.result ? 'muted' : s.result.ok ? 'success' : 'danger'}>{!s.result ? 'Not checked' : s.result.ok ? 'Met' : 'Not met'}</Badge>
                       <span className="truncate font-mono text-xs text-muted-foreground">
-                        Step {steps.indexOf(s) + 1} · {s.selector === PAGE ? 'whole page' : s.selector === PAGE_URL ? 'URL' : s.selector}
+                        Step {steps.indexOf(s) + 1} · {s.type === 'request' ? 'network' : s.selector === PAGE ? 'whole page' : s.selector === PAGE_URL ? 'URL' : s.selector}
                       </span>
                     </div>
                     <dl className="grid grid-cols-[80px_1fr] gap-x-3 gap-y-1 font-mono text-[12.5px] [overflow-wrap:anywhere]">
                       <dt className="font-sans text-muted-foreground">Expected</dt>
-                      <dd>
-                        {s.match === 'excludes' ? 'Doesn’t contain' : s.match === 'equals' ? 'Is exactly' : 'Contains'} “<Tokens text={s.expected} />”
-                        {s.result && s.result.expected !== s.expected && ` → “${s.result.expected}”`}
-                      </dd>
+                      {s.type === 'check' ? (
+                        <dd>
+                          {s.match === 'excludes' ? 'Doesn’t contain' : s.match === 'equals' ? 'Is exactly' : 'Contains'} “<Tokens text={s.expected} />”
+                          {s.result && s.result.expected !== s.expected && ` → “${s.result.expected}”`}
+                        </dd>
+                      ) : (
+                        <dd>{describeRequest(s)}</dd>
+                      )}
                       {s.result && (
                         <>
                           <dt className="font-sans text-muted-foreground">Observed</dt>
-                          <dd>“{s.result.actual}”</dd>
+                          <dd>{s.type === 'check' ? `“${s.result.actual}”` : requestResultText(s, s.result)}</dd>
                         </>
                       )}
                     </dl>

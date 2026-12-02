@@ -1,16 +1,17 @@
 import { matchVerb, targetName } from './checks'
+import { describeRequest } from './requests'
 import type { Step } from './types'
 
 /** How long a step waits for its element, or for the page to load, unless it has its own `waitMs`. */
 export const DEFAULT_WAIT_MS = 10_000
-/** How long a check waits for the page to show the expected text, unless it has its own `waitMs`. */
+/** How long a check waits for the page to show the expected text, or a network check for its request, unless it has its own `waitMs`. */
 export const DEFAULT_CHECK_WAIT_MS = 5_000
 /** The longest a step may wait: ten minutes. */
 export const MAX_WAIT_MS = 600_000
 
 /** How long replay waits for the step, by default or as set on it. */
 export function stepWaitMs(step: Step): number {
-  return step.waitMs ?? (step.type === 'check' ? DEFAULT_CHECK_WAIT_MS : DEFAULT_WAIT_MS)
+  return step.waitMs ?? (step.type === 'check' || step.type === 'request' ? DEFAULT_CHECK_WAIT_MS : DEFAULT_WAIT_MS)
 }
 
 export function describeStep(step: Step): string {
@@ -29,13 +30,15 @@ export function describeStep(step: Step): string {
       return `Remember “${step.value}” from ${step.selector} as {{${step.name}}}`
     case 'check':
       return `Check ${targetName(step.selector)} ${matchVerb(step.match, step.selector)} “${step.expected}”`
+    case 'request':
+      return `Check ${describeRequest(step)}`
   }
 }
 
 /** What a screen reader hears when a step is recorded: its number, what it does, and for a check, how it went. */
 export function announceStep(n: number, step: Step): string {
   const text = `Step ${n}: ${describeStep(step)}`
-  if (step.type !== 'check' || !step.result) return text
+  if ((step.type !== 'check' && step.type !== 'request') || !step.result) return text
   return `${text}. Check ${step.result.ok ? 'met' : 'not met'}`
 }
 
