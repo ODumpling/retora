@@ -96,6 +96,15 @@ describe('console errors', () => {
     expect(c.errors.map((e) => e.text)).toEqual(['Checkout failed'])
   })
 
+  it('counts console errors past the limit', async () => {
+    const s = fakeSession()
+    const c = new ConsoleCapture(s)
+    await c.start()
+    for (let n = 1; n <= 150; n++) s.fire('Runtime.consoleAPICalled', logged('error', { type: 'string', value: `row ${n} failed` }))
+    expect(c.errors).toHaveLength(101)
+    expect(c.errors[100].text).toBe('50 more errors, not listed')
+  })
+
   it('still fails on a rejected promise past the limit that the page never handles', async () => {
     const s = fakeSession()
     const c = new ConsoleCapture(s)
@@ -182,6 +191,19 @@ describe('console errors', () => {
     s.fire('Runtime.exceptionThrown', rejected(1))
     setTimeout(() => s.fire('Runtime.exceptionRevoked', { reason: 'Handler added to rejected promise', exceptionId: 1 }), 500)
     await expect(run).resolves.toBeUndefined()
+  })
+
+  it('retries a step when the page handles a rejected promise while it waits to', async () => {
+    const s = fakeSession(null)
+    const c = new ConsoleCapture(s)
+    await c.start()
+    const steps = [{ type: 'check' as const, selector: '#total', expected: 'Complete', match: 'contains' as const, at: 0 }]
+    const retried: number[] = []
+    const run = replay(s, steps, { checkTimeoutMs: 300, retryFailedSteps: true, onRetry: (i) => retried.push(i), consoleErrors: c })
+    s.fire('Runtime.exceptionThrown', rejected(1))
+    setTimeout(() => s.fire('Runtime.exceptionRevoked', { reason: 'Handler added to rejected promise', exceptionId: 1 }), 500)
+    await expect(run).rejects.toMatchObject({ stepIndex: 0, message: 'Expected #total to show “Complete”, but it was empty or missing.' })
+    expect(retried).toEqual([0])
   })
 
   it('fails the last step on an error logged just after it', async () => {

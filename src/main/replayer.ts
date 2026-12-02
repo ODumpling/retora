@@ -108,8 +108,9 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
     try {
       await attempt(i, step, found)
     } catch (err) {
-      if (!opts.retryFailedSteps || err instanceof Definite || consoleError()) throw failure(err)
+      if (!opts.retryFailedSteps || err instanceof Definite) throw failure(err)
       await sleep(RETRY_DELAY_MS)
+      // Checked after the delay, so a rejected promise the page handles meanwhile doesn't stop the retry.
       if (consoleError()) throw failure(err)
       opts.onRetry?.(i, (err as Error).message)
       lastVia = undefined

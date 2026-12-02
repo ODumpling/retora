@@ -25,7 +25,7 @@ export class ConsoleCapture {
   private list: (ConsoleError & { exceptionId?: number })[] = []
   /** Rejected promises past the cap, by id, with when each came: not listed, but still counted until handled. */
   private unkept = new Map<number, number>()
-  /** Rejected promises past the cap that can no longer be handled, or too many to follow. */
+  /** Errors past the cap that stay: logged ones, and rejected promises that can no longer be handled or are too many to follow. */
   private lost: { count: number; at?: number } = { count: 0 }
 
   /** `mask` hides typed passwords in what the page logs. */
@@ -88,7 +88,7 @@ export class ConsoleCapture {
     if (this.list.filter((e) => (e.exceptionId !== undefined) === pending).length >= MAX_ERRORS) {
       // An error that stays is already listed, so the replay fails anyway; a rejection is followed until handled.
       if (pending && this.unkept.size < MAX_UNKEPT) this.unkept.set(exceptionId, Date.now())
-      else if (pending) this.loseOne(Date.now())
+      else this.loseOne(Date.now())
       return
     }
     // Masked before trimming, so a password with spaces at its ends still matches.

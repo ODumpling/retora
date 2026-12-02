@@ -167,7 +167,8 @@ function criteriaHtml(r: Report): string {
 /** The errors the page logged, each with the step it was logged during. */
 export function consoleErrorsByStep(r: Report): { error: NonNullable<Report['consoleErrors']>[number]; step?: number }[] {
   const ran = r.steps.map((s, index) => ({ at: s.at, index })).filter((s) => s.at)
-  return (r.consoleErrors ?? []).map((error) => {
+  // Errors that stay come first in the list; the report shows them in the order they came.
+  return [...(r.consoleErrors ?? [])].sort((a, b) => a.at - b.at).map((error) => {
     const step = ran.findLast((s) => s.at <= error.at)
     return { error, ...(step ? { step: step.index } : {}) }
   })
