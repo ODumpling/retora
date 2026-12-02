@@ -172,7 +172,11 @@ document.getElementById('greet').addEventListener('click', () => {
 </script>`
 
 // A popup whose Close button asks first: OK closes it, Cancel keeps it; the opener shows which.
-const ASKER = `<!doctype html><h1>Asker</h1><button id="open" onclick="window.open('/asks', 'asks', 'width=400,height=400')">Open</button><p id="got"></p>`
+// Another popup asks the moment it opens.
+const ASKER = `<!doctype html><h1>Asker</h1><button id="open" onclick="window.open('/asks', 'asks', 'width=400,height=400')">Open</button>
+<button id="open-now" onclick="window.open('/asks-now', 'asks-now', 'width=400,height=400')">Open now</button><p id="got"></p>`
+const ASKS_NOW = `<!doctype html><h1>Asks now</h1>
+<script>opener.document.getElementById('got').textContent += confirm('Stay?') ? 'stayed;' : 'left;'</script>`
 const ASKS = `<!doctype html><h1>Asks</h1><button id="close">Close</button>
 <script>
 document.getElementById('close').addEventListener('click', () => {
@@ -317,9 +321,9 @@ export async function startFixture(): Promise<{
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(req.url === '/leave' ? LEAVE : WELCOME)
     }
-    if (req.url === '/asker' || req.url === '/asks') {
+    if (req.url === '/asker' || req.url === '/asks' || req.url === '/asks-now') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-      return res.end(req.url === '/asker' ? ASKER : ASKS)
+      return res.end(req.url === '/asker' ? ASKER : req.url === '/asks' ? ASKS : ASKS_NOW)
     }
     if (req.url === '/dialogs') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })

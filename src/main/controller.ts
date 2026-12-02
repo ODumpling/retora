@@ -636,7 +636,7 @@ export class Controller {
         capture: test.capture
       })
     try {
-      handle = await this.launch(test.browser, { headless: !visible })
+      handle = await this.launch(test.browser, { headless: !visible, replay: true })
       tabs = new Tabs(handle)
       screencast = new Screencast(handle.session)
       await screencast.start()

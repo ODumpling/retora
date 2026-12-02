@@ -51,6 +51,8 @@ interface RecordedTab {
   openDialog?: { dialog: DialogKind; message: string }
   /** Where its page is, as its navigations say: read while a dialog is open, when the page can't be asked. */
   lastUrl?: string
+  /** Flushing its page for answered dialogs: what it sends came before them, so it's recorded even if the user paused since. */
+  flushingAnswered?: number
 }
 
 /** Records user actions in a page, and in the tabs and popups it opens, as replayable steps. */
@@ -85,8 +87,6 @@ export class Recorder {
   private dialogs: Promise<void> = Promise.resolve()
   /** Answered dialogs waiting for their page to record the action that opened them, which another dialog may hold up. */
   private answered: Step[] = []
-  /** Flushing a page for answered dialogs: what it sends came before them, so it's recorded even if the user paused since. */
-  private flushingAnswered = 0
   /** Told when a dialog opens in any tab. */
   private dialogWatchers = new Set<() => void>()
 
@@ -239,7 +239,7 @@ export class Recorder {
         this.cancelPickers() // the pick is made; stop it in the other tabs
       } else if ('uploadData' in data) {
         this.receiveUpload(t, data.uploadData)
-      } else if (!this.paused || this.flushingAnswered) {
+      } else if (!this.paused || t.flushingAnswered) {
         this.activate(t)
         if (data.type === 'upload') this.pushUpload(t, data)
         else this.push({ ...data, at: Date.now(), ...tabField(t.index) })
@@ -298,6 +298,7 @@ export class Recorder {
       t.openDialog = undefined
       // A dialog that opened while recording is the action's, even if the user paused before answering it.
       if (!open || t.dropped) return
+      if (!this.paused) this.activate(t) // answering it is acting in this tab
       const accept = open.dialog === 'alert' || !!p.result // an alert has only OK
       const text = open.dialog === 'prompt' && accept ? { text: String(p.userInput ?? '') } : {}
       const step: Step = { type: 'dialog', ...open, accept, ...text, at: Date.now(), ...tabField(t.index) }
@@ -306,17 +307,24 @@ export class Recorder {
       // The action that opened the dialog, and typing before it, are recorded once the page runs again: flush, then add it.
       this.dialogs = this.dialogs
         .then(async () => {
-          this.flushingAnswered++
+          t.flushingAnswered = (t.flushingAnswered ?? 0) + 1
           try {
             await evaluate(s, 'window.__retoraFlush?.()')
           } finally {
-            this.flushingAnswered--
+            t.flushingAnswered--
           }
         })
         .catch(() => undefined) // the page may be moving on
         .then(() => this.addAnswered(step))
     })
     await s.send('Page.enable')
+    // A tab can have loaded its page before Retora attached; its navigations say where it goes from here.
+    s.send('Page.getFrameTree')
+      .then((tree) => {
+        const frame = tree?.frameTree?.frame
+        if (frame && t.lastUrl === undefined) t.lastUrl = String(frame.url) + (frame.urlFragment ?? '')
+      })
+      .catch(() => undefined)
     await s.send('Runtime.enable')
     await s.send('Runtime.addBinding', { name: '__retoraRecord' })
     await s.send('Page.addScriptToEvaluateOnNewDocument', { source: pageRecorderSource })

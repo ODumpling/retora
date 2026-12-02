@@ -88,7 +88,7 @@ describe('record and replay dialogs in Chrome', () => {
   const controller = (): Controller =>
     new Controller(
       store,
-      async () => (lastHandle = await launchExternal('chrome', { headless: true })),
+      async (_kind, opts) => (lastHandle = await launchExternal('chrome', { ...opts, headless: true })),
       () => undefined
     )
 
@@ -355,6 +355,23 @@ describe('record and replay dialogs in Chrome', () => {
       { type: 'dialog', dialog: 'confirm', message: 'Close the popup?', accept: true, tab: 1 }
     ])
     const steps = [...result.test.steps, { type: 'check', selector: '#got', expected: 'kept;closed;', match: 'equals', at: 0 } as Step]
+    await store.editTest(result.test.id, validateEdit({ ...result.test, steps }))
+    expect(await controller().replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+  }, 120_000)
+
+  it('dismisses a dialog a popup shows as it opens on replay, which Retora can’t see, instead of stalling', async () => {
+    const c = controller()
+    await c.startRecording({ name: 'Popup asks now', startUrl: site.url + 'asker', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#open-now')
+    // The user answers a moment after the popup asks; Retora hasn't heard of it, so it isn't a step.
+    page.context().on('page', (p) => p.once('dialog', (d) => void setTimeout(() => void d.dismiss().catch(() => undefined), 500)))
+    await page.click('#open-now') // finishes once the dialog is answered: the popup shares the page's thread
+    await page.waitForSelector('#got:has-text("left;")')
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    const steps = [...result.test.steps, { type: 'check', selector: '#got', expected: 'left;', match: 'equals', at: 0 } as Step]
+    expect(steps.map(unstamp).slice(1, 2)).toEqual([{ type: 'click', selector: '#open-now', text: 'Open now' }])
     await store.editTest(result.test.id, validateEdit({ ...result.test, steps }))
     expect(await controller().replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
   }, 120_000)

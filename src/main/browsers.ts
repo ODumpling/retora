@@ -37,7 +37,15 @@ export interface BrowserHandle {
 export interface LaunchOptions {
   /** Run without a visible window, as replays do unless the user wants to watch. */
   headless: boolean
+  /** For a replay: a dialog nobody answers is dismissed, as no user is there to answer it. */
+  replay?: boolean
 }
+
+/**
+ * How long a replay leaves a popup's dialog to the replayer before dismissing it. A popup that asks as it opens
+ * can do so before Retora attaches to it, so Retora never hears of that dialog, which would stall the replay.
+ */
+const UNANSWERED_DIALOG_MS = 1000
 
 export type InAppLauncher = (opts: LaunchOptions) => Promise<BrowserHandle>
 
@@ -72,7 +80,7 @@ export function closedTab(): Pick<BrowserTab, 'session' | 'onClosed'> {
 /** Launches the user's installed Chrome or Edge. */
 export async function launchExternal(
   channel: 'chrome' | 'msedge',
-  opts: { headless?: boolean } = {}
+  opts: { headless?: boolean; replay?: boolean } = {}
 ): Promise<BrowserHandle> {
   let browser
   try {
@@ -102,7 +110,10 @@ export async function launchExternal(
   const ownTargets = new Set<string>()
   context.on('page', (p) => {
     if (p === page) return
-    p.on('dialog', () => undefined) // as for the first tab: a popup's dialogs are the user's, or the replayer's
+    // As for the first tab, a popup's dialogs are the user's, or the replayer's; one a replay can't see is dismissed.
+    p.on('dialog', (d) => {
+      if (opts.replay) setTimeout(() => void d.dismiss().catch(() => undefined), UNANSWERED_DIALOG_MS) // fails if answered
+    })
     const openedAt = Date.now()
     const tabClosed = once()
     p.on('close', tabClosed.fire)
