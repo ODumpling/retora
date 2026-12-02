@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { validateEdit } from '../src/main/controller'
 import { acceptanceCriteria, renderReportHtml } from '../src/main/report'
 import { fillValues } from '../src/main/replayer'
+import { MemoryVault } from '../src/main/secrets'
 import { Store } from '../src/main/store'
 import { escapeTemplate, fillTemplate, referencedNames, unknownNamesText } from '../src/shared/checks'
 import { generatedKind, generateValue, generateValues } from '../src/shared/generated'
@@ -117,7 +118,7 @@ describe('tests saved before generated values', () => {
   it('replay as they did: {{random.…}} typed or checked as text', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'retora-generated-'))
     try {
-      const store = new Store(dir)
+      const store = new Store(dir, new MemoryVault())
       const steps = stamp([
         { type: 'navigate', url: 'https://farm.example/' },
         { type: 'fill', selector: '#tpl', value: 'Hi {{random.email}} \\{{random.number}} {{name}}' },
