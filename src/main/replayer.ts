@@ -123,8 +123,8 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       if (loc) opts.onFoundBy?.(i, loc)
     }
     if (opts.consoleErrors) {
-      // An error caused by the last action may arrive a moment after it.
-      if (i === steps.length - 1 && !consoleError()) await sleep(CONSOLE_QUIET_MS)
+      // An error caused by the last action may arrive a moment after it, and a rejected promise may yet be handled.
+      if (i === steps.length - 1) await sleep(CONSOLE_QUIET_MS)
       const logged = consoleError()
       if (logged) throw new StepError(i, logged)
     }

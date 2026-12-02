@@ -18,6 +18,8 @@ function fakeSession(value: unknown = null): CdpSession & { fire(event: string, 
 
 const logged = (type: string, ...args: unknown[]) => ({ type, args, stackTrace: { callFrames: [{ url: 'https://shop.test/app.js', lineNumber: 11 }] } })
 
+const rejected = (id: number) => ({ exceptionDetails: { exceptionId: id, text: 'Uncaught (in promise)', exception: { type: 'string', value: 'nope' } } })
+
 describe('console errors', () => {
   it('collects console.error, failed asserts and uncaught exceptions, as DevTools prints them', async () => {
     const s = fakeSession()
@@ -85,12 +87,32 @@ describe('console errors', () => {
     const s = fakeSession()
     const c = new ConsoleCapture(s)
     await c.start()
-    const rejected = (id: number) => ({ exceptionDetails: { exceptionId: id, text: 'Uncaught (in promise)', exception: { type: 'string', value: 'nope' } } })
     for (let id = 1; id <= 150; id++) s.fire('Runtime.exceptionThrown', rejected(id))
     s.fire('Runtime.consoleAPICalled', logged('error', { type: 'string', value: 'Checkout failed' }))
-    expect(c.errors).toHaveLength(100)
+    expect(c.errors).toHaveLength(101)
+    expect(c.errors[0].text).toBe('Checkout failed')
+    expect(c.errors[100].text).toBe('51 more errors, not listed')
     for (let id = 1; id <= 150; id++) s.fire('Runtime.exceptionRevoked', { reason: 'Handler added to rejected promise', exceptionId: id })
     expect(c.errors.map((e) => e.text)).toEqual(['Checkout failed'])
+  })
+
+  it('still fails on a rejected promise past the limit that the page never handles', async () => {
+    const s = fakeSession()
+    const c = new ConsoleCapture(s)
+    await c.start()
+    for (let id = 1; id <= 101; id++) s.fire('Runtime.exceptionThrown', rejected(id))
+    for (let id = 1; id <= 100; id++) s.fire('Runtime.exceptionRevoked', { reason: 'Handler added to rejected promise', exceptionId: id })
+    expect(c.errors.map((e) => e.text)).toEqual(['1 more error, not listed'])
+  })
+
+  it('keeps a rejected promise once the page is gone, as a new page reuses its id', async () => {
+    const s = fakeSession()
+    const c = new ConsoleCapture(s)
+    await c.start()
+    s.fire('Runtime.exceptionThrown', rejected(1))
+    s.fire('Runtime.executionContextsCleared', {})
+    s.fire('Runtime.exceptionRevoked', { reason: 'Handler added to rejected promise', exceptionId: 1 })
+    expect(c.errors.map((e) => e.text)).toEqual(['nope'])
   })
 
   it('masks a password in the source before shortening it', async () => {
@@ -149,6 +171,17 @@ describe('console errors', () => {
     setTimeout(() => errors.push({ kind: 'console', text: 'late', at: 0 }), 600)
     await expect(run).rejects.toMatchObject({ stepIndex: 0, message: expect.stringContaining('The page logged a console error: “late”') })
     expect(retried).toEqual([])
+  })
+
+  it('passes when the page handles a rejected promise soon after the last step', async () => {
+    const s = fakeSession('£10')
+    const c = new ConsoleCapture(s)
+    await c.start()
+    const steps = [{ type: 'capture' as const, selector: '#total', name: 'total', value: '', at: 0 }]
+    const run = replay(s, steps, { consoleErrors: c })
+    s.fire('Runtime.exceptionThrown', rejected(1))
+    setTimeout(() => s.fire('Runtime.exceptionRevoked', { reason: 'Handler added to rejected promise', exceptionId: 1 }), 500)
+    await expect(run).resolves.toBeUndefined()
   })
 
   it('fails the last step on an error logged just after it', async () => {

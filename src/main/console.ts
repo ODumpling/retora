@@ -2,6 +2,8 @@ import type { ConsoleError } from '../shared/types'
 import type { CdpSession } from './cdp'
 
 const MAX_ERRORS = 100
+/** How many rejected promises past MAX_ERRORS are still followed by id, in case the page handles them. */
+const MAX_UNKEPT = 10_000
 const MAX_TEXT = 2000
 
 interface RemoteObject {
@@ -21,6 +23,10 @@ interface RemoteObject {
  */
 export class ConsoleCapture {
   private list: (ConsoleError & { exceptionId?: number })[] = []
+  /** Rejected promises past the cap, by id, with when each came: not listed, but still counted until handled. */
+  private unkept = new Map<number, number>()
+  /** Rejected promises past the cap that can no longer be handled, or too many to follow. */
+  private lost: { count: number; at?: number } = { count: 0 }
 
   /** `mask` hides typed passwords in what the page logs. */
   constructor(
@@ -49,18 +55,42 @@ export class ConsoleCapture {
     // A rejected promise the page handles after all.
     s.on('Runtime.exceptionRevoked', (p) => {
       this.list = this.list.filter((e) => e.exceptionId === undefined || e.exceptionId !== p.exceptionId)
+      this.unkept.delete(p.exceptionId)
+    })
+    // The page is gone, so its rejected promises can't be handled any more; and a new process reuses their ids.
+    s.on('Runtime.executionContextsCleared', () => {
+      this.list = this.list.map(({ exceptionId: _id, ...e }) => e)
+      for (const at of this.unkept.values()) this.loseOne(at)
+      this.unkept.clear()
     })
     await s.send('Runtime.enable')
   }
 
+  /** What the page logged, errors that stay before rejected promises it may still handle. */
   get errors(): ConsoleError[] {
-    return this.list.slice(0, MAX_ERRORS).map(({ exceptionId: _id, ...e }) => e)
+    const stays = this.list.filter((e) => e.exceptionId === undefined)
+    const pending = this.list.filter((e) => e.exceptionId !== undefined)
+    const all = [...stays, ...pending]
+    const list: ConsoleError[] = all.slice(0, MAX_ERRORS).map(({ exceptionId: _id, ...e }) => e)
+    const more = all.length - list.length + this.unkept.size + this.lost.count
+    if (!more) return list
+    const at = Math.min(...all.slice(MAX_ERRORS).map((e) => e.at), ...this.unkept.values(), this.lost.at ?? Infinity)
+    return [...list, { kind: 'exception', text: `${more} more error${more === 1 ? '' : 's'}, not listed`, at }]
+  }
+
+  private loseOne(at: number): void {
+    this.lost = { count: this.lost.count + 1, at: Math.min(this.lost.at ?? at, at) }
   }
 
   private add(kind: ConsoleError['kind'], raw: string | undefined, source?: string, exceptionId?: number): void {
     // Rejections the page may still handle are kept apart, so a flood of them can't crowd out an error that stays.
     const pending = exceptionId !== undefined
-    if (this.list.filter((e) => (e.exceptionId !== undefined) === pending).length >= MAX_ERRORS) return
+    if (this.list.filter((e) => (e.exceptionId !== undefined) === pending).length >= MAX_ERRORS) {
+      // An error that stays is already listed, so the replay fails anyway; a rejection is followed until handled.
+      if (pending && this.unkept.size < MAX_UNKEPT) this.unkept.set(exceptionId, Date.now())
+      else if (pending) this.loseOne(Date.now())
+      return
+    }
     // Masked before trimming, so a password with spaces at its ends still matches.
     const masked = this.mask(raw ?? '').trim() || (kind === 'exception' ? 'Uncaught exception' : '(no message)')
     const text = cut(masked, MAX_TEXT)
