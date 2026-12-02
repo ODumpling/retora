@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { writeSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import type { DbConfig, NewCheckStep, RecordFinishRequest, RecordStartRequest, ReplayRequest, TestEdit, TestPlace } from '../shared/types'
 import { launchBrowser } from './browsers'
 import { parseCliArgs, runCli, type CliCommand } from './cli'
@@ -13,7 +13,7 @@ import { Store } from './store'
 
 let mainWindow: BrowserWindow | null = null
 let controller: Controller
-/** `retora run <test>`: replay a test headless, print the result and exit, with no window. */
+/** `retora run <test>` or `retora run --suite <name>`: replay tests headless, print the results and exit, with no window. */
 const cli = parseCliArgs(process.argv.slice(1), !!process.defaultApp)
 if (cli) {
   // Keep Chromium's own log lines out of the command's output.
@@ -133,8 +133,16 @@ app.on('window-all-closed', () => {
 async function runFromCommandLine(cmd: CliCommand, store: Store): Promise<void> {
   const code = await runCli(cmd, {
     listTests: () => store.listTests(),
-    replayTest: (id) => controller.replayTest(id),
+    listSuites: () => store.listSuites(),
+    replayTest: (id, environmentId) => controller.replayTest(id, { environmentId }),
     reportPath: (id) => store.reportHtmlPath(id),
+    writeFile: async (file, content) => {
+      // Relative to the folder the command was run in; a missing folder, such as `results/`, is created.
+      const path = resolve(file)
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, content)
+      return path
+    },
     out: (line) => void process.stdout.write(`${line}\n`),
     err: (line) => void process.stderr.write(`${line}\n`)
   }).catch((err: Error) => {
