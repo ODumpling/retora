@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { DEVICES, MAX_SIDE, MIN_SIDE, screenLabel, WINDOW_SIZES } from '../../../shared/screens'
 import type { BrowserKind, DbConfig, RecordStartRequest, ScreenSize, TestSuite } from '../../../shared/types'
 import { api, BROWSERS, errorText, NO_SUITE, placeFromValue } from '@/lib/app'
@@ -52,15 +52,26 @@ export function ScreenPicker({
 }) {
   const id = useId()
   /** Picked "Custom size…", so the size stays editable even while it matches a preset. */
-  const [picked, setPicked] = useState(false)
+  const [picked, setPicked] = useState(() => !!value && !value.device && !presetOf(value))
+  // A value from outside (an undo in the editor) shows as what it is: a preset, or custom if no preset has it.
+  const emitted = useRef(value)
+  useEffect(() => {
+    if (value === emitted.current) return
+    emitted.current = value
+    setPicked(!!value && !value.device && !presetOf(value))
+  }, [value])
+  const emit = (s: ScreenSize | undefined, typing?: 'width' | 'height'): void => {
+    emitted.current = s
+    onChange(s, typing)
+  }
   // A size no preset has is custom however it came (saved, or an undo in the editor); a device never is.
   const custom = !!value && !value.device && (picked || !presetOf(value))
   const selected = !value ? WINDOW : custom ? CUSTOM : presetOf(value) ? keyOf(value) : SAVED
   const pick = (key: string): void => {
     setPicked(key === CUSTOM)
-    if (key === WINDOW) onChange(undefined)
-    else if (key === CUSTOM) onChange({ width: value?.width ?? 1280, height: value?.height ?? 800 })
-    else if (key !== SAVED) onChange(PRESETS.find((p) => keyOf(p) === key))
+    if (key === WINDOW) emit(undefined)
+    else if (key === CUSTOM) emit({ width: value?.width ?? 1280, height: value?.height ?? 800 })
+    else if (key !== SAVED) emit(PRESETS.find((p) => keyOf(p) === key))
   }
   const side = (key: 'width' | 'height', label: string) => (
     <Field label={label} className="w-28 flex-none">
@@ -71,7 +82,7 @@ export function ScreenPicker({
         max={MAX_SIDE}
         className="bg-card tabular-nums"
         value={value?.[key] || ''}
-        onChange={(e) => value && onChange({ ...value, [key]: e.target.valueAsNumber || 0 }, key)}
+        onChange={(e) => value && emit({ ...value, [key]: e.target.valueAsNumber || 0 }, key)}
       />
     </Field>
   )

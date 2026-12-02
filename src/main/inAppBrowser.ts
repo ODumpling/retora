@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { app, BrowserWindow, ipcMain, screen as displays, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { InAppNavAction, InAppNavState } from '../shared/types'
@@ -116,20 +116,30 @@ function shortcut(input: Electron.Input): 'back' | 'forward' | 'reload' | 'stop'
  * Opens a separate window as the in-app browser and attaches CDP to its page.
  * A toolbar above the page has back, forward, reload and an address bar. Headless, the window stays hidden.
  */
-export async function launchInApp({ headless, screen }: LaunchOptions): Promise<BrowserHandle> {
+export async function launchInApp({ headless, replay, screen }: LaunchOptions): Promise<BrowserHandle> {
   const partition = await takePartition()
   // A device's user agent goes on the partition, so every page and popup sends it from its first request.
   // A reused partition gets the default back.
   session.fromPartition(partition).setUserAgent(screen?.userAgent ?? app.userAgentFallback)
-  // With a screen size, the window fits it, so the emulated page shows whole (the screen may clamp a big one).
+  // With a screen size, the window fits it, so the emulated page shows whole.
   const win = new BrowserWindow({
     width: screen?.width ?? 1280,
     height: (screen?.height ?? 860) + TOOLBAR_HEIGHT,
     useContentSize: !!screen,
-    show: !headless,
+    // Shown once it fits the display.
+    show: !headless && !screen,
     title: 'Retora – in-app browser',
     webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true }
   })
+  // Recording at a screen bigger than the display, the page is drawn smaller to fit, as in DevTools' device mode.
+  // A replay, which Retora drives, isn't.
+  const fit = screen && !headless && !replay ? fitToDisplay(win, screen) : 1
+  const size = screen && { width: Math.round(screen.width * fit), height: Math.round(screen.height * fit) }
+  if (size && fit < 1) {
+    win.setContentSize(size.width, size.height + TOOLBAR_HEIGHT)
+    win.center()
+  }
+  if (screen && !headless) win.show()
   const toolbar = win.webContents
   // A hidden window must keep its timers and painting going, or the page and screencast stall.
   const view = new WebContentsView({
@@ -178,6 +188,8 @@ export async function launchInApp({ headless, screen }: LaunchOptions): Promise<
   // Tabs and popups the page opens get windows of their own, like a sign-in window, and are recorded there.
   const popups = new Set<BrowserWindow>()
   const tabListeners: ((tab: BrowserTab) => void)[] = []
+  // Tabs are announced one at a time, so in the order they opened, each once it runs at the test's screen.
+  let announcing = Promise.resolve()
   const allowPopups = (opener: WebContents): void => {
     opener.setWindowOpenHandler(({ url }) =>
       /^(https?:|about:blank$)/i.test(url)
@@ -186,7 +198,7 @@ export async function launchInApp({ headless, screen }: LaunchOptions): Promise<
             overrideBrowserWindowOptions: {
               show: !headless,
               // A popup on a phone or tablet takes the whole screen, as the test's other tabs do.
-              ...(screen ? { width: screen.width, height: screen.height, useContentSize: true } : {}),
+              ...(size ? { ...size, useContentSize: true } : {}),
               webPreferences: { partition, sandbox: true, contextIsolation: true, backgroundThrottling: false }
             }
           }
@@ -204,16 +216,18 @@ export async function launchInApp({ headless, screen }: LaunchOptions): Promise<
       })
       const known = { openedAt, id: contents, ...(opener !== page ? { openerId: opener } : {}) }
       let tab: BrowserTab
+      let emulated = Promise.resolve()
       try {
         contents.debugger.attach('1.3')
         const cdp = windowSession(popup, contents)
-        // The popup runs at the test's screen size too. It may have started loading, so its layout follows.
-        if (screen) void emulateScreen(cdp, screen).catch(() => undefined)
+        // The popup runs at the test's screen size too, before a step can run in it. It may have started loading
+        // already: its window has the size from the start, and its layout follows the rest.
+        if (screen) emulated = emulateScreen(cdp, screen, fit).catch(() => undefined)
         tab = { session: cdp, onClosed: closed.on, ...known }
       } catch {
         tab = { ...closedTab(), ...known } // closed already; it still takes its number, as it will on replay
       }
-      tabListeners.forEach((l) => l(tab))
+      announcing = announcing.then(() => emulated).then(() => tabListeners.forEach((l) => l(tab)))
     })
   }
   allowPopups(page)
@@ -254,7 +268,7 @@ export async function launchInApp({ headless, screen }: LaunchOptions): Promise<
   await page.loadURL('about:blank')
   const cdp = windowSession(win, page)
   // Once the page has a renderer; it lasts across the navigations that follow.
-  if (screen) await emulateScreen(cdp, screen)
+  if (screen) await emulateScreen(cdp, screen, fit)
   return {
     session: cdp,
     onClosed: (l) => void closedListeners.push(l),
@@ -264,6 +278,19 @@ export async function launchInApp({ headless, screen }: LaunchOptions): Promise<
       if (!win.isDestroyed()) win.close()
     }
   }
+}
+
+/**
+ * How much to shrink a page at `screen` so `win`, with its frame, title bar and toolbar, fits the work area of the
+ * display it opens on; 1 if it fits already.
+ */
+function fitToDisplay(win: BrowserWindow, screen: { width: number; height: number }): number {
+  const area = displays.getDisplayNearestPoint(displays.getCursorScreenPoint()).workAreaSize
+  const [width, height] = win.getSize()
+  const [contentWidth, contentHeight] = win.getContentSize()
+  const frame = { width: width - contentWidth, height: height - contentHeight + TOOLBAR_HEIGHT }
+  const fit = Math.min(1, (area.width - frame.width) / screen.width, (area.height - frame.height) / screen.height)
+  return Math.max(0.25, Math.floor(fit * 100) / 100)
 }
 
 /** CDP for a page shown in `win`. Bringing the page to the front means focusing its window, if it's shown. */

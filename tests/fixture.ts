@@ -124,10 +124,15 @@ const NOISY = `<!doctype html><h1 id="title">Prices</h1>
 
 // Shows the page's size, whether it has touch and which device its user agent names.
 const SCREEN = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><h1>Screen</h1>
-<p id="size"></p><button id="go">Go</button>
+<p id="size"></p><p id="device"></p><p id="first"></p><button id="go">Go</button>
 <script>
-const show = () => (document.getElementById('size').textContent =
-  innerWidth + 'x' + innerHeight + ' touch:' + (navigator.maxTouchPoints > 0) + ' ua:' + (/iPhone/.test(navigator.userAgent) ? 'iPhone' : 'desktop'));
+// #first is the size as the page's first script ran, never updated
+document.getElementById('first').textContent = innerWidth + 'x' + innerHeight;
+const show = () => {
+  document.getElementById('size').textContent =
+    innerWidth + 'x' + innerHeight + ' touch:' + (navigator.maxTouchPoints > 0) + ' ua:' + (/iPhone/.test(navigator.userAgent) ? 'iPhone' : 'desktop');
+  document.getElementById('device').textContent = screen.orientation.type + ' mobile:' + navigator.userAgentData?.mobile;
+};
 show();
 addEventListener('resize', show);
 </script>`

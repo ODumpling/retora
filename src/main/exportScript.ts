@@ -433,9 +433,6 @@ function screenLine(s: ScreenSize): string {
   return `Runs as ${s.device}: ${s.width} × ${s.height}${s.scale ? `, scale ${s.scale}` : ''}${s.mobile ? ', touch' : ''}${s.userAgent ? ', its user agent' : ''}.`
 }
 
-/** A number literal valid in JavaScript, Python and (with `f`) C#. */
-const num = (n: number): string => String(n)
-
 function usage(p: Plan, lang: ScriptLanguage): string {
   return [`Usage: ${RUN[lang](p.file).usage}`, '', 'Options:', ...optionLines(p)].join('\n')
 }
@@ -536,24 +533,24 @@ const pascal = (name: string): string => camel(name).replace(/^[a-z]/, (c) => c.
 
 function nodePageOptions(s: ScreenSize | undefined): string {
   if (!s) return '{ viewport: options.headed ? null : { width: 1280, height: 800 } }'
-  const o = [`viewport: { width: ${num(s.width)}, height: ${num(s.height)} }`]
-  if (s.scale) o.push(`deviceScaleFactor: ${num(s.scale)}`)
+  const o = [`viewport: { width: ${s.width}, height: ${s.height} }`]
+  if (s.scale) o.push(`deviceScaleFactor: ${s.scale}`)
   if (s.mobile) o.push('isMobile: true', 'hasTouch: true')
   if (s.userAgent) o.push(`userAgent: ${lit(s.userAgent)}`)
   return `{ ${o.join(', ')} }`
 }
 
 function pythonPageOptions(s: ScreenSize): string {
-  const o = [`viewport={"width": ${num(s.width)}, "height": ${num(s.height)}}`]
-  if (s.scale) o.push(`device_scale_factor=${num(s.scale)}`)
+  const o = [`viewport={"width": ${s.width}, "height": ${s.height}}`]
+  if (s.scale) o.push(`device_scale_factor=${s.scale}`)
   if (s.mobile) o.push('is_mobile=True', 'has_touch=True')
   if (s.userAgent) o.push(`user_agent=${lit(s.userAgent)}`)
   return o.join(', ')
 }
 
 function dotnetPageOptions(s: ScreenSize): string {
-  const o = [`ViewportSize = new ViewportSize { Width = ${num(s.width)}, Height = ${num(s.height)} }`]
-  if (s.scale) o.push(`DeviceScaleFactor = ${num(s.scale)}f`)
+  const o = [`ViewportSize = new ViewportSize { Width = ${s.width}, Height = ${s.height} }`]
+  if (s.scale) o.push(`DeviceScaleFactor = ${s.scale}f`)
   if (s.mobile) o.push('IsMobile = true', 'HasTouch = true')
   if (s.userAgent) o.push(`UserAgent = ${lit(s.userAgent)}`)
   return `new BrowserNewPageOptions { ${o.join(', ')} }`

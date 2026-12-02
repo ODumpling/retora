@@ -1146,6 +1146,9 @@ export class Controller {
         ])
       }
     }
+    // Or, with the browser closed, the size the page had at the last step that kept where its element was.
+    const vp = !screen ? o.steps.findLast((s) => s.rect)?.rect : undefined
+    if (vp) screen = { width: Math.round(vp.vw), height: Math.round(vp.vh) }
     return {
       id: Store.newId(),
       testId: o.testId,

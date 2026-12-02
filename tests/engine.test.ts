@@ -1547,9 +1547,7 @@ describe('record → judge → replay in Chrome', () => {
     expect(updated).toMatchObject({ id: test.id, name: 'Order as Grace', startUrl: site.url, createdAt: test.createdAt })
     expect(updated.steps[6]).toEqual({ type: 'check', selector: '#total', expected: 'Total: {{price}}', match: 'contains', at: 7 })
     expect(await store.getTest(test.id)).toEqual(updated)
-    console.log('T replay1', Date.now())
     expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
-    console.log('T replay1 done', Date.now())
     expect(site.orders.at(-1)).toBe('customer=Grace&pin=&size=s')
 
     const edit = { name: 'Order', startUrl: site.url, browser: 'chrome' as const, steps: updated.steps }
@@ -3056,6 +3054,7 @@ describe('record → judge → replay in Chrome', () => {
     const page = lastHandle!.page!
     await page.waitForSelector('#size:has-text("x")')
     expect(await page.textContent('#size')).toBe('393x659 touch:true ua:iPhone')
+    expect(await page.textContent('#device')).toBe('portrait-primary mobile:true')
     await page.click('#go')
     const recorded = await c.finishRecording({ verdict: 'pass', qaNote: '' })
     if (recorded.kind !== 'test') throw new Error('expected a test')
@@ -3080,11 +3079,33 @@ describe('record → judge → replay in Chrome', () => {
       steps: [
         { type: 'navigate' as const, url: site.url + 'screen-popup', at: 0 },
         { type: 'click' as const, selector: '#open', at: 0 },
-        { ...sizeCheck('393x659 touch:true ua:iPhone'), tab: 1 }
+        { ...sizeCheck('393x659 touch:true ua:iPhone'), tab: 1 },
+        // it opened at that size, not the 500 × 400 it asked for
+        { type: 'check' as const, selector: '#first', expected: '393x659', match: 'equals' as const, at: 0, tab: 1 }
       ]
     }
     await store.saveTest(test)
-    expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+    expect(await c.replayTest(test.id)).toEqual({ ok: true, checks: { passed: 2, total: 2 } })
+  })
+
+  it('notes the size a recording had in its report, even once its browser has closed', async () => {
+    const recorded: Step[] = []
+    const c = new Controller(
+      store,
+      async () => (lastHandle = await launchExternal('chrome', { headless: true })),
+      (channel, step) => channel === 'record:step' && recorded.push(step as Step)
+    )
+    await c.startRecording({ name: 'Closed early', startUrl: site.url + 'screen', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#size:has-text("x")')
+    await page.click('#go')
+    await expect.poll(() => recorded.some((s) => s.type === 'click')).toBe(true)
+    await lastHandle!.close()
+    const result = await c.finishRecording({ verdict: 'fail', qaNote: 'Closed' })
+    if (result.kind !== 'report') throw new Error('expected a report')
+    const report = JSON.parse(await readFile(join(dir, 'reports', result.report.id, 'report.json'), 'utf8'))
+    expect(report.screenshot).toBeUndefined()
+    expect(report.screen).toEqual({ width: 1280, height: 800 })
   })
 
   it('replays at an edited screen size, and reports the size used', async () => {
