@@ -46,6 +46,7 @@ import type {
   SuiteRunState,
   TextMatch,
   Step,
+  SuiteRunDone,
   TestCase,
   TestEdit,
   TestEnvironment,
@@ -70,10 +71,12 @@ import { probeState, readTextNow, replay, runQueryCheck, StepError, type QueryRu
 import { Screencast } from './screencast'
 import { KeychainError, missingSecrets } from './secrets'
 import { hasVideo, placeFields, reportSummary, stateName, Store } from './store'
+import { postToSlack, slackMessages } from './slack'
 import { normalizeUrl, retarget } from './urls'
 
 export type Launcher = (kind: BrowserKind, opts: LaunchOptions) => Promise<BrowserHandle>
 export type Emit = (channel: string, payload?: unknown) => void
+export type PostSlack = (webhookUrl: string, message: { text: string }) => Promise<void>
 
 interface ActiveRecording {
   req: RecordStartRequest & { startUrl: string }
@@ -104,12 +107,16 @@ export interface SuiteRunOutcome {
   /** The environment it ran against; missing when it used the recorded site. */
   env?: string
   results: { testId: string; testName: string; result: ReplayResult }[]
+  /** How many tests the run would have replayed had it not been stopped. */
+  total: number
   /** Whether it was stopped before every test ran. */
   stopped: boolean
 }
 
 /** How long a report waits for its screenshot of the page. */
 const SCREENSHOT_TIMEOUT_MS = 5_000
+/** Time between the messages of a long Slack alert. */
+const SLACK_POST_GAP_MS = 1100
 
 /** Owns the recording and replay lifecycle. Independent of Electron so it can be tested. */
 export class Controller {
@@ -137,7 +144,8 @@ export class Controller {
     private launch: Launcher,
     private emit: Emit,
     /** Runs database checks' queries on a test's database; tests give a stand-in. */
-    private queries: (db: DbConfig) => QueryRunner = databaseQueries
+    private queries: (db: DbConfig) => QueryRunner = databaseQueries,
+    private postSlack: PostSlack = postToSlack
   ) {}
 
   get isRecording(): boolean {
@@ -763,6 +771,7 @@ export class Controller {
         suite: suite.name,
         ...(env ? { env: env.name } : {}),
         results: tests.filter((t) => results.has(t.id)).map((t) => ({ testId: t.id, testName: t.name, result: results.get(t.id)! })),
+        total: tests.length,
         stopped: results.size + gone.size < tests.length
       }
     } finally {
@@ -949,6 +958,50 @@ export class Controller {
     } finally {
       await handle?.close()
     }
+  }
+
+  /**
+   * Posts a finished suite run to the suite's Slack webhook: its failures, or a short summary if every
+   * test passed and the suite asks for one. Returns whether it posted. Run suite in the window, a scheduled
+   * run and `retora run --suite` all post through here. A window run cut short by closing the window posts nothing.
+   */
+  async alertSuiteRun(run: SuiteRunDone): Promise<boolean> {
+    const suite = (await this.store.listSuites()).find((s) => s.id === run.suiteId)
+    if (!suite?.slack) return false
+    const results = Array.isArray(run.results) ? run.results : []
+    if (!results.length || (results.every((r) => r.ok) && !suite.slack.notifyOnPass)) return false
+    const tests = new Map((await this.store.listTests()).map((t) => [t.id, t]))
+    const failures = await Promise.all(
+      results
+        .filter((r) => !r.ok)
+        .map(async (r) => ({
+          test: tests.get(r.testId)?.name ?? 'A deleted test',
+          failedStepIndex: typeof r.failedStepIndex === 'number' ? r.failedStepIndex : undefined,
+          // An error can quote a typed password, such as a check that read the password field.
+          error: typeof r.error === 'string' ? maskTypedPasswords(r.error, tests.get(r.testId)?.steps ?? []) : undefined,
+          report: r.reportId ? await this.store.reportName(r.reportId) : undefined
+        }))
+    )
+    const environment = run.environmentId
+      ? (suite.environments?.find((e) => e.id === run.environmentId)?.name ?? 'an environment since deleted')
+      : undefined
+    const messages = slackMessages(
+      {
+        suite: suite.name,
+        group: run.groupId ? (suite.groups.find((g) => g.id === run.groupId)?.name ?? 'a group since deleted') : undefined,
+        environment,
+        total: Math.max(Number(run.total) || 0, results.length),
+        ran: results.length,
+        failures
+      },
+      suite.slack.notifyOnPass
+    )
+    for (const [i, message] of messages.entries()) {
+      // Slack takes about one post a second per webhook.
+      if (i) await new Promise((r) => setTimeout(r, SLACK_POST_GAP_MS))
+      await this.postSlack(suite.slack.webhookUrl, message)
+    }
+    return messages.length > 0
   }
 
   /**

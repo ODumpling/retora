@@ -1,5 +1,5 @@
 import { findPlace } from './places'
-import { MAX_PARALLEL, type BrowserKind, type TestCase, type TestSuite } from './types'
+import { MAX_PARALLEL, type BrowserKind, type ReplayResult, type SuiteRunTestResult, type TestCase, type TestSuite } from './types'
 
 /**
  * The suite's tests in the order the app lists them: its own, then each group's; or only `group`'s.
@@ -10,6 +10,20 @@ export function suiteTests(suites: TestSuite[], tests: TestCase[], suite: TestSu
   const inGroup = (groupId: string): TestCase[] => placed.filter(({ place }) => place?.suite.id === suite.id && place.group?.id === groupId).map(({ t }) => t)
   if (group) return inGroup(group.id)
   return [...placed.filter(({ place }) => place?.suite.id === suite.id && !place.group).map(({ t }) => t), ...suite.groups.flatMap((g) => inGroup(g.id))]
+}
+
+/**
+ * A test's result in a finished suite run, as the Slack alert gets it: whether it passed, and where and why it failed.
+ * Run suite, `retora run --suite` and a scheduled run all report their tests this way.
+ */
+export function suiteRunResult(testId: string, r: ReplayResult): SuiteRunTestResult {
+  return {
+    testId,
+    ok: r.ok,
+    ...(r.error !== undefined ? { error: r.error } : {}),
+    ...(r.failedStepIndex !== undefined ? { failedStepIndex: r.failedStepIndex } : {}),
+    ...(r.reportId ? { reportId: r.reportId } : {})
+  }
 }
 
 /** Why a replay, or a suite run in the window, can't start: a scheduled run is under way. */

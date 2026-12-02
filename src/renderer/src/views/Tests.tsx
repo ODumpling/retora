@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
-import { Braces, CalendarClock, Ellipsis, Eye, Globe, Pencil, Play, Plus, Tag, Trash2, X } from 'lucide-react'
+import { Bell, Braces, CalendarClock, Ellipsis, Eye, Globe, Pencil, Play, Plus, Tag, Trash2, X } from 'lucide-react'
 import { passedOnRetry, stepList } from '../../../shared/steps'
 import { generatedSummary } from '../../../shared/generated'
 import { dayName, describeSchedule, WEEK } from '../../../shared/schedule'
-import { parallelOf, runPool, SCHEDULED_RUN_BUSY, suiteTests, type PoolProgress } from '../../../shared/suiteRun'
-import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type SuiteRunState, type SuiteSchedule, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
+import { parallelOf, runPool, SCHEDULED_RUN_BUSY, suiteRunResult, suiteTests, type PoolProgress } from '../../../shared/suiteRun'
+import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type SuiteRunState, type SuiteRunTestResult, type SuiteSchedule, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
 import { foundBySummary, selectorUpdates } from '../../../shared/locators'
 import {
   allPlaces,
@@ -140,6 +140,8 @@ export function TestsView(props: {
   const [tagging, setTagging] = useState<{ id: string; name: string; text: string } | null>(null)
   /** The tag the list is filtered by. */
   const [tagFilter, setTagFilter] = useState<string | null>(null)
+  const [slackForm, setSlackForm] = useState<{ suite: TestSuite; webhookUrl: string; notifyOnPass: boolean } | null>(null)
+  const [turningOffSlack, setTurningOffSlack] = useState(false)
 
   useEffect(
     () =>
@@ -171,8 +173,11 @@ export function TestsView(props: {
   /** The environment picked for the test's suite, if any. */
   const envOf = (t: TestCase): TestEnvironment | undefined => envFor(findPlace(suites, t)?.suite)
 
-  /** Runs headless unless `visible`, which shows the browser so you can watch. Uses the environment picked for its suite. */
-  const runTest = async (t: TestCase, visible: boolean): Promise<boolean> => {
+  /**
+   * Runs headless unless `visible`, which shows the browser so you can watch. Uses the environment picked for its suite.
+   * Resolves with the result, or null if a scheduled run kept it from starting.
+   */
+  const runTest = async (t: TestCase, visible: boolean): Promise<ReplayResult | null> => {
     const env = envOf(t)
     setRunning((prev) => new Set(prev).add(t.id))
     setProgress(({ [t.id]: _old, ...rest }) => rest)
@@ -181,12 +186,16 @@ export function TestsView(props: {
       setResults((prev) => ({ ...prev, [t.id]: { ...r, env: env?.name, at: Date.now() } }))
       // The replay was added to the test's history. A failed refresh doesn't change how the replay went.
       await reload().catch(() => undefined)
-      return r.ok
+      return r
     } catch (err) {
       // Refused as a scheduled run began, before this window heard of it: not the test's result.
-      if (errorText(err).includes(SCHEDULED_RUN_BUSY)) setError(SCHEDULED_RUN_BUSY)
-      else setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err), env: env?.name, at: Date.now() } }))
-      return false
+      if (errorText(err).includes(SCHEDULED_RUN_BUSY)) {
+        setError(SCHEDULED_RUN_BUSY)
+        return null
+      }
+      const failed: ReplayResult = { ok: false, error: errorText(err) }
+      setResults((prev) => ({ ...prev, [t.id]: { ...failed, env: env?.name, at: Date.now() } }))
+      return failed
     } finally {
       setRunning((prev) => {
         const next = new Set(prev)
@@ -199,16 +208,16 @@ export function TestsView(props: {
   /**
    * Replays every test in the suite, or only those in `group`, headless, as many at once as the suite's setting allows,
    * each in its own browser. In-app browser tests still run one at a time.
-   * Uses the environment picked for the suite.
+   * Uses the environment picked for the suite. Then posts the run to Slack, if the suite has alerts set up.
    */
   const runSuite = (suite: TestSuite, group?: TestSuite['groups'][number]): Promise<void> =>
-    runMany(group?.id ?? suite.id, group ? inGroup(group.id) : inSuite(suite), atOnceFor(suite), envFor(suite))
+    runMany(group?.id ?? suite.id, group ? inGroup(group.id) : inSuite(suite), atOnceFor(suite), envFor(suite), { suiteId: suite.id, groupId: group?.id })
 
   /**
    * Replays `items` headless, up to `atOnce` at a time, each on the environment picked for its suite, and keeps the tally under `runId`.
-   * `env` names the environment in the tally.
+   * `env` names the environment in the tally. A run of a suite or group gives `alert`, so it's posted to the suite's Slack webhook, if any.
    */
-  const runMany = async (runId: string, items: TestCase[], atOnce: number, env?: TestEnvironment): Promise<void> => {
+  const runMany = async (runId: string, items: TestCase[], atOnce: number, env?: TestEnvironment, alert?: { suiteId: string; groupId?: string }): Promise<void> => {
     // Marked running at once, so a second click can't start another run while the hold is asked for.
     if (suiteStarting.current) return
     suiteStarting.current = true
@@ -228,16 +237,34 @@ export function TestsView(props: {
     setSuiteResults(({ [runId]: _old, ...rest }) => rest)
     let passed = 0
     let done = 0
+    /** Each test's result, by test id; tests run at once finish in any order. */
+    const ran = new Map<string, SuiteRunTestResult>()
     try {
-      done = await runPool(items, atOnce, async (t) => void ((await runTest(t, false)) && passed++), {
+      done = await runPool(
+        items,
+        atOnce,
+        async (t) => {
+          const r = await runTest(t, false)
+          if (r?.ok) passed++
+          if (r) ran.set(t.id, suiteRunResult(t.id, r))
+        },
+        {
         stopped: () => stopSuite.current,
-        progress: (p) => setSuiteRun({ runId, ...p })
-      })
+          progress: (p) => setSuiteRun({ runId, ...p })
+        }
+      )
     } finally {
       void api.invoke('suites:hold', false).catch(() => undefined)
       setSuiteRun(null)
       const seq = ++resultSeq.current
       setSuiteResults((prev) => ({ ...prev, [runId]: { passed, total: done, env: env?.name, stopped: done < items.length, seq } }))
+    }
+    // In the order the suite lists them. Main checks whether the suite has alerts, as they may have been set up during the run.
+    const results = items.flatMap((t) => ran.get(t.id) ?? [])
+    if (alert && results.length) {
+      api
+        .invoke('suites:run-done', { ...alert, environmentId: env?.id, total: items.length, results })
+        .catch((err) => setError(`The Slack alert wasn’t sent. ${errorText(err)}`))
     }
   }
   /** Whether a suite's retry setting is being saved; a replay waits for it, so it runs with the new setting. */
@@ -555,6 +582,15 @@ export function TestsView(props: {
                 New group
               </Button>
               <Button
+                variant="outline"
+                size="sm"
+                aria-label={`Slack alerts for ${suite.name}`}
+                onClick={() => setSlackForm({ suite, webhookUrl: suite.slack?.webhookUrl ?? '', notifyOnPass: suite.slack?.notifyOnPass ?? false })}
+              >
+                <Bell />
+                {suite.slack ? 'Slack alerts on' : 'Slack alerts'}
+              </Button>
+              <Button
                 variant="ghost"
                 size="sm"
                 className="text-muted-foreground"
@@ -753,6 +789,61 @@ export function TestsView(props: {
               </SelectContent>
             </Select>
           </Field>
+        )}
+      </FormDialog>
+      <FormDialog
+        open={slackForm !== null}
+        onOpenChange={(o) => !o && !turningOffSlack && setSlackForm(null)}
+        title={`Slack alerts for ${slackForm?.suite.name ?? ''}`}
+        description="When a run of this suite, or of one of its groups, has failures, Retora posts the failed tests, the environment and their reports to a Slack channel. Runs from the window, on a schedule and from the command line all post."
+        submit="Save alerts"
+        canSubmit={!!slackForm?.webhookUrl.trim() && !turningOffSlack}
+        onSubmit={async () => {
+          const f = slackForm!
+          await api.invoke('suites:slack', { suiteId: f.suite.id, slack: { webhookUrl: f.webhookUrl, notifyOnPass: f.notifyOnPass } })
+          setSlackForm(null)
+          await onChange()
+        }}
+      >
+        <Field
+          label="Webhook URL"
+          hint="Create an incoming webhook for the channel in Slack, then paste its URL. Keep it private: anyone with it can post there."
+        >
+          <Input
+            autoFocus
+            required
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            className="font-mono text-[13px]"
+            value={slackForm?.webhookUrl ?? ''}
+            onChange={(e) => setSlackForm({ ...slackForm!, webhookUrl: e.target.value })}
+            placeholder="https://hooks.slack.com/services/…"
+          />
+        </Field>
+        <Label className="flex items-center gap-2 font-normal">
+          <Checkbox checked={slackForm?.notifyOnPass ?? false} onCheckedChange={(c) => setSlackForm({ ...slackForm!, notifyOnPass: c === true })} />
+          Also post a short summary when every test passes
+        </Label>
+        {slackForm?.suite.slack && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="self-start text-muted-foreground"
+            disabled={turningOffSlack}
+            onClick={async () => {
+              setTurningOffSlack(true)
+              try {
+                await act(() => api.invoke('suites:slack', { suiteId: slackForm.suite.id, slack: null }))
+              } finally {
+                setTurningOffSlack(false)
+              }
+              setSlackForm(null)
+            }}
+          >
+            Turn off Slack alerts
+          </Button>
         )}
       </FormDialog>
       <FormDialog

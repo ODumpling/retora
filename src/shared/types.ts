@@ -282,6 +282,36 @@ export interface SuiteRunState {
   total: number
   /** How many run at once. */
   atOnce: number
+  /** Where to post when a run of the suite, or of one of its groups, has failures. Missing: no alerts. */
+  slack?: SlackAlerts
+}
+
+/** A Slack incoming webhook a suite posts to after a run. */
+export interface SlackAlerts {
+  /** A secret: anyone with it can post to the channel. Kept out of logs and reports. */
+  webhookUrl: string
+  /** Also post a short summary when every test passes. */
+  notifyOnPass: boolean
+}
+
+/** A finished run of a suite, or of one of its groups, sent to Slack if the suite has alerts set up. */
+export interface SuiteRunDone {
+  suiteId: string
+  groupId?: string
+  /** The environment the tests ran against; missing for the site each was recorded on. */
+  environmentId?: string
+  /** How many tests the run would have replayed had it not been stopped. */
+  total: number
+  /** Each test replayed, in order. */
+  results: SuiteRunTestResult[]
+}
+
+export interface SuiteRunTestResult {
+  testId: string
+  ok: boolean
+  error?: string
+  failedStepIndex?: number
+  reportId?: string
 }
 
 /**

@@ -3,8 +3,8 @@ import { foundBySummary } from '../shared/locators'
 import { generatedSummary } from '../shared/generated'
 import { findPlace, placePath, type FoundPlace } from '../shared/places'
 import { passedOnRetry, stepList } from '../shared/steps'
-import { suiteTests } from '../shared/suiteRun'
-import type { ReplayResult, TestCase, TestEnvironment, TestSuite } from '../shared/types'
+import { suiteRunResult, suiteTests } from '../shared/suiteRun'
+import type { ReplayResult, SuiteRunDone, TestCase, TestEnvironment, TestSuite } from '../shared/types'
 import { maskTypedPasswords } from './controller'
 
 /** Options of `run`, each given as `--name value` or `--name=value`. */
@@ -159,6 +159,8 @@ export interface CliDeps {
   listTests(): Promise<TestCase[]>
   listSuites(): Promise<TestSuite[]>
   replayTest(id: string, environmentId?: string): Promise<ReplayResult>
+  /** Posts a suite run to the suite's Slack webhook, if it has one; resolves with whether it posted. */
+  alertSuiteRun?(run: SuiteRunDone): Promise<boolean>
   reportPath(reportId: string): string
   /** Writes a results file and returns its full path. */
   writeFile(path: string, content: string): Promise<string>
@@ -253,6 +255,8 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
   if (scope) deps.out(`Running ${plan.tests.length === 1 ? '1 test' : `${plan.tests.length} tests`} in “${placePath(scope)}”${against}.`)
   const startedAt = now()
   const runs: TestRun[] = []
+  /** Why each test that couldn't be replayed couldn't be, by test id. */
+  const notRun = new Map<string, string>()
   for (const test of plan.tests) {
     deps.out(`Replaying “${test.name}”${scope ? '' : against}…`)
     const start = now()
@@ -263,6 +267,7 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     } catch (err) {
       const message = `Could not replay “${test.name}”: ${(err as Error).message}`
       deps.err(message)
+      notRun.set(test.id, (err as Error).message)
       run({ message })
       continue
     }
@@ -281,6 +286,16 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
   if (scope) {
     const errors = count(runs, 'error')
     deps.out(`${count(runs, 'passed')} of ${runs.length} passed${errors ? `; ${errors} could not be replayed` : ''}.`)
+  }
+  // A suite or group run posts to the suite's Slack webhook, as one in the app does. Its exit code doesn't depend on it.
+  if (scope && deps.alertSuiteRun) {
+    const results = runs.map((r) => suiteRunResult(r.test.id, r.result ?? { ok: false, error: notRun.get(r.test.id) }))
+    try {
+      const posted = await deps.alertSuiteRun({ suiteId: scope.suite.id, groupId: scope.group?.id, environmentId: env?.id, total: plan.tests.length, results })
+      if (posted) deps.out('Posted the results to Slack.')
+    } catch (err) {
+      deps.err(`The Slack alert wasn’t sent. ${(err as Error).message}`)
+    }
   }
   // Any failed test makes it 1, as CI expects; 2 only when nothing failed but something couldn't be done.
   const failed = count(runs, 'failed') > 0
