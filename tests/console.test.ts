@@ -72,6 +72,27 @@ describe('console errors', () => {
     expect(c.errors.map((e) => e.text)).toEqual(['••••••'])
   })
 
+  it('masks a password with %% in it, logged as the format string', async () => {
+    const s = fakeSession()
+    const pw = 'sample%%pass'
+    const c = new ConsoleCapture(s, (t) => maskSecrets(t, [{ type: 'fill', selector: '#pw', value: pw, secret: true, at: 0 }]))
+    await c.start()
+    s.fire('Runtime.consoleAPICalled', logged('error', { type: 'string', value: pw }))
+    expect(c.errors.map((e) => e.text)).toEqual(['••••••'])
+  })
+
+  it('keeps an error logged while many rejected promises wait to be handled', async () => {
+    const s = fakeSession()
+    const c = new ConsoleCapture(s)
+    await c.start()
+    const rejected = (id: number) => ({ exceptionDetails: { exceptionId: id, text: 'Uncaught (in promise)', exception: { type: 'string', value: 'nope' } } })
+    for (let id = 1; id <= 150; id++) s.fire('Runtime.exceptionThrown', rejected(id))
+    s.fire('Runtime.consoleAPICalled', logged('error', { type: 'string', value: 'Checkout failed' }))
+    expect(c.errors).toHaveLength(100)
+    for (let id = 1; id <= 150; id++) s.fire('Runtime.exceptionRevoked', { reason: 'Handler added to rejected promise', exceptionId: id })
+    expect(c.errors.map((e) => e.text)).toEqual(['Checkout failed'])
+  })
+
   it('masks a password in the source before shortening it', async () => {
     const s = fakeSession()
     const c = new ConsoleCapture(s, (t) => t.replaceAll('hunter2', '••••••'))

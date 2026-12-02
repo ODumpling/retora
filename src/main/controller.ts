@@ -391,7 +391,7 @@ export class Controller {
         session: handle?.session,
         network,
         // Missing when the browser never got to the page, so the report doesn't claim it logged nothing.
-        // As the replay ended: a pass doesn't list an error logged while its report is made.
+        // As the replay ended, so the report lists what its result saw, not an error logged while it's made.
         consoleErrors: logged ?? consoleErrors?.errors,
         screencast,
         capture: test.capture
@@ -433,6 +433,7 @@ export class Controller {
         .catch(() => undefined)
       return { ...passed, ...(reportId ? { reportId } : {}) }
     } catch (err) {
+      logged = consoleErrors?.errors
       const failedStepIndex = err instanceof StepError ? err.stepIndex : undefined
       const error = (err as Error).message
       const afterRetry = failedStepIndex !== undefined && retries.has(failedStepIndex) ? ' after a retry' : ''
