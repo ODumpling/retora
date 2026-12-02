@@ -347,7 +347,9 @@ export function answerDialogs(steps: Step[]): {
     },
     /** Step `index`, an action, is tried again: the dialogs it opened the first time (see nextDialogStep) may open again. */
     forget(index: number): void {
+      const tab = steps[index].tab ?? 0
       for (let i = index + 1; i < steps.length; i++) {
+        if ((steps[i].tab ?? 0) !== tab) continue // another tab's dialogs and actions (see nextDialogStep)
         if (steps[i].type === 'dialog') {
           claimed.delete(i)
           outcomes.delete(i)

@@ -35,6 +35,9 @@ describe('dialog steps', () => {
     expect(nextDialogStep(steps, 0, new Set(), 1)).toBe(1)
     expect(nextDialogStep(steps, 0, new Set(), 0)).toBe(2)
     expect(nextDialogStep([click, popupDialog], 0, new Set(), 0)).toBeUndefined()
+    // An action in another tab, between two answers in the popup, doesn't end the popup's run of dialogs.
+    expect(nextDialogStep([{ ...click, tab: 1 }, popupDialog, click, popupDialog], 0, new Set([1]), 1)).toBe(3)
+    expect(nextDialogStep([{ ...click, tab: 1 }, popupDialog, { ...click, tab: 1 }, popupDialog], 0, new Set([1]), 1)).toBeUndefined()
   })
 
   it('lets a retried action open its dialogs again, past checks, without a retried check losing them', async () => {

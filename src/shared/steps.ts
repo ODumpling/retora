@@ -88,14 +88,14 @@ export function nextDialogStep(
   steps: Step[],
   current: number,
   answered: { has(index: number): boolean },
-  /** The tab that shows the dialog: dialog steps recorded in other tabs aren't its. */
+  /** The tab that shows the dialog: dialog steps recorded in other tabs aren't its, and actions there don't end its run. */
   tab?: number
 ): number | undefined {
   for (let i = Math.max(0, current); i < steps.length; i++) {
     const step = steps[i]
     if (step.type === 'dialog') {
       if (!answered.has(i) && (tab === undefined || (step.tab ?? 0) === tab)) return i
-    } else if (i !== current && !readsOnly(step)) {
+    } else if (i !== current && !readsOnly(step) && (tab === undefined || (step.tab ?? 0) === tab)) {
       return undefined
     }
   }

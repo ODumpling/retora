@@ -100,7 +100,11 @@ export async function launchExternal(
     if (!opts.replay || !p || p === page) return
     latest.set(p, d)
     // Answered by Retora, or replaced by a newer dialog by then, it isn't this one to dismiss.
-    setTimeout(() => void (latest.get(p) === d ? d.dismiss().catch(() => undefined) : undefined), UNANSWERED_DIALOG_MS)
+    setTimeout(() => {
+      if (latest.get(p) !== d) return
+      latest.delete(p)
+      d.dismiss().catch(() => undefined)
+    }, UNANSWERED_DIALOG_MS)
   })
   const session = (await context.newCDPSession(page)) as unknown as CdpSession
   const closed = once()
