@@ -545,8 +545,9 @@ export class Recorder {
 
   /** A scroll step from the page. Its offsets end up in exported scripts' code, so they must be numbers. */
   private pushScroll(t: RecordedTab, data: { selector?: unknown; fallbacks?: unknown; x?: unknown; y?: unknown; scroller?: unknown; rect?: ScrollStep['rect']; span?: unknown }): void {
-    const x = scrollOffset(data.x)
-    const y = scrollOffset(data.y)
+    // Numbers only: strings are for what's typed in the editor.
+    const x = typeof data.x === 'number' ? scrollOffset(data.x) : null
+    const y = typeof data.y === 'number' ? scrollOffset(data.y) : null
     if (typeof data.selector !== 'string' || !data.selector || x === null || y === null) return
     const fallbacks = cleanLocators(data.fallbacks)
     const span = data.span as { from?: unknown; to?: unknown } | undefined
@@ -575,8 +576,15 @@ export class Recorder {
     // Scrolling the same element again with no step in between (say, after picking was cancelled, or a pause) is one step: where it ended.
     const last = this.steps.at(-1)
     const scroller = this.scrollers.get(step)
-    if (step.type === 'scroll' && last?.type === 'scroll' && scroller && this.scrollers.get(last) === scroller && last.selector === step.selector) {
-      const merged: Step = { ...step, span: { from: last.span?.from ?? last.at, to: step.span?.to ?? step.at } }
+    // It keeps where the element was found first: scrolling may have changed what finds it, say its id.
+    if (step.type === 'scroll' && last?.type === 'scroll' && scroller && this.scrollers.get(last) === scroller) {
+      const { fallbacks: _later, ...latest } = step
+      const merged: Step = {
+        ...latest,
+        selector: last.selector,
+        ...(last.fallbacks ? { fallbacks: last.fallbacks } : {}),
+        span: { from: last.span?.from ?? last.at, to: step.span?.to ?? step.at }
+      }
       this.scrollers.set(merged, scroller)
       this.steps[this.steps.length - 1] = merged
       this.updateListeners.forEach((l) => l(this.steps.length - 1, merged))

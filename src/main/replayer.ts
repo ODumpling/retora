@@ -1119,19 +1119,32 @@ async function waitFor<T extends Hit>(
     const el = found.el, via = found.via, selector = found.selector;
     if (${JSON.stringify(mode)} === 'exists') return { via, selector };
     if (el.matches(':disabled')) return null;
-    const hitAt = () => {
+    // The middle of the element or, when visible is set, of the part of it the window and the elements it's in let show.
+    const hitAt = (visible) => {
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) return null;
-      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+      if (visible) {
+        for (let a = el.parentElement; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+          const s = getComputedStyle(a);
+          if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+          const ar = a.getBoundingClientRect();
+          const l = ar.left + a.clientLeft, t = ar.top + a.clientTop;
+          left = Math.max(left, l), top = Math.max(top, t), right = Math.min(right, l + a.clientWidth), bottom = Math.min(bottom, t + a.clientHeight);
+        }
+        left = Math.max(left, 0), top = Math.max(top, 0), right = Math.min(right, innerWidth), bottom = Math.min(bottom, innerHeight);
+        if (right - left < 1 || bottom - top < 1) return null;
+      }
+      const x = (left + right) / 2, y = (top + bottom) / 2;
       const hit = document.elementFromPoint(x, y);
       if (!hit || !(hit === el || el.contains(hit) || (el instanceof HTMLLabelElement && el.control === hit))) return null;
       return { x, y };
     };
-    // Already clickable where it is, it stays there, so a scroll step before it isn't undone.
-    let at = hitAt();
+    // Already clickable where it is, even if only partly shown, it stays there, so a scroll step before it isn't undone.
+    let at = hitAt(true);
     if (!at) {
       el.scrollIntoView({ block: 'center', inline: 'center' });
-      at = hitAt();
+      at = hitAt(false);
     }
     if (!at) return null;
     return { x: at.x, y: at.y, via, selector };

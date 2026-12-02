@@ -101,7 +101,20 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
   const aimed = (e: Event): void => scrollInput(e.target)
   window.addEventListener('wheel', aimed, { capture: true, passive: true })
   window.addEventListener('touchmove', aimed, { capture: true, passive: true })
-  window.addEventListener('pointerdown', (e) => (scrollbarHeld = onScrollbar(e)) && scrollInput(e.button === 1 ? null : e.target, e.button === 1), true)
+  /** Ends what earlier input scrolls: a click or key that isn't scrolling comes next (say, Send, after which a chat jumps to its end). */
+  const otherInput = (): void => {
+    scrollInputAt = -Infinity
+    scrollInputTarget = null
+  }
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      scrollbarHeld = onScrollbar(e)
+      if (scrollbarHeld) scrollInput(e.button === 1 ? null : e.target, e.button === 1)
+      else otherInput()
+    },
+    true
+  )
   const release = (): void => {
     if (scrollbarHeld) scrollInputAt = now() // a smooth scroll goes on a moment after the scrollbar is let go
     scrollbarHeld = false
@@ -113,13 +126,23 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     'keydown',
     (e) => {
       const el = e.target as Element | null
-      // A field or control uses most scrolling keys itself (Space presses a button, arrows move a slider or pick a
-      // radio button); Page Up and Page Down still scroll what it's in. A select uses them all.
-      const control =
-        el instanceof HTMLElement &&
-        (isTextField(el) || el.isContentEditable || el instanceof HTMLButtonElement || el instanceof HTMLInputElement || el.matches('[role=button],[role=slider],[role=radio],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch]'))
-      const keys = el instanceof HTMLSelectElement ? [] : control ? ['PageUp', 'PageDown'] : SCROLL_KEYS
-      if (!keys.includes(e.key)) return
+      // A field or control uses some scrolling keys itself; the rest scroll what it's in. A field or a widget that
+      // moves with the arrows (a slider, radio buttons, tabs, a menu or list) leaves only Page Up and Page Down;
+      // a button or checkbox, all but Space, which presses it; a select or range input uses them all.
+      const keys = !(el instanceof HTMLElement)
+        ? SCROLL_KEYS
+        : el instanceof HTMLSelectElement || (el instanceof HTMLInputElement && el.type === 'range')
+          ? []
+          : isTextField(el) || el.isContentEditable || (el instanceof HTMLInputElement && el.type === 'radio') ||
+              el.matches('[role=slider],[role=radio],[role=tab],[role=menuitem],[role=option],[role=listbox],[role=tree],[role=treeitem],[role=grid],[role=gridcell],[role=spinbutton],[role=textbox],[role=combobox]')
+            ? ['PageUp', 'PageDown']
+            : el instanceof HTMLButtonElement || el instanceof HTMLInputElement || el.matches('[role=button],[role=checkbox],[role=switch],summary')
+              ? SCROLL_KEYS.filter((k) => k !== ' ')
+              : SCROLL_KEYS
+      if (!keys.includes(e.key)) {
+        if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) otherInput()
+        return
+      }
       // With nothing focused, the browser scrolls the element last clicked in, which may be any.
       scrollInput(el, !el || el === document.body || el === document.documentElement)
     },

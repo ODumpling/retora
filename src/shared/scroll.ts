@@ -20,9 +20,11 @@ export function scrollOffset(v: unknown): number | null {
  */
 export const SCROLL_ONCE_SOURCE = `(el, x, y) => {
   el.scrollTo({ left: x, top: y, behavior: 'instant' });
+  const shown = el.getClientRects().length > 0;
   return {
-    reached: Math.abs(el.scrollLeft - x) <= 1 && Math.abs(el.scrollTop - y) <= 1,
-    shown: el.getClientRects().length > 0,
+    // A hidden element is at 0, 0 without having scrolled anywhere.
+    reached: shown && Math.abs(el.scrollLeft - x) <= 1 && Math.abs(el.scrollTop - y) <= 1,
+    shown,
     size: el.scrollWidth + 'x' + el.scrollHeight
   };
 }`
