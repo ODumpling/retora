@@ -626,7 +626,7 @@ export function TestsView(props: {
   /** The search results: the tests in view, with the picked tag, that match, and what matched. */
   const searchResults = () => (
     <section className="flex flex-col gap-2.5" aria-label="Search results">
-      <p className="px-1 text-muted-foreground">{searchSummary}</p>
+      <p className="px-1 [overflow-wrap:anywhere] text-muted-foreground">{searchSummary}</p>
       {hits.length > 0 && <ul className="list overflow-hidden rounded-xl border bg-card shadow-xs">{hits.map(({ t, match }) => row(t, match))}</ul>}
     </section>
   )

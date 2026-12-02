@@ -65,6 +65,31 @@ describe('test search', () => {
     expect(searchedUrl(leaky)).toBe('https://farm.example/session?pw=••••••')
   })
 
+  it('masks a short PIN, a form-encoded password, one shown with its spaces collapsed or in capitals, and one a description cuts short', () => {
+    const fill = (value: string): Step => ({ type: 'fill', selector: '#pw', value, secret: true, at: 0 })
+    const pin = testOf([fill('42'), { type: 'check', selector: '@url', expected: '/session?pin=42', match: 'contains', at: 1 }])
+    expect(searchTest(pin, 'session')!.steps[0].text).toBe('Check the URL contains “/session?pin=••••••”')
+    const bang = testOf([fill("Passw0rd!'~"), { type: 'navigate', url: 'https://farm.example/session?pw=Passw0rd%21%27%7E', at: 1 }])
+    expect(searchTest(bang, 'passw0rd')).toBeNull()
+    const spaced = testOf([
+      fill('my  password'),
+      { type: 'check', selector: 'body', expected: 'Welcome my password', match: 'contains', at: 1 },
+      { type: 'check', selector: 'h1', expected: 'WELCOME MY PASSWORD', match: 'contains', at: 2 }
+    ])
+    expect(searchTest(spaced, 'welcome')!.steps.map((s) => s.text)).toEqual(['Check the page shows “Welcome ••••••”', 'Check h1 shows “WELCOME ••••••”'])
+    // a dialog's message is cut to 80 characters in the step list: the password is masked before, not cut in half
+    const secret = 'correct horse battery staple'
+    const dialog = testOf([fill(secret), { type: 'dialog', dialog: 'alert', message: `${'x'.repeat(70)} ${secret}`, accept: true, at: 1 }])
+    const shown = searchTest(dialog, 'xxx')!.steps[0]
+    expect(shown.text).not.toMatch(/corr|staple/)
+    expect(shown.text).toContain('••••••')
+  })
+
+  it('doesn’t fail on a saved password that isn’t well-formed text', () => {
+    const t = testOf([{ type: 'fill', selector: '#pw', value: 'ab\uD800cd', secret: true, at: 0 }, { type: 'click', selector: '#go', at: 1 }])
+    expect(searchTest(t, 'go')?.steps.map((s) => s.index)).toEqual([1])
+  })
+
   it('finds a step by a backup locator or the end of a long dialog message, saying what matched', () => {
     const t = testOf([
       { type: 'click', selector: '#save', fallbacks: [{ kind: 'testid', attr: 'data-testid', value: 'checkout-confirm' }], at: 0 },
@@ -72,6 +97,13 @@ describe('test search', () => {
     ])
     expect(searchTest(t, 'checkout-confirm')?.steps).toEqual([{ index: 0, text: 'Click (#save)', also: 'data-testid="checkout-confirm"' }])
     expect(searchTest(t, 'order ref')?.steps[0]).toMatchObject({ index: 1, also: expect.stringMatching(/Order ref 42$/) })
+  })
+
+  it('says what matched when the query only hits the step list’s wording in the step’s text', () => {
+    const t = testOf([{ type: 'fill', selector: '#search', value: 'foo', fallbacks: [{ kind: 'testid', attr: 'data-testid', value: 'type-ahead' }], at: 0 }])
+    expect(searchTest(t, 'type')?.steps).toEqual([{ index: 0, text: 'Type “foo” into #search', also: 'data-testid="type-ahead"' }])
+    // shown in the text: nothing more to say
+    expect(searchTest(t, 'foo')?.steps).toEqual([{ index: 0, text: 'Type “foo” into #search' }])
   })
 
   it('shows steps as the step list does, with their tab when the test uses several', () => {

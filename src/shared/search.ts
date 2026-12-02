@@ -19,30 +19,61 @@ export interface TestMatch {
 
 /** How a masked password reads, as the step list shows it. */
 const MASK = '••••••'
-/** Secrets shorter than this aren't masked in other steps' text, which would mask most of it. */
-const MIN_MASKED = 3
+/** Fields naming a kind of step, check or locator rather than holding the page's text, which masking mustn't change. */
+const KINDS = new Set(['type', 'match', 'dialog', 'kind', 'attr', 'key'])
+
+const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /** A case-insensitive pattern for the query's text, or null for a blank query. */
 function pattern(query: string): RegExp | null {
   const q = query.trim()
-  return q ? new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu') : null
+  return q ? new RegExp(escapeRe(q), 'iu') : null
+}
+
+/** How a URL may carry the text: as encodeURIComponent encodes it, or as a form sends it (which also encodes !'()~), with spaces as %20 or +. */
+function urlEncodings(text: string): string[] {
+  try {
+    const uri = encodeURIComponent(text)
+    const form = uri.replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    return [uri, form].flatMap((e) => [e, e.replace(/%20/g, '+')])
+  } catch {
+    // Text that isn't well-formed UTF-16 (a lone surrogate) has no URL encoding.
+    return []
+  }
 }
 
 /**
  * Masks the test's secrets (passwords typed in masked fills) wherever else they appear, such as in a URL a login
- * form sent them in, so search neither finds nor shows them.
+ * form sent them in, so search neither finds nor shows them. Null if the test has none.
  */
-function masker(test: TestCase): (text: string) => string {
+function masker(test: TestCase): ((text: string) => string) | null {
   const secrets = new Set<string>()
   for (const s of test.steps) {
-    if (s.type !== 'fill' || !s.secret || s.value.length < MIN_MASKED) continue
-    secrets.add(s.value)
-    for (const encoded of [encodeURIComponent(s.value), encodeURIComponent(s.value).replace(/%20/g, '+')]) secrets.add(encoded)
+    // However short: a PIN is a secret too. One of only spaces can't be told from the spaces around it.
+    const value = s.type === 'fill' && s.secret ? s.value.trim() : ''
+    if (!value) continue
+    secrets.add(value)
+    for (const encoded of urlEncodings(value)) secrets.add(encoded)
   }
-  if (!secrets.size) return (text) => text
-  // Longest first, so a secret containing another is masked whole.
-  const re = new RegExp([...secrets].sort((a, b) => b.length - a.length).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g')
+  if (!secrets.size) return null
+  // Longest first, so a secret containing another is masked whole. A run of spaces matches any other, as a check or
+  // dialog may show the text with its spaces collapsed, and any case matches, as a page may show it in capitals.
+  const re = new RegExp(
+    [...secrets]
+      .sort((a, b) => b.length - a.length)
+      .map((x) => escapeRe(x).replace(/\s+/g, '\\s+'))
+      .join('|'),
+    'giu'
+  )
   return (text) => text.replace(re, MASK)
+}
+
+/** The step with the test's secrets masked in all its text, before it's described, as a description may cut text short. */
+function maskStep<T>(value: T, mask: (text: string) => string, key = ''): T {
+  if (typeof value === 'string') return (KINDS.has(key) ? value : mask(value)) as T
+  if (Array.isArray(value)) return value.map((v) => maskStep(v, mask)) as T
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, maskStep(v, mask, k)])) as T
+  return value
 }
 
 function locatorText(l: Locator): string {
@@ -120,20 +151,24 @@ export function searchTest(test: TestCase, query: string): TestMatch | null {
   if (!re) return null
   const mask = masker(test)
   const tabs = usesTabs(test.steps)
-  const steps = test.steps.flatMap((step, index): StepMatch[] => {
-    const content = stepContent(step).map(mask).filter((s) => re.test(s))
+  const steps = test.steps.flatMap((original, index): StepMatch[] => {
+    const step = mask ? maskStep(original, mask) : original
+    const content = stepContent(step).filter((s) => re.test(s))
     if (!content.length) return []
-    const text = mask(describeStep(step, tabs))
-    // A match the step's text doesn't show, such as in a backup locator, is shown beside it.
-    return [re.test(text) ? { index, text } : { index, text, also: content[0] }]
+    const text = describeStep(step, tabs)
+    // What matched goes beside the step's text when that doesn't show it, as for a backup locator. Not judged by the
+    // query matching the text, which may only hit the step list's own wording, such as "Type".
+    const shown = text.toLowerCase()
+    return [content.some((c) => shown.includes(c.toLowerCase())) ? { index, text } : { index, text, also: content[0] }]
   })
-  const match = { name: re.test(test.name), url: re.test(mask(test.startUrl)), steps }
+  const url = mask ? mask(test.startUrl) : test.startUrl
+  const match = { name: re.test(test.name), url: re.test(url), steps }
   return match.name || match.url || steps.length ? match : null
 }
 
 /** The start URL as search shows it, with the test's secrets masked. */
 export function searchedUrl(test: TestCase): string {
-  return masker(test)(test.startUrl)
+  return masker(test)?.(test.startUrl) ?? test.startUrl
 }
 
 /** Splits text into the parts that match the query and those that don't, to highlight the matches. */
