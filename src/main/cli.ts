@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { foundBySummary } from '../shared/locators'
 import { findPlace, placePath, type FoundPlace } from '../shared/places'
 import { passedOnRetry, stepList } from '../shared/steps'
@@ -141,10 +142,10 @@ export function planRun(test: string, options: RunOptions, tests: TestCase[], su
   const scope: FoundPlace = group ? { suite, group } : { suite }
   const placed = tests.map((t) => ({ t, place: findPlace(suites, t) }))
   const picked = group
-    ? placed.filter(({ place }) => place?.group?.id === group.id)
+    ? placed.filter(({ place }) => place?.suite.id === suite.id && place.group?.id === group.id)
     : [
         ...placed.filter(({ place }) => place?.suite.id === suite.id && !place.group),
-        ...suite.groups.flatMap((g) => placed.filter(({ place }) => place?.group?.id === g.id))
+        ...suite.groups.flatMap((g) => placed.filter(({ place }) => place?.suite.id === suite.id && place.group?.id === g.id))
       ]
   if (!picked.length) throw new Error(`“${placePath(scope)}” has no tests.`)
   return { tests: picked.map(({ t }) => t), scope, env: pickEnv(suite) }
@@ -201,7 +202,8 @@ function describeResult(result: ReplayResult, test: TestCase): string {
 /**
  * Runs the command and returns the exit code: 0 when every test passes; 1 when one fails or its browser can't start,
  * as the app counts it (a report is saved and its path printed, or the command says it couldn't be); 2 for a wrong
- * command, option, test, suite, group or environment, a test that can't be read, or a results file that can't be written.
+ * command, option, test, suite, group or environment, or, when no test failed, a test that can't be read or a results file
+ * that can't be written.
  * The results files are written once every test has run.
  */
 export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
@@ -219,7 +221,14 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     return 2
   }
   const { test: query, options } = cmd
-  const misuse = query && options.suite !== undefined ? 'Give a test or --suite, not both.' : options.group !== undefined && options.suite === undefined ? '--group needs --suite.' : ''
+  const misuse =
+    query && options.suite !== undefined
+      ? 'Give a test or --suite, not both. (Put a name with spaces in quotes.)'
+      : options.group !== undefined && options.suite === undefined
+        ? '--group needs --suite.'
+        : options.junit !== undefined && options.json !== undefined && resolve(options.junit) === resolve(options.json)
+          ? '--junit and --json name the same file.'
+          : ''
   if (misuse || (!query && options.suite === undefined)) {
     deps.err(misuse ? `${misuse}\n${USAGE}` : USAGE)
     return 2
@@ -242,7 +251,7 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
   for (const test of plan.tests) {
     deps.out(`Replaying “${test.name}”${scope ? '' : against}…`)
     const start = now()
-    const run = (r: Omit<TestRun, 'test' | 'place' | 'ms'>): number => runs.push({ test, place: findPlace(suites, test), ms: now() - start, ...r })
+    const run = (r: Omit<TestRun, 'test' | 'place' | 'ms'>): number => runs.push({ test, place: findPlace(suites, test), ms: Math.max(0, now() - start), ...r })
     let result: ReplayResult
     try {
       result = await deps.replayTest(test.id, env?.id)
@@ -261,13 +270,15 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     else if (!result.ok) deps.err('Its report could not be saved.')
     run({ result, message, ...(report ? { report } : {}) })
   }
-  const results: RunResults = { scope, env, startedAt, ms: now() - startedAt, runs }
+  const results: RunResults = { scope, env, startedAt, ms: Math.max(0, now() - startedAt), runs }
   const count = (s: ReturnType<typeof status>): number => runs.filter((r) => status(r) === s).length
   if (scope) {
     const errors = count('error')
     deps.out(`${count('passed')} of ${runs.length} passed${errors ? `; ${errors} could not be replayed` : ''}.`)
   }
-  let code = count('error') ? 2 : count('failed') ? 1 : 0
+  // Any failed test makes it 1, as CI expects; 2 only when nothing failed but something couldn't be done.
+  const failed = count('failed') > 0
+  let code = failed ? 1 : count('error') ? 2 : 0
   const files: [string | undefined, string, () => string][] = [
     [options.junit, 'JUnit', () => junitXml(results)],
     [options.json, 'JSON', () => JSON.stringify(jsonResults(results), null, 2) + '\n']
@@ -278,7 +289,7 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
       deps.out(`${label} results: ${await deps.writeFile(file, content())}`)
     } catch (err) {
       deps.err(`Could not write the ${label} results to ${file}: ${(err as Error).message}`)
-      code = 2
+      if (!failed) code = 2
     }
   }
   return code
@@ -347,9 +358,13 @@ export function junitXml({ scope, env, startedAt, ms, runs }: RunResults): strin
       '    </properties>'
     )
   }
+  const classname = (r: TestRun): string => (r.place ? [r.place.suite.name, r.place.group?.name].filter(Boolean).join('.') : 'No suite')
+  // CI servers key a test by class and name, so tests that share both are told apart by id.
+  const key = (r: TestRun): string => `${classname(r)}\n${r.test.name}`
+  const shared = new Set(runs.map(key).filter((k, i, all) => all.indexOf(k) !== i))
   for (const r of runs) {
-    const classname = r.place ? [r.place.suite.name, r.place.group?.name].filter(Boolean).join('.') : 'No suite'
-    const open = `    <testcase name="${xml(r.test.name, true)}" classname="${xml(classname, true)}" time="${seconds(r.ms)}"`
+    const name = shared.has(key(r)) ? `${r.test.name} (${r.test.id})` : r.test.name
+    const open = `    <testcase name="${xml(name, true)}" classname="${xml(classname(r), true)}" time="${seconds(r.ms)}"`
     const body = r.report ? `${r.message}\nReport: ${r.report}` : r.message
     const s = status(r)
     if (s === 'passed' && !r.report) lines.push(`${open}/>`)

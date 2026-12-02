@@ -52,6 +52,7 @@ describe('parseCliArgs', () => {
     expect(parseCliArgs(['run', '--suite', '--env', 'Staging'])).toEqual({ command: 'invalid', message: '--suite needs a value.' })
     expect(parseCliArgs(['run', '--suite', '--', 'Farm'])).toEqual({ command: 'invalid', message: '--suite needs a value.' })
     expect(parseCliArgs(['run', '--junit='])).toEqual({ command: 'invalid', message: '--junit needs a value.' })
+    expect(parseCliArgs(['run', '--env', '  '])).toEqual({ command: 'invalid', message: '--env needs a value.' })
   })
 })
 
@@ -214,6 +215,12 @@ describe('planRun', () => {
     const twin = { ...farm, id: 's2', groups: [], environments: [] }
     expect(() => planRun('', { suite: 'Farm House' }, saved, [farm, twin])).toThrow(/2 suites are named “Farm House”\. Give one by its id:\n {2}s1\n {2}s2/)
   })
+  it('takes a group’s tests from the suite asked for only', () => {
+    const other: TestSuite = { id: 's9', name: 'Barn', groups: [{ id: 'g1', name: 'Eggs' }] } // a hand-edited file reusing an id
+    const tests = [...saved, placed('t9', 'Barn eggs', { suiteId: 's9', groupId: 'g1' })]
+    expect(planRun('', { suite: 'Farm House' }, tests, [farm, other]).tests.map((t) => t.id)).toEqual(['t3', 't2', 't4', 't1'])
+    expect(planRun('', { suite: 'Barn', group: 'Eggs' }, tests, [farm, other]).tests.map((t) => t.id)).toEqual(['t9'])
+  })
   it('refuses a suite or group with no tests', () => {
     const empty: TestSuite = { id: 's3', name: 'Barn', groups: [{ id: 'g3', name: 'Hay' }] }
     expect(() => planRun('', { suite: 'Barn' }, saved, [farm, empty])).toThrow('“Barn” has no tests.')
@@ -321,9 +328,19 @@ describe('runCli with a suite', () => {
     expect(JSON.parse(r.files['r.json'])).toMatchObject({ suite: null, environment: { name: 'Staging', baseUrl: 'https://staging.farm.example' }, total: 1 })
   })
   it('exits 2 without replaying for a wrong combination or name', async () => {
-    expect(await runSuite({ suite: 'Farm House' }, {}, 'Buy milk')).toMatchObject({ code: 2, err: [`Give a test or --suite, not both.\n${USAGE}`], replayed: [] })
+    expect(await runSuite({ suite: 'Farm House' }, {}, 'Buy milk')).toMatchObject({ code: 2, err: [`Give a test or --suite, not both. (Put a name with spaces in quotes.)\n${USAGE}`], replayed: [] })
     expect(await runSuite({ group: 'Eggs' }, {})).toMatchObject({ code: 2, err: [`--group needs --suite.\n${USAGE}`], replayed: [] })
     expect(await runSuite({ suite: 'Barn', junit: 'j.xml' }, {})).toMatchObject({ code: 2, err: ['No suite is named “Barn” or has that id.'], replayed: [], files: {} })
+    expect(await runSuite({ suite: 'Farm House', junit: 'r.out', json: './r.out' }, {})).toMatchObject({
+      code: 2,
+      err: [`--junit and --json name the same file.\n${USAGE}`],
+      replayed: []
+    })
+  })
+  it('exits 1 when a test fails, even if another can’t be replayed or a results file can’t be written', async () => {
+    const failed: ReplayResult = { ok: false, error: 'Gone', failedStepIndex: 0, reportId: 'r1' }
+    expect((await runSuite({ suite: 'Farm House' }, { t3: failed, t1: new Error('EACCES') })).code).toBe(1)
+    expect((await runSuite({ suite: 'Farm House', junit: '/locked/j.xml' }, { t3: failed })).code).toBe(1)
   })
 })
 
@@ -334,6 +351,20 @@ describe('junitXml', () => {
     expect(xml).toContain('<testsuite name="A &lt;b&gt; &amp; &quot;c&quot;" ')
     expect(xml).toContain('<failure message="Failed: &apos;a&apos;&#10;b" type="failure">Failed: &apos;a&apos;\nb</failure>')
     expect(xml).toContain('classname="No suite"')
+  })
+  it('tells apart tests that share a name in the same group by id', () => {
+    const runs = [test('a1', 'Checkout'), test('b2', 'Checkout'), test('c3', 'Basket')].map((t) => ({ test: t, ms: 0, result: { ok: true }, message: 'Passed.' }))
+    const xml = junitXml({ startedAt: 0, ms: 0, runs })
+    expect(xml).toContain('<testcase name="Checkout (a1)" classname="No suite"')
+    expect(xml).toContain('<testcase name="Checkout (b2)" classname="No suite"')
+    expect(xml).toContain('<testcase name="Basket" classname="No suite"')
+  })
+  it('escapes the environment and keeps characters outside the BMP', () => {
+    const run = { test: test('x', 'Mug 🫖\uD800'), ms: 0, result: { ok: true }, message: 'Passed.' }
+    const xml = junitXml({ startedAt: 0, ms: 0, runs: [run], env: { id: 'e', name: 'A&B', baseUrl: 'https://a.example/?x="1"' } })
+    expect(xml).toContain('<property name="environment" value="A&amp;B"/>')
+    expect(xml).toContain('<property name="baseUrl" value="https://a.example/?x=&quot;1&quot;"/>')
+    expect(xml).toContain('<testcase name="Mug 🫖" ')
   })
   it('puts the report of a pass that needed a retry in its output', () => {
     const run = { test: test('x', 'Mug'), ms: 0, result: { ok: true, retried: [0], reportId: 'r' }, message: 'Passed after retrying step 1.', report: '/r.html' }
