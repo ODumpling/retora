@@ -63,6 +63,61 @@ const LATE = (ms: number): string => `<!doctype html><p id="late"></p>
 <script>setTimeout(() => (document.getElementById('late').textContent = 'Ready'), ${ms})</script>`
 
 /**
+ * A search form. `version` 'renamed' changes every id, class and test id, as a redesign might, gives
+ * the button an aria-label and adds a hidden copy of it; 'broken' also adds a second visible button
+ * like it, so no backup is unique.
+ */
+const SEARCH = (version: 'recorded' | 'renamed' | 'broken'): string => {
+  const v = version === 'recorded' ? 'a' : 'b'
+  const button = (id: string): string =>
+    `<button type="button" id="${id}" class="${version}-btn"${version === 'recorded' ? '' : ' aria-label="Run search"'}>Search now</button>`
+  return `<!doctype html><h1>Search</h1>
+<form class="${version}-form"><label for="q-${v}">Search</label><input id="q-${v}" class="${version}-input">
+<label for="sort-${v}">Sort</label><select id="sort-${v}"><option value="new">Newest</option><option value="price">Price</option></select>
+${button(`go-${v}`)}${version === 'broken' ? button('go-c') : ''}${version === 'recorded' ? '' : '<button type="button" hidden>Search now</button>'}</form>
+<p id="out-${v}" role="status" aria-label="Results"></p>
+<span id="count-${v}" data-testid="count-${v}" data-qa="result-count"></span>
+<script>
+const $ = (id) => document.getElementById(id);
+const search = () => {
+  fetch('/api/clicked');
+  $('out-${v}').textContent = 'Found 3 for ' + $('q-${v}').value + ' by ' + $('sort-${v}').value;
+  $('count-${v}').textContent = '3';
+};
+$('go-${v}').addEventListener('click', search);
+document.querySelector('form').addEventListener('submit', (e) => (e.preventDefault(), search()));
+</script>`
+}
+
+/**
+ * Pages a redesign might leave: a custom (not native) combobox labelled "Sort" in place of a <select>;
+ * that and another, native, "Sort" select; a hidden input, or a hidden text field, that took a text
+ * field's test id; a "Search" textarea in place of a one-line field, or a disabled or inert one; and an icon-only "Save order" button.
+ */
+const COMBO = `<span id="sort-label">Sort</span><div role="combobox" aria-labelledby="sort-label" tabindex="0">Newest</div>`
+const REDESIGNS: Record<string, string> = {
+  '/combo': `<!doctype html>${COMBO}`,
+  '/combo-and-select': `<!doctype html>${COMBO}<select aria-label="Sort"><option value="new">Newest</option><option value="price">Price</option></select>`,
+  '/hidden-field': '<!doctype html><input type="hidden" data-qa="email"><input name="mail">',
+  '/hidden-text': '<!doctype html><input data-qa="email" style="display:none"><input name="mail">',
+  '/textarea': '<!doctype html><textarea aria-label="Search"></textarea>',
+  '/disabled': '<!doctype html><input aria-label="Search" disabled>',
+  '/inert': '<!doctype html><div inert><input aria-label="Search"></div>',
+  // the second button's hidden image doesn't name it "Save order"
+  '/icon': `<!doctype html><button onclick="fetch('/api/clicked')"><img alt="Save order" width="16" height="16"></button>
+<button><img alt="Save order" hidden><svg width="16" height="16"></svg></button>`
+}
+
+/** Two steps, each with a "Next" button; the second appears a moment after the first is clicked, replacing it. */
+const WIZARD = `<!doctype html><div id="step"><button id="next-1">Next</button></div>
+<script>
+document.getElementById('next-1').addEventListener('click', () => setTimeout(() => {
+  document.getElementById('step').innerHTML = '<button id="next-2">Next</button>';
+  document.getElementById('next-2').addEventListener('click', () => fetch('/api/clicked'));
+}, 600));
+</script>`
+
+/**
  * Small site for recording tests. Records each submitted order and each /slow button click.
  * /shop sells an item at `price`; /checkout shows `checkoutTotal`, or the price when it's unset.
  */
@@ -76,14 +131,24 @@ export async function startFixture(): Promise<{
   loginBroken: boolean
   /** How many of the next requests for /flaky fail to load, like a flaky server. */
   dropFlaky: number
+  /** Which version of /search is served. */
+  search: 'recorded' | 'renamed' | 'broken'
   close(): Promise<void>
 }> {
   const orders: string[] = []
-  const state: { clicks: number; price: string; checkoutTotal?: string; loginBroken: boolean; dropFlaky: number } = {
+  const state: {
+    clicks: number
+    price: string
+    checkoutTotal?: string
+    loginBroken: boolean
+    dropFlaky: number
+    search: 'recorded' | 'renamed' | 'broken'
+  } = {
     clicks: 0,
     price: '£100.00',
     loginBroken: false,
-    dropFlaky: 0
+    dropFlaky: 0,
+    search: 'recorded'
   }
   const server: Server = createServer((req, res) => {
     if (req.url === '/flaky') {
@@ -102,6 +167,14 @@ export async function startFixture(): Promise<{
     if (req.url === '/login' || req.url === '/account') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(req.url === '/login' ? LOGIN : '<!doctype html><h1 id="welcome">Welcome back</h1>')
+    }
+    if (req.url === '/wizard' || (req.url ?? '') in REDESIGNS) {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(req.url === '/wizard' ? WIZARD : REDESIGNS[req.url!])
+    }
+    if (req.url === '/search') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      return res.end(SEARCH(state.search))
     }
     if (req.url === '/api/login') {
       req.resume()
@@ -167,6 +240,12 @@ export async function startFixture(): Promise<{
     },
     set dropFlaky(v) {
       state.dropFlaky = v
+    },
+    get search() {
+      return state.search
+    },
+    set search(v) {
+      state.search = v
     },
     close: () => new Promise((r) => server.close(() => r()))
   }

@@ -1,3 +1,4 @@
+import { foundBySummary } from '../shared/locators'
 import { passedOnRetry, stepList } from '../shared/steps'
 import type { ReplayResult, TestCase } from '../shared/types'
 import { maskTypedPasswords } from './controller'
@@ -110,9 +111,14 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
   }
   const checks = result.checks ? ` (${result.checks.passed} of ${result.checks.total} checks passed)` : ''
   const report = (): void => void (result.reportId && deps.out(`Report: ${deps.reportPath(result.reportId)}`))
+  // Which steps' selectors missed, so they can be updated.
+  const foundBy = (): void => {
+    if (result.foundBy?.length) deps.out(`${foundBySummary(result.foundBy)}.`)
+  }
   if (result.ok) {
     // A pass that needed retries also gets a report, as in the app.
     deps.out(`Passed${result.retried?.length ? ` after retrying ${stepList(result.retried)}` : ''}${checks}.`)
+    foundBy()
     report()
     return 0
   }
@@ -124,6 +130,7 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     const afterRetry = result.retried?.includes(failed) ? ' after a retry' : ''
     deps.out(`Failed at step ${failed + 1}${afterRetry}${checks}: ${error}${passedOnRetry(result.retried, failed)}`)
   }
+  foundBy()
   if (result.reportId) report()
   else deps.err('Its report could not be saved.')
   return 1

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } fr
 import { Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { passedOnRetry, stepList } from '../../../shared/steps'
 import type { ReplayResult, ReportSummary, TestCase, TestEnvironment, TestSuite } from '../../../shared/types'
+import { foundBySummary } from '../../../shared/locators'
 import {
   allPlaces,
   api,
@@ -226,6 +227,7 @@ export function TestsView(props: {
               {r.ok
                 ? `${'retried' in r && r.retried?.length ? ` after retrying ${stepList(r.retried)}` : ''}${'checks' in r && r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}`
                 : `${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}${r.retried?.includes(r.failedStepIndex) ? ' after a retry' : ''}` : ''}: ${r.error}${'retried' in r ? passedOnRetry(r.retried, r.failedStepIndex) : ''}`}
+              {'foundBy' in r && r.foundBy?.length ? ` · ${foundBySummary(r.foundBy)}.` : ''}
               {'reportId' in r && r.reportId && props.reports.some((p) => p.id === r.reportId) && (
                 <Button variant="link" size="xs" className="h-auto py-0" onClick={() => api.invoke('reports:open', r.reportId)}>
                   Open report

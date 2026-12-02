@@ -574,6 +574,26 @@ it('retries a failing step once in a suite that says to', async () => {
   await farm.getByRole('checkbox', { name: 'Retry failed steps once', checked: false }).waitFor()
 })
 
+it('finds a renamed element by a backup and says which one', async () => {
+  site.search = 'recorded'
+  await newRecording('Search', site.url + 'search')
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#go-a')
+  await browserWin.click('#go-a')
+  await ui.waitForSelector('.steps li:nth-child(2)')
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('li', { hasText: 'Search' }).filter({ has: ui.getByRole('button', { name: 'Replay', exact: true }) }).last()
+  await row.waitFor()
+
+  // every id and class changed, and the button's accessible name: its visible text still finds it
+  site.search = 'renamed'
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · Step 2’s selector matched nothing; found by text “Search now”.")').waitFor({ timeout: 60_000 })
+  if (shots) await ui.screenshot({ path: join(shots, '18-found-by-backup.png') })
+  site.search = 'recorded'
+})
+
 it('saving a recording leaves an editor with unsaved changes open, without asking', async () => {
   await tree('All tests').click()
   await ui.locator('.list li', { hasText: 'Order as Ada' }).getByRole('button', { name: 'Edit' }).click()

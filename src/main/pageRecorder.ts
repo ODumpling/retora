@@ -1,13 +1,16 @@
+import { locatorKit } from './locatorKit'
+
 /**
  * Runs inside the page under test. It is serialised with toString(), so it
- * must not reference anything outside its own body.
+ * must not reference anything outside its own body; the locator kit is passed in.
  * Steps are sent as JSON through the `__retoraRecord` CDP binding.
  */
-export function pageRecorder(): void {
+export function pageRecorder(makeKit: typeof locatorKit): void {
   const w = window as unknown as Record<string, unknown>
   // Only the top frame is recorded; replay resolves selectors in the top document.
   if (w.__retoraInstalled || window !== window.top) return
   w.__retoraInstalled = true
+  const kit = makeKit()
 
   const send = (step: Record<string, unknown>): void => {
     const binding = w.__retoraRecord as ((payload: string) => void) | undefined
@@ -53,6 +56,13 @@ export function pageRecorder(): void {
     return parts.join(' > ')
   }
 
+  /** The element's selector, and backups for when it stops matching. `content`: backups may use what it shows (not for captures and checks, whose text changes). */
+  const locate = (el: Element, content = true): { selector: string; fallbacks?: unknown[] } => {
+    const selector = selectorFor(el)
+    const fallbacks = kit.describe(el, selector, content)
+    return fallbacks.length ? { selector, fallbacks } : { selector }
+  }
+
   const rectOf = (el: Element): Record<string, number> | undefined => {
     const r = el.getBoundingClientRect()
     if (!r.width || !r.height) return undefined
@@ -73,7 +83,7 @@ export function pageRecorder(): void {
   const flush = (): void => {
     pending.forEach((value, el) => {
       const secret = el instanceof HTMLInputElement && el.type === 'password'
-      send({ type: 'fill', selector: selectorFor(el), value, ...(secret ? { secret: true } : {}), rect: rectOf(el), span: typing.get(el) })
+      send({ type: 'fill', ...locate(el), value, ...(secret ? { secret: true } : {}), rect: rectOf(el), span: typing.get(el) })
     })
     pending.clear()
     typing.clear()
@@ -101,7 +111,7 @@ export function pageRecorder(): void {
       const el = e.target as Element
       if (el instanceof HTMLSelectElement) {
         flush()
-        send({ type: 'select', selector: selectorFor(el), value: el.value, rect: rectOf(el) })
+        send({ type: 'select', ...locate(el), value: el.value, rect: rectOf(el) })
       } else if (el && isTextField(el)) {
         flush()
       }
@@ -117,7 +127,7 @@ export function pageRecorder(): void {
         enterForm = el.form
         setTimeout(() => (enterForm = null), 0)
         flush()
-        send({ type: 'press', selector: selectorFor(el), key: 'Enter', rect: rectOf(el) })
+        send({ type: 'press', ...locate(el), key: 'Enter', rect: rectOf(el) })
       }
     },
     true
@@ -143,7 +153,7 @@ export function pageRecorder(): void {
       }
       flush()
       const text = (el.textContent ?? '').trim().slice(0, 60)
-      send({ type: 'click', selector: selectorFor(el), text: text || undefined, rect: rectOf(el) })
+      send({ type: 'click', ...locate(el), text: text || undefined, rect: rectOf(el) })
     },
     true
   )
@@ -188,7 +198,7 @@ export function pageRecorder(): void {
       block(e)
       const el = e.target instanceof Element ? e.target : target
       stop()
-      if (el) send({ pick: { selector: selectorFor(el), text: textOf(el), rect: rectOf(el) } })
+      if (el) send({ pick: { ...locate(el, false), text: textOf(el), rect: rectOf(el) } })
       else send({ pick: null })
     }
     const key = (e: KeyboardEvent): void => {
@@ -217,4 +227,4 @@ export function pageRecorder(): void {
   }
 }
 
-export const pageRecorderSource = `(${pageRecorder.toString()})()`
+export const pageRecorderSource = `(${pageRecorder.toString()})(${locatorKit.toString()})`

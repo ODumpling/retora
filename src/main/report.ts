@@ -1,5 +1,6 @@
 import type { Frame, NetworkEntry, Report, Step, StepRect } from '../shared/types'
 import { describeStep } from '../shared/steps'
+import { describeLocator } from '../shared/locators'
 import { matchVerb, referencedNames, resultText, targetName } from '../shared/checks'
 
 /** Header values hidden in reports, since reports are meant to be shared. */
@@ -173,6 +174,7 @@ function guideHtml(r: Report): string {
     const hl = box ? `<span class="hl" style="left:${box.l}%;top:${box.t}%;width:${box.w}%;height:${box.h}%"></span>` : ''
     return `<li class="g${failed ? ' failed' : ''}${unreached ? ' skipped' : ''}${s.retried !== undefined ? ' retried' : ''}">
   <div class="gh"><span class="n">${i + 1}</span><span class="gt">${esc(describeStep(s))}</span></div>
+  ${s.foundBy ? `<div class="muted">Selector matched nothing; found by ${esc(describeLocator(s.foundBy))}.</div>` : ''}
   ${failed && r.error && i === r.failedStepIndex ? `<div class="err">${esc(r.error)}</div>` : s.type === 'check' && s.result ? `<div class="${s.result.ok ? 'okc' : 'err'}">${esc(resultText(s.match, s.result, s.selector))}</div>` : ''}
   ${s.retried !== undefined ? `<div class="retry">${i === r.failedStepIndex ? 'Failed again on a retry.' : 'Passed on a retry.'} First try: ${esc(s.retried)}</div>` : ''}
   ${unreached ? '<p class="muted">Not reached.</p>' : ''}

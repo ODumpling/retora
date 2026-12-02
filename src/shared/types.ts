@@ -20,6 +20,26 @@ export interface StepSpan {
   to: number
 }
 
+/**
+ * Another way to find a step's element, tried on replay when its selector matches nothing.
+ * A locator counts only when exactly one element matches it.
+ */
+export type Locator =
+  /** A test-id attribute, such as data-testid="buy". */
+  | { kind: 'testid'; attr: 'data-testid' | 'data-test' | 'data-qa'; value: string }
+  /** An ARIA role (explicit or implied by the tag) and the element's accessible name. */
+  | { kind: 'role'; role: string; name: string }
+  /** An element of this tag whose visible text is exactly `text`. */
+  | { kind: 'text'; tag: string; text: string }
+
+/** Fields shared by steps that act on or read one element. */
+export interface Located {
+  /** Backups for `selector`, in the order replay tries them. Missing in tests saved before these existed. */
+  fallbacks?: Locator[]
+  /** In a replay's report: the backup that found the element, when the selector didn't. */
+  foundBy?: Locator
+}
+
 export type Step = (
   | { type: 'navigate'; url: string; at: number }
   | { type: 'click'; selector: string; text?: string; at: number }
@@ -40,7 +60,7 @@ export type Step = (
   waitMs?: number
   /** In a replay's report: the step failed once and was tried again; why the first try failed. */
   retried?: string
-}
+} & Located
 
 /** `excludes`: the text must not appear, e.g. no "Wrong email or password" after logging in. */
 export type CheckMatch = 'contains' | 'equals' | 'excludes'
@@ -59,12 +79,13 @@ export interface PickedElement {
   selector: string
   text: string
   rect?: StepRect
+  fallbacks?: Locator[]
 }
 
 export type NewCheckStep =
-  | { type: 'capture'; selector: string; name: string; value: string; rect?: StepRect }
+  | { type: 'capture'; selector: string; name: string; value: string; rect?: StepRect; fallbacks?: Locator[] }
   /** `actual` is what the element showed when it was picked. */
-  | { type: 'check'; selector: string; expected: string; match: CheckMatch; actual: string; rect?: StepRect }
+  | { type: 'check'; selector: string; expected: string; match: CheckMatch; actual: string; rect?: StepRect; fallbacks?: Locator[] }
 
 /** A screencast frame: base64 JPEG and when it was received. */
 export interface Frame {
@@ -257,6 +278,8 @@ export interface ReplayResult {
   /** Steps, by index, that failed once and were tried again. Missing when none were. */
   retried?: number[]
   reportId?: string
+  /** Steps whose selector matched nothing, and the backup locator that found their element. */
+  foundBy?: { stepIndex: number; locator: Locator }[]
 }
 
 /** Where the in-app browser's page is, for its toolbar. */
