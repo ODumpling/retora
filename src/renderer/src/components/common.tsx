@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState, type ReactNode } from 'react'
+import { isCriterion } from '../../../shared/requests'
 import type { Step, TestSuite } from '../../../shared/types'
 import { allPlaces, errorText, NO_SUITE, placePath, placeValueOf } from '@/lib/app'
 import { cn } from '@/lib/utils'
@@ -94,7 +95,7 @@ export function StepTag({ step }: { step: Step }) {
   const variant =
     step.type === 'capture'
       ? 'capture'
-      : step.type === 'check' || step.type === 'request'
+      : isCriterion(step)
         ? step.result
           ? step.result.ok
             ? 'success'

@@ -1,8 +1,9 @@
 import type { Frame, NetworkEntry, Report, Step, StepRect } from '../shared/types'
 import { describeStep } from '../shared/steps'
 import { describeLocator } from '../shared/locators'
-import { checkSummary, referencedNames, resultText } from '../shared/checks'
-import { describeRequest, isCriterion, isUnmet, requestResultText } from '../shared/requests'
+import { checkSummary, resultText } from '../shared/checks'
+import { namesUsed, queryResultText, queryVerb } from '../shared/queries'
+import { describeRequest, isCriterion, isUnmet, requestResultText, type Criterion } from '../shared/requests'
 
 /** Header values hidden in reports, since reports are meant to be shared. */
 const REDACTED_HEADERS = new Set(['authorization', 'cookie', 'set-cookie', 'proxy-authorization', 'x-api-key'])
@@ -123,17 +124,18 @@ function rectPercent(rect: StepRect | undefined): { l: number; t: number; w: num
   return { l: pct(x, vw), t: pct(y, vh), w: pct(w, vw), h: pct(h, vh) }
 }
 
-/** One line on how a check or network check went; a network check names the request it matched. */
+/** One line on how a check, network check or database check went; a network check names the request it matched, a database check the value. */
 function criterionResult(s: Step): string | undefined {
   if (s.type === 'check' && s.result) return resultText(s.match, s.result, s)
   if (s.type === 'request' && s.result) return requestResultText(s, s.result)
+  if (s.type === 'query' && s.result) return queryResultText(s.match, s.result)
   return undefined
 }
 
 /** Each check and network check with its outcome, and the captured values it refers to. */
 export function acceptanceCriteria(r: Report): {
   index: number
-  step: Extract<Step, { type: 'check' | 'request' }>
+  step: Criterion
   status: 'met' | 'unmet' | 'unchecked'
   uses: { name: string; value: string; index: number }[]
 }[] {
@@ -143,7 +145,7 @@ export function acceptanceCriteria(r: Report): {
     if (step.type === 'capture') captures.set(step.name, { value: step.value, index })
     if (!isCriterion(step)) return
     const status = !step.result ? 'unchecked' : step.result.ok ? 'met' : 'unmet'
-    const uses = (step.type === 'check' ? referencedNames(step.expected) : []).flatMap((name) => {
+    const uses = namesUsed(step, r.databaseKind).flatMap((name) => {
       const c = captures.get(name)
       return c ? [{ name, ...c }] : []
     })
@@ -160,12 +162,17 @@ function criteriaHtml(r: Report): string {
     const mark = { met: '✓', unmet: '✗', unchecked: '–' }[status]
     const label = { met: 'Met', unmet: 'Not met', unchecked: 'Not checked' }[status]
     const detail = esc(criterionResult(step) ?? 'The run stopped before this check.')
-    const what = step.type === 'check' ? checkSummary(step) : describeRequest(step)
+    const what =
+      step.type === 'check'
+        ? esc(checkSummary(step))
+        : step.type === 'query'
+          ? `The query <code class="sql">${esc(step.query)}</code> ${esc(queryVerb(step.match))} “${esc(step.expected)}”`
+          : esc(describeRequest(step))
     const linked = uses.length
       ? `<div class="muted">${uses.map((u) => `<code>{{${esc(u.name)}}}</code> = “${esc(u.value)}”, captured at step ${u.index + 1}`).join('<br>')}</div>`
       : ''
     return `<li class="ac ${status}"><span class="mk" aria-hidden="true">${mark}</span><div>
-  <div><span class="sr">${label}: </span>${esc(what)} <span class="muted">(step ${index + 1})</span></div>
+  <div><span class="sr">${label}: </span>${what} <span class="muted">(step ${index + 1})</span></div>
   <div class="${status === 'unmet' ? 'err' : 'muted'}">${detail}</div>${linked}
 </div></li>`
   })
@@ -364,7 +371,7 @@ h4{margin:12px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;
 .ac.unmet{border-color:var(--bad)}.ac.unchecked{opacity:.7}
 .mk{flex:none;display:inline-grid;place-items:center;width:22px;height:22px;border-radius:999px;font-weight:700;background:var(--code)}
 .ac.met .mk{background:var(--ok);color:#fff}.ac.unmet .mk{background:var(--bad);color:#fff}
-.ac .err{margin-top:2px}code{font:12px ui-monospace,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:4px}
+.ac .err{margin-top:2px}code{font:12px ui-monospace,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:4px}code.sql{white-space:pre-wrap;overflow-wrap:anywhere}
 .console{list-style:none;padding:0;margin:0;display:grid;gap:6px}.ce{border:1px solid var(--bad);border-radius:8px;padding:10px 12px;overflow-wrap:anywhere}.ce pre{margin:6px 0 0;white-space:pre-wrap}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 img{max-width:100%;border:1px solid var(--line);border-radius:6px}

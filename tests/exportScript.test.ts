@@ -136,6 +136,25 @@ describe('exported scripts', () => {
     expect(script).toContain(String.raw`const norm = (v) => v.replace(/\s+/g, ' ').trim();`)
   })
 
+  it.each(LANGS)('leaves database checks out of the %s script and says so', (lang) => {
+    const script = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'capture', selector: '#order', name: 'orderId', value: '7' },
+        { type: 'query', query: 'select status from orders\nwhere id = {{orderId}}', expected: 'paid', match: 'equals' },
+        { type: 'check', selector: '#total', expected: '£1', match: 'contains' },
+        { type: 'query', query: 'select 1', expected: '1', match: 'equals' }
+      ]),
+      lang
+    )
+    const c = lang === 'python' ? '#' : '//'
+    expect(script).toContain(`${c} Database checks aren’t exported: the script doesn’t connect to the database, so it skips steps 3 and 5.`)
+    expect(script).toContain('5 steps, 1 check.')
+    expect(script).toContain(`${c} Step 3 is a database check, which isn’t exported: Check the query “select status from orders where id = {{orderId}}” returns “paid”`)
+    expect(script).not.toMatch(/step\(3,/i)
+    expect(script).toMatch(lang === 'python' ? /^CHECKS = 1$/m : lang === 'node' ? /of 1 checks met/ : /const int Checks = 1;/)
+  })
+
   it('lists the suite’s environments in the header', () => {
     const script = exportScript(login, 'python', {
       suite: { name: 'Farm House', environments: [{ id: 'e1', name: 'Staging', baseUrl: 'https://staging.farm.example' }] }
@@ -146,6 +165,16 @@ describe('exported scripts', () => {
   it('keeps user text from ending a comment', () => {
     const script = exportScript({ ...login, name: 'Line one\nprocess.exit(3)' }, 'node')
     expect(script).toContain('// Line one process.exit(3)')
+    // C# ends a // comment at U+0085 too, say in a skipped database check's query
+    const dotnet = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'query', query: 'select 1\u0085Environment.Exit(3);', expected: '1', match: 'equals' }
+      ]),
+      'dotnet'
+    )
+    expect(dotnet).not.toContain('\u0085')
+    expect(dotnet).toContain('// Step 2 is a database check, which isn’t exported: Check the query “select 1 Environment.Exit(3);”')
   })
 
   it('declares Playwright for uv and dotnet run', () => {
@@ -239,6 +268,15 @@ describe('exported Node.js script', () => {
     expect(r.err).toBe('')
     expect(r.code).toBe(0)
     expect(r.out).toContain('Passed: Log in (3 of 3 checks met)')
+  })
+
+  it('runs a test with a database check, skipping only that step', async () => {
+    const test = buyMug()
+    test.steps.splice(4, 0, { type: 'query', query: 'select status from orders where price = {{price}}', expected: 'paid', match: 'equals', at: 0 })
+    const r = await run(await save(test), [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('Passed: Buy mug (2 of 2 checks met)')
   })
 
   it('fails a URL check with where the page was', async () => {

@@ -11,7 +11,8 @@ export type Vars = Record<string, string>
 /** Collapses whitespace so layout differences don't fail a check. */
 export const normalizeText = (v: string): string => v.replace(/\s+/g, ' ').trim()
 
-const TOKEN = /\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
+/** A captured value in a template: `{{name}}`. */
+export const TOKEN = /\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g
 
 export const isValidName = (name: string): boolean => /^[A-Za-z_][\w-]*$/.test(name)
 

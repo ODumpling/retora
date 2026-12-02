@@ -58,6 +58,11 @@ export type Step = (
    * (`*` matches anything; a pattern starting with `/` is matched against the path) that returned `status`.
    */
   | { type: 'request'; method: string; url: string; status: number; at: number; result?: RequestResult }
+  /**
+   * Acceptance criterion on the database: a read-only query whose first value (first column of the first row)
+   * must match `expected`. `{{name}}`s in the query are sent as parameters, so a captured value can't change the SQL.
+   */
+  | { type: 'query'; query: string; expected: string; match: TextMatch; at: number; result?: QueryResult }
 ) & {
   rect?: StepRect
   span?: StepSpan
@@ -93,6 +98,12 @@ export interface CheckResult {
    * or NOT_FOUND / NO_ATTRIBUTE (see checks.ts) when the element or attribute isn’t there.
    */
   actual: string
+}
+
+/** How a database check went in one run. `actual` is the query's first value as text; SQL NULL reads as "NULL". */
+export interface QueryResult extends CheckResult {
+  /** The query returned no rows, so there was no value to compare. */
+  noRows?: boolean
 }
 
 /** A request the page made, as a network check saw it. */
@@ -136,6 +147,8 @@ export type NewCheckStep =
   /** `actual` is what the element showed when it was picked. */
   | { type: 'check'; selector: string; expected: string; match: CheckMatch; attribute?: string; actual: string; rect?: StepRect; fallbacks?: Locator[] }
   | { type: 'request'; method: string; url: string; status: number }
+  /** Run straight away on the recording's database, to show how it goes. */
+  | { type: 'query'; query: string; expected: string; match: TextMatch }
 
 /** A screencast frame: base64 JPEG and when it was received. */
 export interface Frame {
@@ -146,7 +159,7 @@ export interface Frame {
 export interface DbConfig {
   kind: 'postgres' | 'mysql'
   connectionString: string
-  /** Read-only queries run when a report is generated. */
+  /** Read-only queries run when a report is generated. The test's database checks use the same connection. */
   queries: string[]
 }
 
@@ -278,6 +291,8 @@ export interface Report {
   /** Errors the page logged; present when the test checks for them. */
   consoleErrors?: ConsoleError[]
   database?: DbSnapshot[]
+  /** The kind of database the test uses, so its database checks' queries are read as its SQL. */
+  databaseKind?: DbConfig['kind']
   createdAt: number
 }
 

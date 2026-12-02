@@ -12,13 +12,15 @@ import {
   TEXT_MATCHES,
   textMatches
 } from '../shared/checks'
-import { MAX_WAIT_MS, stepList } from '../shared/steps'
+import { DEFAULT_CHECK_WAIT_MS, MAX_WAIT_MS, stepList } from '../shared/steps'
+import { namesUsed, queryNames, quotedNamesProblem, queryStepNames, type SqlDialect } from '../shared/queries'
 import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, requestMatches, windowStart } from '../shared/requests'
 import type {
   BrowserKind,
   CaptureOptions,
   CheckResult,
   ConsoleError,
+  DbConfig,
   LastReplay,
   Locator,
   NewCheckStep,
@@ -28,9 +30,11 @@ import type {
   RecentRequests,
   RecordStartRequest,
   ReplayResult,
+  QueryResult,
   Report,
   RequestResult,
   StateMatch,
+  TextMatch,
   Step,
   TestCase,
   TestEdit,
@@ -42,12 +46,12 @@ import { cleanLocators } from '../shared/locators'
 import type { BrowserHandle, LaunchOptions } from './browsers'
 import { evaluate, type CdpSession } from './cdp'
 import { ConsoleCapture } from './console'
-import { snapshotDatabase } from './db'
+import { controlsTransaction, databaseQueries, snapshotDatabase } from './db'
 import { exportScript, isScriptLanguage, scriptFileName, type ScriptLanguage } from './exportScript'
 import { isPageOrFetch, NetworkCapture, RequestLog } from './network'
 import { Recorder } from './recorder'
 import { redactHeaders } from './report'
-import { probeState, readTextNow, replay, StepError, type StepOutcome } from './replayer'
+import { probeState, readTextNow, replay, runQueryCheck, StepError, type QueryRunner, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
 import { hasVideo, placeFields, reportSummary, Store } from './store'
 import { normalizeUrl, retarget } from './urls'
@@ -64,7 +68,7 @@ interface ActiveRecording {
   requests: RequestLog
   /** When recording was paused, so requests made meanwhile (which a replay won't repeat) don't count for a network check. */
   pauses: { from: number; to?: number }[]
-  /** A network check being added, which may wait for its request; pausing waits for it, so it isn't lost. */
+  /** A network or database check being added, which may wait for its request or value; pausing waits for it, so it isn't lost. */
   adding?: Promise<unknown>
   screencast: Screencast
   closed: boolean
@@ -93,7 +97,9 @@ export class Controller {
   constructor(
     private store: Store,
     private launch: Launcher,
-    private emit: Emit
+    private emit: Emit,
+    /** Runs database checks' queries on a test's database; tests give a stand-in. */
+    private queries: (db: DbConfig) => QueryRunner = databaseQueries
   ) {}
 
   get isRecording(): boolean {
@@ -273,10 +279,46 @@ export class Controller {
   }
 
   /**
+   * Adds a database check: a read-only query whose first value must match. It runs now as it would on replay,
+   * waiting up to 5 s for the value, so the check shows how it goes; a query that fails isn't added.
+   */
+  async addQueryCheck(input: { query: string; expected: string; match: TextMatch }): Promise<Step> {
+    const a = this.requireLiveRecording()
+    const adding = this.judgeQueryCheck(a, input)
+    a.adding = adding
+    try {
+      return await adding
+    } finally {
+      if (a.adding === adding) a.adding = undefined
+    }
+  }
+
+  private async judgeQueryCheck(a: ActiveRecording, input: { query: string; expected: string; match: TextMatch }): Promise<Step> {
+    const db = a.req.capture.database
+    if (!db) throw new Error('This recording has no database connection. Set one up when you start a recording.')
+    const fields = queryFields(input, db.kind)
+    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
+    const steps = a.recorder.steps
+    const [count, last] = [steps.length, steps.at(-1)]
+    const vars = capturedValues(steps)
+    const missing = queryStepNames(fields, db.kind).filter((n) => !(n in vars))
+    if (missing.length) throw new Error(`No value is captured as ${missing.map((n) => `{{${n}}}`).join(', ')}.`)
+    const result = await runQueryCheck({ type: 'query', ...fields, at: 0 }, vars, this.queries(db), DEFAULT_CHECK_WAIT_MS)
+    if (this.requireLiveRecording() !== a) throw new Error('No recording in progress.')
+    // A step recorded or removed meanwhile would put the check somewhere else, after other actions or captures.
+    if (a.recorder.steps.length !== count || a.recorder.steps.at(-1) !== last) {
+      throw new Error('A step was recorded or removed while the query ran. Add the check again.')
+    }
+    const step: Step = { type: 'query', ...fields, at: Date.now(), result }
+    a.recorder.add(step)
+    return step
+  }
+
+  /**
    * Adds a capture or check to the recording. A check is judged against what the page showed when picked,
    * or for a check on an element's state, when probeCheck last read it (`actual`).
    */
-  addStep(input: Exclude<NewCheckStep, { type: 'request' }>): Step {
+  addStep(input: Exclude<NewCheckStep, { type: 'request' | 'query' }>): Step {
     const a = this.requireLiveRecording()
     const vars = capturedValues(a.recorder.steps)
     let step: Step
@@ -338,7 +380,7 @@ export class Controller {
       throw new Error('Only the last step, captures and checks can be removed.')
     }
     if (step.type === 'capture') {
-      const user = steps.findIndex((s, i) => i > index && s.type === 'check' && referencedNames(s.expected).includes(step.name))
+      const user = steps.findIndex((s, i) => i > index && namesUsed(s, a.req.capture.database?.kind).includes(step.name))
       if (user !== -1) throw new Error(`Step ${user + 1} checks {{${step.name}}}; remove that check first.`)
     }
     a.recorder.remove(index)
@@ -393,7 +435,9 @@ export class Controller {
       throw new Error(
         a.recorder.steps[failed].type === 'request'
           ? `The request check at step ${failed + 1} isn’t met. Mark the run failed, or remove the check.`
-          : `The check at step ${failed + 1} doesn’t match the page. Mark the run failed, or remove the check.`
+          : a.recorder.steps[failed].type === 'query'
+            ? `The database check at step ${failed + 1} isn’t met. Mark the run failed, or remove the check.`
+            : `The check at step ${failed + 1} doesn’t match the page. Mark the run failed, or remove the check.`
       )
     }
     if (saveTest && a.recorder.steps.length === 0) throw new Error('Nothing was recorded to save as a test.')
@@ -461,7 +505,9 @@ export class Controller {
 
   /** Saves changes made to a test in the editor. */
   async updateTest(id: string, edit: TestEdit): Promise<TestCase> {
-    return this.store.editTest(id, validateEdit(edit))
+    // A database check's query is read as its database's SQL.
+    const dialect = (await this.store.getTest(id).catch(() => undefined))?.capture.database?.kind
+    return this.store.editTest(id, validateEdit(edit, dialect))
   }
 
   /**
@@ -562,7 +608,8 @@ export class Controller {
           retries.set(index, { error, at: Date.now() })
           screencast?.pin()
         },
-        onFoundBy: (index, locator) => (foundBy[index] = locator)
+        onFoundBy: (index, locator) => (foundBy[index] = locator),
+        query: test.capture.database ? this.queries(test.capture.database) : undefined
       })
       logged = consoleErrors?.errors
       const passed: ReplayResult = { ok: true, ...(totalChecks ? { checks: checks() } : {}), ...retried(), ...fallbacksUsed() }
@@ -687,6 +734,7 @@ export class Controller {
         : undefined,
       ...(o.consoleErrors ? { consoleErrors: o.consoleErrors } : {}),
       database: o.capture.database ? await snapshotDatabase(o.capture.database) : undefined,
+      ...(o.capture.database ? { databaseKind: o.capture.database.kind } : {}),
       createdAt: Date.now()
     }
   }
@@ -751,7 +799,7 @@ function stateCheckFields(match: StateMatch, rawExpected: unknown, rawAttribute:
  * Checks an edited test and keeps only the fields each step type has. The first step opens
  * the start URL; captures must come before the checks that use them.
  */
-export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors'> {
+export function validateEdit(edit: TestEdit, dialect: SqlDialect = 'postgres'): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'steps' | 'noConsoleErrors'> {
   const name = String(edit.name ?? '').trim()
   if (!name) throw new Error('Give the test a name.')
   const startUrl = normalizeUrl(String(edit.startUrl ?? ''))
@@ -827,6 +875,19 @@ export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl'
           } catch (err) {
             throw new Error(`Step ${n}: ${(err as Error).message}`)
           }
+        case 'query': {
+          let fields: ReturnType<typeof queryFields>
+          try {
+            fields = queryFields(raw, dialect)
+          } catch (err) {
+            throw new Error(`Step ${n}: ${(err as Error).message}`)
+          }
+          const missing = queryStepNames(fields, dialect).filter((v) => !captured.has(v))
+          if (missing.length) {
+            throw new Error(`Step ${n} checks ${missing.map((v) => `{{${v}}}`).join(', ')}, which isn’t captured before it.`)
+          }
+          return { type: 'query', ...fields, at }
+        }
         default:
           throw new Error(`Step ${n} has an unknown type.`)
       }
@@ -864,6 +925,19 @@ function requestFields(raw: { method?: unknown; url?: unknown; status?: unknown 
   return { method, url, status }
 }
 
+/** A database check's query, expected value and match, checked and tidied. */
+function queryFields(raw: { query?: unknown; expected?: unknown; match?: unknown }, dialect: SqlDialect): { query: string; expected: string; match: TextMatch } {
+  const query = String(raw.query ?? '').trim()
+  if (!query) throw new Error('Enter a query.')
+  if (controlsTransaction(query, dialect)) throw new Error('Transaction control statements are not allowed.')
+  const problem = quotedNamesProblem(queryNames(query, dialect).quoted, dialect)
+  if (problem) throw new Error(problem)
+  const expected = normalizeText(String(raw.expected ?? ''))
+  if (!expected) throw new Error('Enter what the query must return.')
+  if (!TEXT_MATCHES.includes(raw.match as TextMatch)) throw new Error('Pick how the value must match.')
+  return { query, expected, match: raw.match as TextMatch }
+}
+
 /** Values captured so far, by name. */
 function capturedValues(steps: Step[]): Record<string, string> {
   const vars: Record<string, string> = {}
@@ -877,5 +951,6 @@ function withOutcome(step: Step, outcome: StepOutcome | undefined): Step {
   if (step.type === 'capture' && 'value' in outcome) return { ...step, value: outcome.value }
   if (step.type === 'check' && 'result' in outcome) return { ...step, result: outcome.result as CheckResult }
   if (step.type === 'request' && 'result' in outcome) return { ...step, result: outcome.result as RequestResult }
+  if (step.type === 'query' && 'result' in outcome) return { ...step, result: outcome.result as QueryResult }
   return step
 }
