@@ -774,7 +774,15 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
           {filled.missing.length
             ? `Nothing is captured as ${filled.missing.map((n) => `{{${n}}}`).join(', ')}.`
             : state
-              ? unset || probeText(match as StateMatch, probe, probeError, filled.text, attribute.trim())
+              ? unset ||
+                probeText(
+                  match as StateMatch,
+                  probe,
+                  probeError,
+                  // a count as it's saved: 03 is 3
+                  match === 'count' && /^\d+$/.test(filled.text.trim()) ? String(Number(filled.text.trim())) : filled.text,
+                  attribute.trim()
+                )
               : matches
                 ? `Matches the page now${filled.text !== expected.trim() ? ` (“${filled.text}”)` : ''}.`
                 : match === 'excludes'
