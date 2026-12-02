@@ -1332,9 +1332,10 @@ export function validateEdit(
           } catch (err) {
             throw new Error(`Step ${n}: ${(err as Error).message}`)
           }
-        case 'click': {
+        case 'click':
+        case 'hover': {
           const text = typeof raw.text === 'string' && raw.text ? { text: raw.text } : {}
-          return { type: 'click', selector: selector(), ...text, at, ...fallbacks }
+          return { type: raw.type, selector: selector(), ...text, at, ...fallbacks }
         }
         case 'fill': {
           const value = String(raw.value ?? '')

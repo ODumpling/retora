@@ -888,6 +888,33 @@ describe('exported Node.js script', () => {
     expect(p.out).toContain('Passed: Phone popup (1 of 1 checks met)')
   })
 
+  it('hovers to open a menu before clicking in it', async () => {
+    site.picks.length = 0
+    const file = await save(
+      testCase(
+        [
+          { type: 'navigate', url: site.url + 'menu' },
+          { type: 'hover', selector: '#products', text: 'Products' },
+          { type: 'hover', selector: '#mugs', text: 'Mugs' },
+          { type: 'click', selector: '[data-pick="Blue mug"]', text: 'Blue mug' },
+          { type: 'hover', selector: '#account', text: 'Account' },
+          { type: 'click', selector: '[data-pick="Sign out"]', text: 'Sign out' }
+        ],
+        { name: 'Menu' }
+      )
+    )
+    const r = await run(file, [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('  2. Hover over “Products” (#products)')
+    expect(site.picks).toEqual(['Blue mug', 'Sign out'])
+  })
+
+  it.each(LANGS)('hovers before clicking in the %s script', (lang) => {
+    const script = exportScript(testCase([{ type: 'navigate', url: 'https://shop.example/' }, { type: 'hover', selector: '#products' }]), lang)
+    expect(script).toMatch(/[hH]over\("#products"\)/)
+  })
+
   it('rejects unknown options', async () => {
     const r = await run(await save(buyMug()), ['--nope'])
     expect(r.code).toBe(2)

@@ -65,7 +65,7 @@ type Part = { text: string } | { value: string } | { site: string }
 
 type Op =
   | { kind: 'goto'; url: string; onSite: boolean }
-  | { kind: 'click' | 'press'; selector: string }
+  | { kind: 'click' | 'hover' | 'press'; selector: string }
   | { kind: 'fill'; selector: string; value: Part[]; secret?: string }
   | { kind: 'select'; selector: string; value: string }
   /** Indexes into the plan's files. */
@@ -184,6 +184,8 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
       }
       case 'click':
         return { kind: 'click', selector: step.selector }
+      case 'hover':
+        return { kind: 'hover', selector: step.selector }
       case 'press':
         return { kind: 'press', selector: step.selector }
       case 'drag':
@@ -495,6 +497,8 @@ function body(
         return `${l.await}${l.fn('goto')}(${op.onSite ? `${l.fn('site')}(${lit(op.url)})` : lit(op.url)})`
       case 'click':
         return `${l.await}${l.fn('click')}(${lit(op.selector)})`
+      case 'hover':
+        return `${l.await}${l.fn('hover')}(${lit(op.selector)})`
       case 'press':
         return `${l.await}${l.fn('press_enter')}(${lit(op.selector)})`
       case 'drag':
@@ -713,6 +717,10 @@ async function act(selector, action) {
 
 function click(selector) {
   return act(selector, (el) => el.click())
+}
+
+function hover(selector) {
+  return act(selector, (el) => el.hover())
 }
 
 function pressEnter(selector) {
@@ -1298,6 +1306,10 @@ def act(selector, action):
 
 def click(selector):
     act(selector, lambda el: el.click())
+
+
+def hover(selector):
+    act(selector, lambda el: el.hover())
 
 
 def press_enter(selector):
@@ -2040,6 +2052,7 @@ async Task Act(string selector, Func<ILocator, Task> action)
 }
 
 Task Click(string selector) => Act(selector, el => el.ClickAsync());
+Task Hover(string selector) => Act(selector, el => el.HoverAsync());
 Task PressEnter(string selector) => Act(selector, el => el.PressAsync("Enter"));
 // Holds the mouse down on one element and moves it onto another in steps, for HTML5 and pointer-event drags.
 // from and to say where in each element, as [x, y] fractions of its width and height; the middle if null.

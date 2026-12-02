@@ -833,6 +833,14 @@ async function runStep(
       if (res.errorText) throw new Error(`Navigation to ${step.url} failed: ${res.errorText}`)
       return
     }
+    case 'hover': {
+      // Rests the pointer on the element, say to open the menu the next step clicks in.
+      const box = await waitFor<{ x: number; y: number } & Hit>(frames, target(step, timeoutMs), timeoutMs, 'center', closed)
+      found(box)
+      acted.done = true
+      await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y })
+      return
+    }
     case 'click': {
       const t = target(step, timeoutMs)
       const hover = await waitFor<{ x: number; y: number } & Hit>(frames, t, timeoutMs, 'center', closed)

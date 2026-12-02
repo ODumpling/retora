@@ -38,6 +38,58 @@ go.addEventListener('mouseenter', () => {
 go.addEventListener('click', () => fetch('/api/clicked'));
 </script>`
 
+// A menu that opens on hover with CSS, with a submenu, and one that JavaScript opens a moment after the pointer arrives.
+const MENU = `<!doctype html><style>
+nav ul{list-style:none;margin:0;padding:0}
+nav>ul>li{display:inline-block;position:relative;padding:8px 16px}
+nav li ul{display:none;position:absolute;left:0;top:100%;background:#eee;min-width:160px}
+nav li ul li ul{left:100%;top:0}
+nav li:hover>ul{display:block}
+#account{position:absolute;left:500px;top:8px;padding:8px 16px}
+#account-menu{display:none}
+#tools{position:absolute;left:700px;top:8px;padding:8px 16px}
+#tools-menu{position:absolute;left:700px;top:44px}
+</style>
+<div id="app" style="min-height:100vh">
+<nav><ul>
+  <li><a href="#" id="products">Products</a>
+    <ul>
+      <li><a href="#" id="mugs">Mugs</a><ul><li><a href="#" data-pick="Blue mug">Blue mug</a></li></ul></li>
+      <li><a href="#" data-pick="Plates">Plates</a></li>
+    </ul>
+  </li>
+</ul></nav>
+<div id="tools" aria-haspopup="menu">Tools</div><div id="tools-menu"></div>
+<div id="account">Account<div id="account-menu"><button data-pick="Sign out">Sign out</button></div></div>
+<p style="margin-top:200px"><input id="q" placeholder="Search"> <button data-pick="Help">Help</button> <button id="open-cart">Open cart</button></p>
+<div id="cart"></div>
+</div>
+<script>
+// A menu that opens on pointerenter, before any mouseover: built when the pointer arrives, gone when it leaves for elsewhere.
+const tools = document.getElementById('tools'), toolsMenu = document.getElementById('tools-menu');
+tools.addEventListener('pointerenter', () => (toolsMenu.innerHTML = '<button data-pick="Export">Export</button>'));
+tools.addEventListener('pointerenter', () => {
+  for (const end = performance.now() + 5; performance.now() < end; ); // the page takes a moment over it, as frameworks do
+});
+document.addEventListener('pointerover', (e) => {
+  if (!tools.contains(e.target) && !toolsMenu.contains(e.target)) toolsMenu.innerHTML = '';
+});
+// The cart shows a moment after it's opened, like content fetched on click.
+document.getElementById('open-cart').addEventListener('click', () =>
+  setTimeout(() => (document.getElementById('cart').innerHTML = '<button data-pick="Checkout">Checkout</button>'), 300)
+);
+const account = document.getElementById('account'), menu = document.getElementById('account-menu');
+let opening;
+account.addEventListener('mouseenter', () => (opening = setTimeout(() => (menu.style.display = 'block'), 200)));
+account.addEventListener('mouseleave', () => (clearTimeout(opening), (menu.style.display = 'none')));
+document.addEventListener('click', (e) => {
+  const item = e.target.closest('[data-pick]');
+  if (!item) return;
+  e.preventDefault();
+  fetch('/api/picked?' + encodeURIComponent(item.dataset.pick));
+});
+</script>`
+
 // An infinite list in a panel: scrolling to its end loads 20 more items. Items past 20 exist only after scrolling.
 // The page itself also scrolls; #log is a chat whose Send button scrolls it to its end.
 // #side is a short panel with a scrollbar to drag; #notes scrolls on Page Down from the field in it; #closed is a
@@ -493,6 +545,8 @@ card.addEventListener('pointerup', (e) => {
 export async function startFixture(): Promise<{
   url: string
   orders: string[]
+  /** Menu items clicked on /menu. */
+  picks: string[]
   /** How far /feed was scrolled when each of its items was clicked. */
   feedTops: number[]
   clicks: number
@@ -519,6 +573,7 @@ export async function startFixture(): Promise<{
   close(): Promise<void>
 }> {
   const orders: string[] = []
+  const picks: string[] = []
   const feedTops: number[] = []
   const uploads: string[] = []
   const drops: string[] = []
@@ -686,6 +741,14 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(req.url === '/slow' ? SLOW : req.url === '/hover' ? HOVER : FEED)
     }
+    if (req.url === '/menu') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(MENU)
+    }
+    if (req.url?.startsWith('/api/picked?')) {
+      picks.push(decodeURIComponent(req.url.slice('/api/picked?'.length)))
+      return res.end('ok')
+    }
     if (req.url === '/drag') {
       res.writeHead(200, { 'content-type': 'text/html' })
       return res.end(DRAG)
@@ -742,6 +805,7 @@ style="width:500px;height:200px;margin:40px;transform:scale(.5);transform-origin
   return {
     url: `http://127.0.0.1:${port}/`,
     orders,
+    picks,
     paths,
     feedTops,
     uploads,

@@ -12,7 +12,7 @@ import { STATE_SEED_PATH } from './browserState'
 import { pageRecorderSource } from './pageRecorder'
 
 /**
- * A click, fill, select, press or drag the page sent, with only the fields such a step has, or undefined if it's none
+ * A click, hover, fill, select, press or drag the page sent, with only the fields such a step has, or undefined if it's none
  * of those. Uploads are checked by pushUpload. `at` is set when the step is pushed.
  */
 function actionFromPage(d: Record<string, unknown>): Step | undefined {
@@ -29,7 +29,8 @@ function actionFromPage(d: Record<string, unknown>): Step | undefined {
   const common = { selector: d.selector, at: 0, ...(fallbacks ? { fallbacks } : {}), ...(rect ? { rect } : {}), ...(span ? { span } : {}) }
   switch (d.type) {
     case 'click':
-      return { type: 'click', ...common, ...(typeof d.text === 'string' && d.text ? { text: d.text } : {}) }
+    case 'hover':
+      return { type: d.type, ...common, ...(typeof d.text === 'string' && d.text ? { text: d.text } : {}) }
     case 'fill':
       if (typeof d.value !== 'string') return undefined
       // What the user typed is typed as it is on replay, even text such as {{name}} meant for the page.
@@ -488,7 +489,7 @@ export class Recorder {
     if (!action) return
     // While picking, a click or drag in a frame that isn't picking (one that started after the pick did) isn't a step;
     // what the keyboard does is, as the picker doesn't stop it.
-    if (this.resolvePick && (action.type === 'click' || action.type === 'drag')) return
+    if (this.resolvePick && (action.type === 'click' || action.type === 'hover' || action.type === 'drag')) return
     // Drags are replayed in the page itself; one inside an iframe isn't recorded yet.
     if (action.type === 'drag' && where) return
     const at = Date.now()

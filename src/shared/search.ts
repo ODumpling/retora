@@ -114,6 +114,7 @@ export function stepContent(step: Step): string[] {
       out.push(step.url)
       break
     case 'click':
+    case 'hover':
       out.push(step.selector, step.text)
       break
     case 'fill':

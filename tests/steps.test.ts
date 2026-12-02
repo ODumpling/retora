@@ -6,6 +6,10 @@ describe('step announcements', () => {
     expect(announceStep(5, { type: 'click', selector: '#buy', text: 'Buy now', at: 0 })).toBe('Step 5: Click “Buy now” (#buy)')
   })
 
+  it('describes a hover', () => {
+    expect(announceStep(3, { type: 'hover', selector: '#products', text: 'Products', at: 0 })).toBe('Step 3: Hover over “Products” (#products)')
+  })
+
   it('adds how a check went', () => {
     const check = { type: 'check', selector: '#total', expected: 'Total', match: 'contains', at: 0 } as const
     const result = { expected: 'Total', actual: 'Total: £1', ok: true }

@@ -14,7 +14,12 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
   doc.__retoraInstalled = true
   const kit = makeKit()
 
+  /** Elements the pointer entered since the last action, and when; see revealedBy. */
+  let hovers: { el: Element; at: number }[] = []
   const send = (step: Record<string, unknown>): void => {
+    // Only hovers since the last action can reveal the next click. Typing doesn't end them: its fill is sent when
+    // the field loses focus, which may be the mousedown of that very click.
+    if (step.type !== 'fill' && !('uploadData' in step)) hovers = []
     const binding = w.__retoraRecord as ((payload: string) => void) | undefined
     if (binding) binding(JSON.stringify(step))
   }
@@ -192,7 +197,131 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     scrollInputAt = -Infinity
     scrollInputTarget = null
     scrollbarHeld = false
+    hovers = []
   }
+
+  // Hover menus: a click on an element that appeared within a second of the pointer entering another element records
+  // a hover over that one first, so a replay opens the menu before clicking in it. Hovering without such a click adds nothing.
+  const CLICKABLE = 'a,button,input,textarea,label,summary,[role=button],[role=link],[role=tab],[role=menuitem],[onclick]'
+  const HOVERABLE = CLICKABLE + ',li,[aria-haspopup]'
+  /** A hover reveals what appears within this long of the pointer entering it (menus may open after a delay). */
+  const REVEAL_MS = 1000
+  const SAMPLE_MS = 100
+  /** When each element last became visible, and the sample it was last seen visible in. */
+  const shownSince = new WeakMap<Element, { since: number; seen: number }>()
+  let sampleNo = 0
+  let lastSampleAt = 0
+  let sampleTimer: ReturnType<typeof setTimeout> | undefined
+  /** Keep sampling until then, to catch a menu that opens a moment after the pointer arrives. */
+  let followUntil = 0
+  /** What the page added or changed since the last sample, and when: what shows under it appeared then, not when sampled. */
+  let changed: { node: Node; at: number }[] = []
+  const shown = (el: Element): boolean => {
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
+    const r = el.getBoundingClientRect()
+    return r.width > 0 && r.height > 0
+  }
+  const sample = (): void => {
+    sampleNo++
+    lastSampleAt = now()
+    const roots = changed
+    changed = []
+    document.querySelectorAll(HOVERABLE).forEach((el) => {
+      if (!shown(el)) return
+      const info = shownSince.get(el)
+      if (info && info.seen === sampleNo - 1) info.seen = sampleNo
+      else shownSince.set(el, { since: roots.findLast((r) => r.node.contains(el))?.at ?? lastSampleAt, seen: sampleNo })
+    })
+  }
+  // At most one sample per SAMPLE_MS, after the page has handled the event that asked for it.
+  const scheduleSample = (): void => {
+    if (sampleTimer !== undefined) return
+    sampleTimer = setTimeout(
+      () => {
+        sampleTimer = undefined
+        if (document.hidden) return
+        sample()
+        if (now() < followUntil) scheduleSample()
+      },
+      Math.max(0, lastSampleAt + SAMPLE_MS - now())
+    )
+  }
+  // Content that appears without a hover (loaded, or opened by a click) is dated by the change that showed it.
+  new MutationObserver((records) => {
+    const at = now()
+    for (const r of records) {
+      for (const node of r.type === 'childList' ? Array.from(r.addedNodes) : [r.target]) {
+        if (node !== document.documentElement && node !== document.body) changed.push({ node, at })
+      }
+    }
+    if (changed.length > 200) changed = changed.slice(-200)
+    scheduleSample()
+  }).observe(document, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ['class', 'style', 'hidden', 'open', 'aria-hidden', 'aria-expanded', 'data-state', 'data-open']
+  })
+  document.addEventListener('visibilitychange', scheduleSample)
+  // pointerover comes before mouseover, and this listener before the page's: the hover is dated before anything the
+  // page does about it, even a menu opened on pointerenter.
+  window.addEventListener(
+    'pointerover',
+    (e) => {
+      if (!e.isTrusted || !(e.target instanceof Element)) return
+      const el = e.target.closest(HOVERABLE) ?? e.target
+      if (hovers.at(-1)?.el !== el) hovers.push({ el, at: now() })
+      if (hovers.length > 100) hovers.shift()
+      followUntil = now() + REVEAL_MS
+      scheduleSample()
+    },
+    true
+  )
+  /** When `el`, or for an element that isn't sampled its nearest sampled ancestor, last became visible. */
+  const shownAt = (el: Element): number | undefined => {
+    for (let e: Element | null = el; e && e !== document.body; e = e.parentElement) {
+      const info = shownSince.get(e)
+      if (info) return info.seen === sampleNo ? info.since : undefined
+    }
+    return undefined
+  }
+  /**
+   * Whether hovering `h` can be what showed `revealed`, and a replay can hover it: a control, menu entry or an
+   * element holding `revealed` (but not a page-sized wrapper), on top at its centre if that's in view.
+   */
+  const canReveal = (h: Element, revealed: Element): boolean => {
+    if (h === document.documentElement || h === document.body || !h.isConnected) return false
+    const r = h.getBoundingClientRect()
+    if (!h.matches(HOVERABLE) && (!h.contains(revealed) || r.width * r.height > (innerWidth * innerHeight) / 2)) return false
+    const x = r.left + r.width / 2
+    const y = r.top + r.height / 2
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return true // scrolled away; a replay scrolls to it
+    const hit = document.elementFromPoint(x, y)
+    return !!hit && (hit === h || h.contains(hit))
+  }
+  /**
+   * The hovers that revealed `el`, outermost first: say, the menu and then its submenu. Each is the element the
+   * pointer last entered before the one after it appeared. None when `el` was already showing before the pointer moved.
+   */
+  const revealedBy = (el: Element): { el: Element; at: number }[] => {
+    sample()
+    const out: { el: Element; at: number }[] = []
+    let target = el
+    let before = Infinity
+    for (let depth = 0; depth < 3; depth++) {
+      const since = shownAt(target)
+      if (since === undefined) break
+      const hover = hovers.findLast((h) => h.at <= since && h.at < before && !target.contains(h.el))
+      if (!hover || since - hover.at > REVEAL_MS + SAMPLE_MS || !canReveal(hover.el, target)) break
+      out.unshift(hover)
+      target = hover.el
+      before = hover.at
+    }
+    return out
+  }
+  /** A hovered element's first line of text: a menu's own name, not its submenu's entries. */
+  const label = (el: Element): string | undefined =>
+    ((el instanceof HTMLElement ? el.innerText : el.textContent) ?? '').trim().split('\n')[0].trim().slice(0, 60) || undefined
 
   document.addEventListener(
     'input',
@@ -268,18 +397,18 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
   /**
    * A Ctrl/⌘-, Shift- or middle-click on a link, decided once the page has handled it. Left to the browser, it opens
    * the link in a tab of the user's own, not a step: a replay's plain click wouldn't. Taken over by the page
-   * (it prevented the default, say to select a range), it's an action like any other: `step`, if it records one.
+   * (it prevented the default, say to select a range), it's an action like any other: `steps`, if it records any.
    */
-  let ownClick: { e: Event; at: number; step?: Record<string, unknown> } | null = null
+  let ownClick: { e: Event; at: number; steps?: Record<string, unknown>[] } | null = null
   const settleOwnClick = (e: Event): void => {
     if (!ownClick || ownClick.e !== e) return
-    const { step, at } = ownClick
+    const { steps, at } = ownClick
     ownClick = null
     if (!e.defaultPrevented) send({ userTab: true, at })
-    else if (step) send(step)
+    else steps?.forEach(send)
   }
-  const deferOwnClick = (e: Event, step?: Record<string, unknown>): void => {
-    ownClick = { e, at: Date.now(), step }
+  const deferOwnClick = (e: Event, steps?: Record<string, unknown>[]): void => {
+    ownClick = { e, at: Date.now(), steps }
     // Decided as the click bubbles to the window, before the browser opens a tab; or after it, if the page stopped it on the way.
     setTimeout(() => settleOwnClick(e), 0)
   }
@@ -298,9 +427,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
       if (!raw || !(raw instanceof Element)) return
       if (raw instanceof HTMLSelectElement || raw instanceof HTMLOptionElement) return
       // Clicking a <label> also fires a synthetic click on its control; record only the label.
-      const el =
-        raw.closest('a,button,input,textarea,label,summary,[role=button],[role=link],[role=tab],[role=menuitem],[onclick]') ??
-        raw
+      const el = raw.closest(CLICKABLE) ?? raw
       if (lastLabel && lastLabel.control === el) return
       // Choosing files is recorded as an upload step when they're chosen; clicking to open the chooser isn't a step.
       if (isFileInput(el) || (el instanceof HTMLLabelElement && isFileInput(el.control))) return
@@ -311,12 +438,26 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
         lastLabel = el
         setTimeout(() => (lastLabel = null), 0)
       }
-      flush()
+      // Found before the steps flushed below end the hovers.
+      const revealing = revealedBy(el)
+      flushTyping()
+      // A panel scrolled after the pointer opened a menu (say, the menu itself) is scrolled once the menu is open again.
+      if (!revealing.length || (scrolled && scrolled.from < revealing[0].at)) flushScroll()
+      const steps = revealing.map((h) => ({ type: 'hover', ...locate(h.el), text: label(h.el), rect: rectOf(h.el) }))
       const text = (el.textContent ?? '').trim().slice(0, 60)
       const step = { type: 'click', ...locate(el), text: text || undefined, rect: rectOf(el) }
-      if ((e.ctrlKey || e.metaKey || e.shiftKey) && inWebLink(raw)) deferOwnClick(e, step)
-      else if (pendingDrag) pendingDrag.click = step
-      else send(step)
+      // The hovers go with their click: none if it turns out to be the end of a drag or opens a tab of the user's own.
+      if ((e.ctrlKey || e.metaKey || e.shiftKey) && inWebLink(raw)) {
+        flushScroll()
+        deferOwnClick(e, [...steps, step])
+      } else if (pendingDrag) {
+        flushScroll()
+        pendingDrag.click = [...steps, step]
+      } else {
+        steps.forEach(send)
+        flushScroll()
+        send(step)
+      }
     },
     true
   )
@@ -541,7 +682,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
    * to the release within PENDING_MS (some libraries only move things then, or a frame later). Meanwhile the click that
    * follows it waits too, to be recorded if it wasn't a drag.
    */
-  let pendingDrag: { step: Record<string, unknown>; click?: Record<string, unknown>; timer: ReturnType<typeof setTimeout> } | null = null
+  let pendingDrag: { step: Record<string, unknown>; click?: Record<string, unknown>[]; timer: ReturnType<typeof setTimeout> } | null = null
   const PENDING_MS = 100
   const pageChanged = (): boolean => !!watch && (watch.changed || watch.observer.takeRecords().length > 0)
   /** Decides a pending drag now: records it if the page changed, or else the click it held. */
@@ -553,7 +694,7 @@ export function pageRecorder(makeKit: typeof locatorKit, maxUploadBytes: number)
     const changed = pageChanged()
     stopWatching()
     if (changed) sendDrag(p.step)
-    else if (p.click) send(p.click)
+    else p.click?.forEach(send)
   }
   document.addEventListener(
     'pointerup',
