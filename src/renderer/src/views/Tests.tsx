@@ -1446,7 +1446,7 @@ function TagBar(props: {
               <Button size="sm" disabled={props.busy || props.count === 0} title={`Replay the ${plural(props.count, 'test')} here tagged “${props.tag}”`} onClick={props.onRun}>
                 <Play />
                 {/* While a search hides some, says it runs them all. */}
-                {props.searching ? `Run all ${props.count} tagged` : 'Run tagged'}
+                {props.searching && props.count > 1 ? `Run all ${props.count} tagged` : 'Run tagged'}
               </Button>
             </>
           )}

@@ -130,7 +130,8 @@ export function stepContent(step: Step): string[] {
       out.push(`${step.method} ${step.url}`, String(step.status))
       break
     case 'query':
-      out.push(step.query, step.expected)
+      // On one line, as the step list shows it.
+      out.push(oneLine(step.query), step.expected)
       break
     case 'dialog':
       out.push(oneLine(step.message), step.text)

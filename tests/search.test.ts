@@ -99,6 +99,11 @@ describe('test search', () => {
     expect(searchTest(t, 'order ref')?.steps[0]).toMatchObject({ index: 1, also: expect.stringMatching(/Order ref 42$/) })
   })
 
+  it('finds text in a database check’s query across its line breaks, as the step list shows it on one line', () => {
+    const t = testOf([{ type: 'query', query: 'select status\nfrom orders\n  where id = {{orderId}}', expected: 'paid', match: 'equals', at: 0 }])
+    expect(searchTest(t, 'status from orders')?.steps).toEqual([{ index: 0, text: expect.stringContaining('“select status from orders where id = {{orderId}}”') }])
+  })
+
   it('says what matched when the query only hits the step list’s wording in the step’s text', () => {
     const t = testOf([{ type: 'fill', selector: '#search', value: 'foo', fallbacks: [{ kind: 'testid', attr: 'data-testid', value: 'type-ahead' }], at: 0 }])
     expect(searchTest(t, 'type')?.steps).toEqual([{ index: 0, text: 'Type “foo” into #search', also: 'data-testid="type-ahead"' }])
