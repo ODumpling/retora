@@ -54,14 +54,15 @@ export class Scheduler {
     try {
       const now = this.now()
       const suites = await this.deps.listSuites()
+      // A suite whose schedule was removed or changed while it waited doesn't run; a changed one runs at its new time,
+      // even one that has come since.
+      this.due = this.due.filter((d) => suites.some((s) => s.id === d.id && s.schedule && JSON.stringify(s.schedule) === d.schedule))
       for (const s of suites) {
         if (s.schedule && dueBetween(s.schedule, this.last, now) && !this.due.some((d) => d.id === s.id)) this.due.push({ id: s.id, schedule: JSON.stringify(s.schedule) })
       }
       // A clock set back a little (say by a time sync) doesn't run a time it already ran again; one set back further
       // (a clock that was wrong) starts from now.
       this.last = now < this.last && this.last - now < DAY_MS ? this.last : now
-      // A suite whose schedule was removed or changed while it waited doesn't run; a changed one runs at its new time.
-      this.due = this.due.filter((d) => suites.some((s) => s.id === d.id && s.schedule && JSON.stringify(s.schedule) === d.schedule))
       if (this.running || !this.due.length || this.deps.isBusy()) return
       const suite = suites.find((s) => s.id === this.due[0].id)!
       this.due.shift()
@@ -99,4 +100,12 @@ export function failureNotice(o: SuiteRunOutcome): { title: string; body: string
     body: `“${first.testName}” failed${at}: ${why}.${more}`,
     ...(first.result.reportId ? { reportId: first.result.reportId } : {})
   }
+}
+
+/** A Windows toast with a title and text; clicking it activates the app with `launch`. */
+export function toastXml(title: string, body: string, launch: string): string {
+  // Characters XML can't hold (an error quoting a terminal's colour codes, say) would stop the toast showing.
+  const x = (s: string): string =>
+    s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|\p{Cs}/gu, '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]!)
+  return `<toast launch="${x(launch)}" activationType="foreground"><visual><binding template="ToastGeneric"><text>${x(title)}</text><text>${x(body)}</text></binding></visual></toast>`
 }

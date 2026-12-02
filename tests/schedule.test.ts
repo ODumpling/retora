@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Controller } from '../src/main/controller'
-import { failureNotice, Scheduler } from '../src/main/scheduler'
+import { failureNotice, Scheduler, toastXml } from '../src/main/scheduler'
 import { MemoryVault } from '../src/main/secrets'
 import { Store } from '../src/main/store'
 import { describeSchedule, dueBetween, validateSchedule } from '../src/shared/schedule'
@@ -180,6 +180,19 @@ describe('the scheduler', () => {
     expect(s.runs).toEqual([['farm', undefined]])
   })
 
+  it('runs a waiting suite at a new time that has already come', async () => {
+    const suites = [suite('farm', weekdays7am)]
+    const s = setup(suites)
+    s.setBusy(true)
+    s.setNow(at(7, 7, 0))
+    await s.scheduler.tick()
+    suites[0].schedule = { time: '07:01', days: [1] }
+    s.setBusy(false)
+    s.setNow(at(7, 7, 1) + 5_000)
+    await s.scheduler.tick()
+    expect(s.runs).toEqual([['farm', undefined]])
+  })
+
   it('drops a waiting suite whose schedule was removed', async () => {
     const suites = [suite('farm', weekdays7am)]
     const s = setup(suites)
@@ -209,6 +222,15 @@ describe('failure notices', () => {
         ]
       })
     ).toEqual({ title: 'Farm on Staging: 2 of 3 tests failed', body: '“Buy eggs” failed at step 3: Element not found. 1 more failed; see Reports.', reportId: 'r1' })
+  })
+})
+
+describe('Windows toasts', () => {
+  it('escape markup and drop characters XML can’t hold', () => {
+    expect(toastXml('A & B <1>', "Expected “x\u001b[31m” 'y'", 'key=k&report=r')).toBe(
+      '<toast launch="key=k&amp;report=r" activationType="foreground"><visual><binding template="ToastGeneric">' +
+        '<text>A &amp; B &lt;1&gt;</text><text>Expected “x[31m” &apos;y&apos;</text></binding></visual></toast>'
+    )
   })
 })
 

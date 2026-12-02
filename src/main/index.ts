@@ -10,7 +10,7 @@ import { Controller } from './controller'
 import { testDatabase } from './db'
 import { SCRIPT_LANGUAGES, type ScriptLanguage } from './exportScript'
 import { launchInApp, registerInAppBrowserIpc } from './inAppBrowser'
-import { failureNotice, Scheduler } from './scheduler'
+import { failureNotice, Scheduler, toastXml } from './scheduler'
 import { KeychainVault } from './secrets'
 import { Store, type VariableInput } from './store'
 
@@ -84,12 +84,6 @@ function openNoticeOnce(key: string, reportId?: string): void {
   if (handledNotices.has(key)) return
   handledNotices.add(key)
   openNotice(reportId)
-}
-
-/** A Windows toast with a title and text; clicking it activates the app with `launch`. */
-function toastXml(title: string, body: string, launch: string): string {
-  const x = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]!)
-  return `<toast launch="${x(launch)}" activationType="foreground"><visual><binding template="ToastGeneric"><text>${x(title)}</text><text>${x(body)}</text></binding></visual></toast>`
 }
 
 /** Brings the window to the front, opening it if it was closed. */
@@ -223,8 +217,14 @@ app.whenReady().then(() => {
   // Runs scheduled suites while the app is open, and tells the user when a test fails.
   openNotice = (reportId) => {
     if (!reportId) return showWindow()
-    // The app, if the report was deleted.
-    void shell.openPath(store.reportHtmlPath(reportId)).then((err) => err && showWindow())
+    // The app, if the report was deleted or the id is no report's.
+    let path: string
+    try {
+      path = store.reportHtmlPath(reportId)
+    } catch {
+      return showWindow()
+    }
+    void shell.openPath(path).then((err) => err && showWindow())
   }
   if (process.platform === 'win32') {
     // Windows shows notifications only for an app with an id: the installer's shortcut gives `app.retora`.
