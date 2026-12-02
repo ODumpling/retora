@@ -75,7 +75,7 @@ export class ConsoleCapture {
     const more = all.length - list.length + this.unkept.size + this.lost.count
     if (!more) return list
     const at = Math.min(...all.slice(MAX_ERRORS).map((e) => e.at), ...this.unkept.values(), this.lost.at ?? Infinity)
-    return [...list, { kind: 'exception', text: `${more} more error${more === 1 ? '' : 's'}, not listed`, at }]
+    return [...list, { kind: 'console', text: `${more} more error${more === 1 ? '' : 's'}, not listed`, at, notListed: more }]
   }
 
   private loseOne(at: number): void {
@@ -156,10 +156,14 @@ function frameSource(f: { url?: string; lineNumber?: number } | undefined): stri
 
 /** One line naming the first error, for a failed replay. */
 export function consoleFailure(errors: ConsoleError[]): string {
-  const [first] = errors
+  const listed = errors.filter((e) => !e.notListed)
+  const notListed = errors.reduce((n, e) => n + (e.notListed ?? 0), 0)
+  const [first] = listed
+  if (!first) return `The page logged ${notListed} error${notListed === 1 ? '' : 's'} past the ${MAX_ERRORS} it lists, such as promise rejections it never handled.`
+  const total = listed.length + notListed
   const line = first.text.trim().split('\n')[0].trim()
   const short = line.length > 200 ? line.slice(0, 200) + '…' : line
   const what = first.kind === 'exception' ? 'threw an uncaught exception' : 'logged a console error'
-  const more = errors.length > 1 ? ` (and ${errors.length - 1} more)` : ''
+  const more = total > 1 ? ` (and ${total - 1} more)` : ''
   return `The page ${what}: “${short}”${more}.`
 }

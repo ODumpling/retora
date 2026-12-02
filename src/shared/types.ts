@@ -191,6 +191,8 @@ export interface ConsoleError {
   source?: string
   /** When it was logged (Retora's clock, like step times). */
   at: number
+  /** Set only on a last entry that stands for this many errors past the ones listed. */
+  notListed?: number
 }
 
 export interface DbSnapshot {

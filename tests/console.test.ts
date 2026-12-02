@@ -4,7 +4,8 @@ import type { CdpSession } from '../src/main/cdp'
 import { ConsoleCapture, consoleFailure } from '../src/main/console'
 import { maskSecrets } from '../src/main/controller'
 import { replay } from '../src/main/replayer'
-import type { ConsoleError } from '../src/shared/types'
+import { consoleErrorsByStep, renderReportHtml } from '../src/main/report'
+import type { ConsoleError, Report } from '../src/shared/types'
 
 /** A CDP session whose events the test fires; Runtime.evaluate answers `value`. */
 function fakeSession(value: unknown = null): CdpSession & { fire(event: string, params: unknown): void } {
@@ -91,7 +92,7 @@ describe('console errors', () => {
     s.fire('Runtime.consoleAPICalled', logged('error', { type: 'string', value: 'Checkout failed' }))
     expect(c.errors).toHaveLength(101)
     expect(c.errors[0].text).toBe('Checkout failed')
-    expect(c.errors[100].text).toBe('51 more errors, not listed')
+    expect(c.errors[100]).toMatchObject({ kind: 'console', text: '51 more errors, not listed', notListed: 51 })
     for (let id = 1; id <= 150; id++) s.fire('Runtime.exceptionRevoked', { reason: 'Handler added to rejected promise', exceptionId: id })
     expect(c.errors.map((e) => e.text)).toEqual(['Checkout failed'])
   })
@@ -149,6 +150,10 @@ describe('console errors', () => {
     const e = (text: string, kind: ConsoleError['kind'] = 'console'): ConsoleError => ({ kind, text, at: 0 })
     expect(consoleFailure([e('\nFailed to save\nretrying')])).toBe('The page logged a console error: “Failed to save”.')
     expect(consoleFailure([e('TypeError: boom\n  at x', 'exception'), e('more')])).toBe('The page threw an uncaught exception: “TypeError: boom” (and 1 more).')
+    // a last entry standing for errors past the limit counts them, and isn't named
+    const notListed: ConsoleError = { kind: 'console', text: '50 more errors, not listed', at: 0, notListed: 50 }
+    expect(consoleFailure([e('first'), e('second'), notListed])).toBe('The page logged a console error: “first” (and 51 more).')
+    expect(consoleFailure([{ ...notListed, notListed: 1 }])).toBe('The page logged 1 error past the 100 it lists, such as promise rejections it never handled.')
   })
 
   it('names a logged error when a step fails for another reason', async () => {
@@ -206,11 +211,54 @@ describe('console errors', () => {
     expect(retried).toEqual([0])
   })
 
+  it('fails the last step when the page closes while it waits for errors', async () => {
+    let closed = false
+    const s = fakeSession({ text: '£10' })
+    const send = s.send
+    s.send = async (method: string, params?: Record<string, unknown>) => {
+      if (closed) throw new Error('Target closed')
+      return send(method, params)
+    }
+    const steps = [{ type: 'capture' as const, selector: '#total', name: 'total', value: '', at: 0 }]
+    const run = replay(s, steps, { consoleErrors: { errors: [] } })
+    setTimeout(() => (closed = true), 500)
+    await expect(run).rejects.toMatchObject({ stepIndex: 0, message: 'The page closed before Retora could check it logged no errors: Target closed' })
+  })
+
   it('fails the last step on an error logged just after it', async () => {
     const errors: ConsoleError[] = []
     const steps = [{ type: 'capture' as const, selector: '#total', name: 'total', value: '', at: 0 }]
     const run = replay(fakeSession({ text: '£10' }), steps, { consoleErrors: { errors } })
     setTimeout(() => errors.push({ kind: 'console', text: 'late', at: 0 }), 200)
     await expect(run).rejects.toMatchObject({ stepIndex: 0, message: 'The page logged a console error: “late”.' })
+  })
+
+  it('lists errors in the report by step, in the order they came, and counts those not listed', () => {
+    const report: Report = {
+      id: 'r',
+      testName: 'Checkout',
+      source: 'replay',
+      browser: 'chrome',
+      startUrl: 'https://shop.test',
+      qaNote: '',
+      steps: [
+        { type: 'navigate', url: 'https://shop.test', at: 1000 },
+        { type: 'click', selector: '#buy', at: 2000 }
+      ],
+      consoleErrors: [
+        { kind: 'console', text: 'stays', at: 2500 },
+        { kind: 'exception', text: 'pending <b>', at: 1500 },
+        { kind: 'console', text: '3 more errors, not listed', at: 1200, notListed: 3 }
+      ],
+      createdAt: 0
+    }
+    expect(consoleErrorsByStep(report).map(({ error, step }) => [error.text, step])).toEqual([
+      ['pending <b>', 0],
+      ['stays', 1]
+    ])
+    const html = renderReportHtml(report)
+    expect(html).toContain('Console errors (5)')
+    expect(html).toContain('pending &lt;b&gt;')
+    expect(html).toContain('And 3 more errors, not listed.')
   })
 })

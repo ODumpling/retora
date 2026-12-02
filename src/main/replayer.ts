@@ -125,7 +125,13 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
     }
     if (opts.consoleErrors) {
       // An error caused by the last action may arrive a moment after it, and a rejected promise may yet be handled.
-      if (i === steps.length - 1) await sleep(CONSOLE_QUIET_MS)
+      if (i === steps.length - 1) {
+        await sleep(CONSOLE_QUIET_MS)
+        // The page must still be there, or it wasn't watched for the whole wait (a watched replay's window can be closed).
+        await evaluate(session, '0').catch((err) => {
+          throw new StepError(i, `The page closed before Retora could check it logged no errors: ${(err as Error).message}`)
+        })
+      }
       const logged = consoleError()
       if (logged) throw new StepError(i, logged)
     }

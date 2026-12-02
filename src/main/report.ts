@@ -168,22 +168,27 @@ function criteriaHtml(r: Report): string {
 export function consoleErrorsByStep(r: Report): { error: NonNullable<Report['consoleErrors']>[number]; step?: number }[] {
   const ran = r.steps.map((s, index) => ({ at: s.at, index })).filter((s) => s.at)
   // Errors that stay come first in the list; the report shows them in the order they came.
-  return [...(r.consoleErrors ?? [])].sort((a, b) => a.at - b.at).map((error) => {
-    const step = ran.findLast((s) => s.at <= error.at)
-    return { error, ...(step ? { step: step.index } : {}) }
-  })
+  return (r.consoleErrors ?? [])
+    .filter((e) => !e.notListed)
+    .sort((a, b) => a.at - b.at)
+    .map((error) => {
+      const step = ran.findLast((s) => s.at <= error.at)
+      return { error, ...(step ? { step: step.index } : {}) }
+    })
 }
 
 function consoleHtml(r: Report): string {
   if (!r.consoleErrors) return ''
   const list = consoleErrorsByStep(r)
-  if (!list.length) return '<h2>Console errors</h2><p class="muted">The page logged no errors.</p>'
+  const notListed = r.consoleErrors.reduce((n, e) => n + (e.notListed ?? 0), 0)
+  if (!list.length && !notListed) return '<h2>Console errors</h2><p class="muted">The page logged no errors.</p>'
   const items = list.map(({ error: e, step }) => {
     const kind = e.kind === 'exception' ? 'Uncaught exception' : 'Console error'
     const where = [step !== undefined ? `step ${step + 1}` : '', e.source ? esc(e.source) : ''].filter(Boolean).join(' · ')
     return `<li class="ce"><div><strong>${kind}</strong>${where ? ` <span class="muted">(${where})</span>` : ''}</div><pre>${esc(e.text)}</pre></li>`
   })
-  return `<h2>Console errors (${list.length})</h2><ul class="console">${items.join('')}</ul>`
+  const more = notListed ? `<p class="muted">And ${notListed} more error${notListed === 1 ? '' : 's'}, not listed.</p>` : ''
+  return `<h2>Console errors (${list.length + notListed})</h2><ul class="console">${items.join('')}</ul>${more}`
 }
 
 function guideHtml(r: Report): string {
