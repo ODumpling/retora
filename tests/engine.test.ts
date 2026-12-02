@@ -1317,7 +1317,21 @@ describe('record → judge → replay in Chrome', () => {
     await page.mouse.wheel(0, 150)
     await expect.poll(() => page.evaluate(() => document.querySelector('#long .list')!.scrollTop)).toBeGreaterThan(100)
     await page.click('[data-pick="Item 7"]')
-    await expect.poll(() => site.picks).toEqual(['Apples', 'Alice', 'Settings', 'Flown', 'Item 7'])
+    // A disabled button's flyout, a fixed drawer parked past the window's edge, and a narrow trigger in a wide list
+    // item: the hover is over what was entered, not the list item, whose middle is elsewhere.
+    await page.hover('#locked')
+    await page.click('[data-pick=Why]')
+    await page.hover('#drawer-btn')
+    await page.click('[data-pick=Drawn]')
+    await page.hover('#narrow')
+    await page.click('[data-pick=Thin]')
+    // Wheeling a panel and going straight to a menu: the hover counts, though the panel was still scrolling.
+    await page.hover('#side')
+    await page.mouse.wheel(0, 100)
+    await page.hover('#more')
+    await page.click('[data-pick=Settings]')
+    const picked = ['Apples', 'Alice', 'Settings', 'Flown', 'Item 7', 'Why', 'Drawn', 'Thin', 'Settings']
+    await expect.poll(() => site.picks).toEqual(picked)
     const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
     if (result.kind !== 'test') throw new Error('expected a test')
     expect(result.test.steps.map((s) => [s.type, 'text' in s ? s.text : '-'])).toEqual([
@@ -1333,11 +1347,21 @@ describe('record → judge → replay in Chrome', () => {
       ['fill', '-'],
       ['hover', 'Long'],
       ['scroll', '-'],
-      ['click', 'Item 7']
+      ['click', 'Item 7'],
+      ['hover', 'Locked'],
+      ['click', 'Why'],
+      ['hover', 'Drawer'],
+      ['click', 'Drawn'],
+      ['hover', 'Narrow'],
+      ['click', 'Thin'],
+      ['scroll', '-'],
+      ['hover', 'More'],
+      ['click', 'Settings']
     ])
+    expect(result.test.steps.filter((s) => s.type === 'hover').map((s) => 'selector' in s && s.selector)).toContain('#narrow')
 
     expect(await c.replayTest(result.test.id)).toEqual({ ok: true })
-    await expect.poll(() => site.picks).toEqual(['Apples', 'Alice', 'Settings', 'Flown', 'Item 7', 'Apples', 'Alice', 'Settings', 'Flown', 'Item 7'])
+    await expect.poll(() => site.picks).toEqual([...picked, ...picked])
   })
 
   it('can’t reach a hover menu’s item without hovering first', async () => {

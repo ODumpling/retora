@@ -91,7 +91,9 @@ document.addEventListener('click', (e) => {
 </script>`
 
 // Hover menus of other shapes: a plain box that renders its menu into the page, a panel shown by CSS on its group's
-// hover, a drawer collapsed to no height, a menu parked off the page until hovered, and a menu that scrolls.
+// hover, a drawer collapsed to no height, a menu parked off the page until hovered, a menu that scrolls, a disabled
+// button's flyout, a fixed drawer parked past the window's right edge, and a narrow trigger in a wide list item.
+// #side is a panel that scrolls.
 const MENUS = `<!doctype html><style>
 body{margin:0;font:14px sans-serif}
 #shop{position:absolute;left:20px;top:20px;height:20px;padding:8px;background:#ddd}
@@ -110,6 +112,17 @@ body{margin:0;font:14px sans-serif}
 #long .list{display:none;position:absolute;top:100%;left:0;height:90px;overflow:auto;background:#eee;width:140px}
 #long:hover .list{display:block}
 #long .list a{display:block;height:30px}
+#lockwrap{position:absolute;left:20px;top:200px}
+#lockwrap .fly2{display:none;background:#eee}
+#locked:hover ~ .fly2,#lockwrap .fly2:hover{display:block}
+#drawer-btn{position:absolute;left:200px;top:200px;padding:8px;background:#ddd}
+#drawer{position:fixed;right:0;top:0;width:200px;height:100px;background:#eee;transform:translateX(100%)}
+#drawer-btn:hover + #drawer,#drawer:hover{transform:none}
+#wide{position:absolute;left:300px;top:300px;width:600px;list-style:none;margin:0;padding:0}
+#wide li{width:600px;background:#f4f4f4}
+#narrow{width:60px;padding:6px;background:#ddd}
+#wide .fly3{display:none;background:#eee}
+#side{position:absolute;left:20px;top:450px;width:200px;height:100px;overflow:auto;background:#f4f4f4}
 </style>
 <div id="shop">Shop</div>
 <div class="group"><span>Team</span><div class="panel"><a href="#" data-pick="Alice">Alice</a></div></div>
@@ -117,6 +130,10 @@ body{margin:0;font:14px sans-serif}
 <div id="parked">Parked<div class="fly"><a href="#" data-pick="Flown">Flown</a></div></div>
 <div id="long">Long<div class="list">${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<a href="#" data-pick="Item ${n}">Item ${n}</a>`).join('')}</div></div>
 <input id="q" style="position:absolute;left:20px;top:400px">
+<div id="lockwrap"><button id="locked" disabled>Locked</button><div class="fly2"><a href="#" data-pick="Why">Why</a></div></div>
+<div id="drawer-btn">Drawer</div><div id="drawer"><a href="#" data-pick="Drawn">Drawn</a></div>
+<ul id="wide"><li><div id="narrow">Narrow</div><div class="fly3"><a href="#" data-pick="Thin">Thin</a></div></li></ul>
+<div id="side"><div style="height:600px">Side</div></div>
 <script>
 const shop = document.getElementById('shop');
 shop.addEventListener('mouseenter', () => {
@@ -127,6 +144,9 @@ shop.addEventListener('mouseenter', () => {
   pop.querySelectorAll('div').forEach((o) => o.addEventListener('click', () => fetch('/api/picked?' + o.textContent)));
   document.body.append(pop);
 });
+const narrow = document.getElementById('narrow'), fly3 = document.querySelector('#wide .fly3');
+narrow.addEventListener('pointerenter', () => (fly3.style.display = 'block'));
+document.getElementById('wide').addEventListener('pointerleave', () => (fly3.style.display = 'none'));
 document.addEventListener('pointerover', (e) => {
   const pop = document.getElementById('pop');
   if (pop && !shop.contains(e.target) && !pop.contains(e.target)) pop.remove();

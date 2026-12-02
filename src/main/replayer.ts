@@ -834,8 +834,8 @@ async function runStep(
       return
     }
     case 'hover': {
-      // Rests the pointer on the element, say to open the menu the next step clicks in.
-      const box = await waitFor<{ x: number; y: number } & Hit>(frames, target(step, timeoutMs), timeoutMs, 'center', closed)
+      // Rests the pointer on the element, say to open the menu the next step clicks in. A disabled one can be hovered.
+      const box = await waitFor<{ x: number; y: number } & Hit>(frames, target(step, timeoutMs), timeoutMs, 'hover', closed)
       found(box)
       acted.done = true
       await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y })
@@ -1218,14 +1218,15 @@ async function scrollTo(
 /**
  * Polls until the selector, or failing that a backup locator, matches an element, in its iframe if it's in one;
  * resolves with the backup's index as `via`. In 'center' mode the element must also be visible, enabled and the
- * topmost element at its centre, so the click reaches it; the point is in the page's viewport.
+ * topmost element at its centre, so the click reaches it; the point is in the page's viewport. 'hover' mode is the same
+ * but for being enabled.
  * Survives navigations mid-poll.
  */
 async function waitFor<T extends Hit>(
   frames: FrameTracker,
   t: Target,
   timeoutMs: number,
-  mode: 'center' | 'exists',
+  mode: 'center' | 'hover' | 'exists',
   closed: () => boolean
 ): Promise<T> {
   const expr = (t: Target): string => `(() => {
@@ -1233,7 +1234,7 @@ async function waitFor<T extends Hit>(
     if (!found) return null;
     const el = found.el, via = found.via, selector = found.selector;
     if (${JSON.stringify(mode)} === 'exists') return { via, selector };
-    if (el.matches(':disabled')) return null;
+    if (${JSON.stringify(mode)} === 'center' && el.matches(':disabled')) return null;
     // The middle of the element or, when visible is set, of the part of it the window and the elements it's in let show.
     const hitAt = (visible) => {
       const r = el.getBoundingClientRect();
@@ -1299,7 +1300,7 @@ async function waitFor<T extends Hit>(
     }
     await sleep(100)
   }
-  const what = mode === 'center' ? 'Element not found or not clickable' : 'Element not found'
+  const what = mode === 'center' ? 'Element not found or not clickable' : mode === 'hover' ? 'Element not found or not shown' : 'Element not found'
   throw new Error(`${what}: ${where(t)}${lastError ? ` (${lastError})` : ''}`)
 }
 
