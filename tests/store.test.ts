@@ -293,6 +293,17 @@ describe('secrets', () => {
     expect(opened.capture.database?.connectionString).toBe('')
   })
 
+  it('fails to open a test, not opens it without its secrets, when the keychain can’t be read', async () => {
+    await store.saveTest(login)
+    vault.get = () => Promise.reject(new Error('access denied'))
+    const message = "Couldn't read a password or connection string from the keychain: access denied"
+    await expect(store.getTest(login.id)).rejects.toThrow(message)
+    await expect(store.listTests()).rejects.toThrow(message)
+    await expect(store.renameTest(login.id, 'Log in')).rejects.toThrow(message)
+    expect(vault.entries.get(`${login.id}/fill-1`)).toBe('hunter2')
+    expect(JSON.parse(await file(login.id)).name).toBe(login.name)
+  })
+
   it('refuses to save a secret in plain text when the keychain fails', async () => {
     vault.set = () => Promise.reject(new Error('locked'))
     await expect(store.saveTest(login)).rejects.toThrow("Couldn't save a password or connection string to the keychain: locked")

@@ -95,7 +95,12 @@ export class Store {
 
   /** The test with its secrets, its steps read as this version reads them; for use inside the queue, where saving it moves any plain-text secrets anyway. */
   private async loadTest(id: string, stored?: StoredTest): Promise<TestCase> {
-    return currentTemplates(await joinSecrets(stored ?? (await this.readStored(id)), (slot) => this.vault.get(account(id, slot))))
+    // A keychain that can't be read fails the test, rather than opening it without its secrets for a save to drop.
+    const read = (slot: string): Promise<string | undefined> =>
+      this.vault.get(account(id, slot)).catch((err: Error) => {
+        throw new Error(`Couldn't read a password or connection string from the keychain: ${err.message}`)
+      })
+    return currentTemplates(await joinSecrets(stored ?? (await this.readStored(id)), read))
   }
 
   /** Moves a test's plain-text secrets to the keychain. Queued, and reads the file again, so it can't undo an edit. */

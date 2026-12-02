@@ -1,4 +1,6 @@
+import { AsyncEntry } from '@napi-rs/keyring'
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1297,7 +1299,8 @@ it('records a sign-in popup in its own window and replays it there', async () =>
   expect(site.signins).toEqual(['Grace', 'Grace'])
 })
 
-it('keeps a typed password in the keychain, not the test file, and replays with it', async () => {
+it('keeps a typed password in the keychain, not the test file, replays with it, and moves one from an older file there', async () => {
+  await tree('All tests').click()
   await newRecording('Order with a PIN', site.url)
   const { page: browserWin } = await startRecording()
   await browserWin.waitForSelector('#order')
@@ -1308,8 +1311,8 @@ it('keeps a typed password in the keychain, not the test file, and replays with 
   await ui.waitForSelector('.steps li:nth-child(4)')
   await judge()
   await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
-  const row = ui.locator('.list li', { hasText: 'Order with a PIN' })
-  await row.waitFor()
+  const row = (name: string) => ui.locator('.list li', { hasText: name })
+  await row('Order with a PIN').waitFor()
   expect(site.orders.at(-1)).toBe('customer=&pin=4321&size=s')
 
   const testsDir = join(dataDir, 'tests')
@@ -1317,20 +1320,47 @@ it('keeps a typed password in the keychain, not the test file, and replays with 
   const { f, text } = files.find((x) => x.text.includes('"Order with a PIN"'))!
   expect(text).not.toContain('4321')
   const id = f.slice(0, -'.json'.length)
-  // the replay below shows the value; reading it here would make macOS ask for access
-  if (process.platform === 'darwin') await expect(inKeychain(`${id}/fill-1`)).resolves.toBe(true)
+  const saved = JSON.parse(text)
+  expect(saved.steps.find((s: { type: string }) => s.type === 'fill')).toMatchObject({ secret: true, keychain: 'fill-1' })
+  await expect(inKeychain(`${id}/fill-1`)).resolves.toBe(true)
 
-  await row.getByRole('button', { name: 'Replay', exact: true }).click()
-  await row.locator('.ok:has-text("Passed")').waitFor()
+  await row('Order with a PIN').getByRole('button', { name: 'Replay', exact: true }).click()
+  await row('Order with a PIN').locator('.ok:has-text("Passed")').waitFor()
   expect(site.orders.at(-1)).toBe('customer=&pin=4321&size=s')
 
-  await testMenu('Order with a PIN', 'Delete…')
-  await ui.getByRole('button', { name: 'Delete test', exact: true }).click()
-  await row.waitFor({ state: 'detached' })
-  if (process.platform === 'darwin') await expect(inKeychain(`${id}/fill-1`)).resolves.toBe(false)
+  // A test saved before passwords moved to the keychain has its PIN in the file; opening the app moves it there.
+  const oldId = randomUUID()
+  const { lastReplay: _last, templates: _templates, ...rest } = saved
+  const steps = saved.steps.map(({ keychain, ...s }: { keychain?: string }) => (keychain ? { ...s, value: '9876' } : s))
+  await writeFile(join(testsDir, `${oldId}.json`), JSON.stringify({ ...rest, id: oldId, name: 'Order with an old PIN', steps }))
+  await app.close()
+  await launch()
+  await tree('All tests').click()
+  await row('Order with an old PIN').waitFor()
+  const migrated = await readFile(join(testsDir, `${oldId}.json`), 'utf8')
+  expect(migrated).not.toContain('9876')
+  expect(JSON.parse(migrated).steps.find((s: { type: string }) => s.type === 'fill')).toMatchObject({ secret: true, keychain: 'fill-1' })
+  await expect(inKeychain(`${oldId}/fill-1`)).resolves.toBe(true)
+  await row('Order with an old PIN').getByRole('button', { name: 'Replay', exact: true }).click()
+  await row('Order with an old PIN').locator('.ok:has-text("Passed")').waitFor()
+  expect(site.orders.at(-1)).toBe('customer=&pin=9876&size=s')
+
+  for (const [name, testId] of [
+    ['Order with a PIN', id],
+    ['Order with an old PIN', oldId]
+  ]) {
+    await testMenu(name, 'Delete…')
+    await ui.getByRole('button', { name: 'Delete test', exact: true }).click()
+    await row(name).waitFor({ state: 'detached' })
+    await expect(inKeychain(`${testId}/fill-1`)).resolves.toBe(false)
+  }
 })
 
-/** Whether the app saved a password for the account, by macOS's `security` tool. */
+/**
+ * Whether the app saved a secret for the account. On macOS, by the `security` tool, which finds it without
+ * reading it (reading would ask for access); on Windows, by reading Credential Manager.
+ */
 function inKeychain(account: string): Promise<boolean> {
+  if (process.platform === 'win32') return new AsyncEntry(KEYCHAIN, account).getPassword().then((v) => v !== null)
   return new Promise((resolve) => execFile('security', ['find-generic-password', '-s', KEYCHAIN, '-a', account], (err) => resolve(!err)))
 }
