@@ -1,4 +1,4 @@
-import type { Locator } from './types'
+import type { FoundBy, Locator, ReplayResult } from './types'
 
 export const TESTID_ATTRS = ['data-testid', 'data-test', 'data-qa'] as const
 
@@ -31,4 +31,12 @@ export function cleanLocators(raw: unknown): Locator[] | undefined {
 /** Says which steps' selectors missed and what found their elements instead, e.g. for a replay's result. */
 export function foundBySummary(found: { stepIndex: number; locator: Locator }[]): string {
   return found.map((f) => `Step ${f.stepIndex + 1}’s selector matched nothing; found by ${describeLocator(f.locator)}`).join('. ')
+}
+
+/**
+ * The steps a replay found by a backup whose selector can be updated, with the selector to take: not the step it failed at,
+ * as the element a backup found there may be why it failed.
+ */
+export function selectorUpdates(r: Pick<ReplayResult, 'foundBy' | 'failedStepIndex'>): (FoundBy & { selector: string })[] {
+  return (r.foundBy ?? []).filter((f): f is FoundBy & { selector: string } => !!f.selector && f.stepIndex !== r.failedStepIndex)
 }

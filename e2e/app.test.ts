@@ -777,6 +777,30 @@ it('finds a renamed element by a backup and says which one', async () => {
   await row.getByRole('button', { name: 'Replay', exact: true }).click()
   await row.locator('.ok:has-text("Passed · Step 2’s selector matched nothing; found by text “Search now”.")').waitFor({ timeout: 60_000 })
   if (shots) await ui.screenshot({ path: join(shots, '18-found-by-backup.png') })
+
+  // a replay saved outside the app since (say, `retora run` on the old page): the offer on screen is refused,
+  // and the row shows the saved result instead
+  for (const f of await readdir(join(dataDir, 'tests'))) {
+    const saved = JSON.parse(await readFile(join(dataDir, 'tests', f), 'utf8'))
+    if (saved.name === 'Search') await writeFile(join(dataDir, 'tests', f), JSON.stringify({ ...saved, lastReplay: { ok: true, at: Date.now() } }))
+  }
+  await row.getByRole('button', { name: 'Update selectors' }).click()
+  await ui.getByText('The test was replayed again since this result.').waitFor()
+  await row.getByRole('button', { name: 'Update selectors' }).waitFor({ state: 'detached' })
+  expect(await row.locator('[role=status]').innerText()).toBe('Passed')
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · Step 2’s selector matched nothing; found by text “Search now”.")').waitFor({ timeout: 60_000 })
+
+  // taking the selector that matched now: the next replay finds the button by it
+  await row.getByRole('button', { name: 'Update selectors' }).click()
+  await row.getByRole('button', { name: 'Update selectors' }).waitFor({ state: 'detached' })
+  // (the Replay button is renamed while it runs, so this row is found by its Watch button)
+  const running = ui.locator('li', { hasText: 'Search' }).filter({ has: ui.getByRole('button', { name: 'Watch' }) }).last()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await running.getByRole('button', { name: 'Replaying…' }).waitFor()
+  await running.getByRole('button', { name: 'Replaying…' }).waitFor({ state: 'detached', timeout: 60_000 })
+  expect(await running.locator('[role=status]').innerText()).toBe('Passed')
+  if (shots) await ui.screenshot({ path: join(shots, '19-selectors-updated.png') })
   site.search = 'recorded'
 })
 

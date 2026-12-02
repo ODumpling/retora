@@ -17,48 +17,9 @@ export function pageRecorder(makeKit: typeof locatorKit): void {
     if (binding) binding(JSON.stringify(step))
   }
 
-  const quote = (v: string): string => '"' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
-  const unique = (sel: string): boolean => {
-    try {
-      return document.querySelectorAll(sel).length === 1
-    } catch {
-      return false
-    }
-  }
-
-  const selectorFor = (el: Element): string => {
-    const tag = el.tagName.toLowerCase()
-    for (const attr of ['data-testid', 'data-test', 'data-qa']) {
-      const v = el.getAttribute(attr)
-      if (v && unique(`[${attr}=${quote(v)}]`)) return `[${attr}=${quote(v)}]`
-    }
-    if (el.id && unique('#' + CSS.escape(el.id))) return '#' + CSS.escape(el.id)
-    for (const attr of ['name', 'aria-label']) {
-      const v = el.getAttribute(attr)
-      if (v && unique(`${tag}[${attr}=${quote(v)}]`)) return `${tag}[${attr}=${quote(v)}]`
-    }
-    const parts: string[] = []
-    let cur: Element | null = el
-    while (cur && cur !== document.documentElement) {
-      if (cur !== el && cur.id && unique('#' + CSS.escape(cur.id))) {
-        parts.unshift('#' + CSS.escape(cur.id))
-        break
-      }
-      let part = cur.tagName.toLowerCase()
-      const parent: Element | null = cur.parentElement
-      if (parent) {
-        const same = Array.from(parent.children).filter((c) => c.tagName === cur!.tagName)
-        if (same.length > 1) part += `:nth-of-type(${same.indexOf(cur) + 1})`
-      }
-      parts.unshift(part)
-      cur = parent
-    }
-    return parts.join(' > ')
-  }
-
   /** The element's selector, and backups for when it stops matching. `content`: backups may use what it shows (not for captures and checks, whose text changes). */
   const locate = (el: Element, content = true): { selector: string; fallbacks?: unknown[] } => {
-    const selector = selectorFor(el)
+    const selector = kit.selectorFor(el)
     const fallbacks = kit.describe(el, selector, content)
     return fallbacks.length ? { selector, fallbacks } : { selector }
   }

@@ -4,13 +4,17 @@ import type { Locator } from '../shared/types'
 export type Control = 'select' | 'field' | 'line'
 
 export interface LocatorKit {
+  /** A CSS selector for `el`: a test id, id, name or aria-label that only it has, or else its path from the nearest unique id. */
+  selectorFor(el: Element): string
   /** Backup locators for `el` that match only it, leaving out one that `selector` already is. `content`: allow ones based on what the element shows. */
   describe(el: Element, selector: string, content: boolean): Locator[]
   /**
    * The element `selector` matches; failing that, the one a backup matches, with that backup's index.
    * `control`: a backup must find that kind of form control, as the step sets its value or types in it.
+   * When a backup found it, `selector` is one for the element now, to replace the step's: only a test id, id, name or
+   * aria-label that the element alone has, as a path could later match another element before the backups are tried.
    */
-  find(selector: string, fallbacks: Locator[], control?: Control): { el: Element; via?: number } | null
+  find(selector: string, fallbacks: Locator[], control?: Control): { el: Element; via?: number; selector?: string } | null
 }
 
 /**
@@ -135,7 +139,56 @@ export function locatorKit(): LocatorKit {
     return el instanceof HTMLInputElement && !notText.includes(el.type)
   }
 
+  const quote = (v: string): string => '"' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
+  /** Whether `sel` matches `el` and nothing else. */
+  const onlyMatches = (sel: string, el: Element): boolean => {
+    try {
+      const found = document.querySelectorAll(sel)
+      return found.length === 1 && found[0] === el
+    } catch {
+      return false
+    }
+  }
+
+  /** A test id, id, name or aria-label only `el` has, as a selector. */
+  const ownSelector = (el: Element): string | undefined => {
+    const tag = el.tagName.toLowerCase()
+    for (const attr of testIds) {
+      const v = el.getAttribute(attr)
+      if (v && onlyMatches(`[${attr}=${quote(v)}]`, el)) return `[${attr}=${quote(v)}]`
+    }
+    if (el.id && onlyMatches('#' + CSS.escape(el.id), el)) return '#' + CSS.escape(el.id)
+    for (const attr of ['name', 'aria-label']) {
+      const v = el.getAttribute(attr)
+      if (v && onlyMatches(`${tag}[${attr}=${quote(v)}]`, el)) return `${tag}[${attr}=${quote(v)}]`
+    }
+    return undefined
+  }
+
+  const selectorFor = (el: Element): string => {
+    const own = ownSelector(el)
+    if (own) return own
+    const parts: string[] = []
+    let cur: Element | null = el
+    while (cur && cur !== document.documentElement) {
+      if (cur !== el && cur.id && onlyMatches('#' + CSS.escape(cur.id), cur)) {
+        parts.unshift('#' + CSS.escape(cur.id))
+        break
+      }
+      let part = cur.tagName.toLowerCase()
+      const parent: Element | null = cur.parentElement
+      if (parent) {
+        const same = Array.from(parent.children).filter((c) => c.tagName === cur!.tagName)
+        if (same.length > 1) part += `:nth-of-type(${same.indexOf(cur) + 1})`
+      }
+      parts.unshift(part)
+      cur = parent
+    }
+    return parts.join(' > ')
+  }
+
   return {
+    selectorFor,
     describe(el, selector, content) {
       const out: Locator[] = []
       const add = (loc: Locator): void => {
@@ -164,14 +217,14 @@ export function locatorKit(): LocatorKit {
       for (let i = 0; i < fallbacks.length; i++) {
         // Unique first: an ambiguous backup mustn't become unique by dropping the wrong kind of control.
         const found = matching(fallbacks[i])
-        if (found.length === 1 && (!control || isControl(found[0], control))) return { el: found[0], via: i }
+        if (found.length === 1 && (!control || isControl(found[0], control))) return { el: found[0], via: i, selector: ownSelector(found[0]) }
       }
       return null
     }
   }
 }
 
-/** An expression that evaluates to `{ el, via }` for the step's element, or null. */
+/** An expression that evaluates to `{ el, via, selector }` for the step's element, or null. */
 export function findExpression(selector: string, fallbacks: Locator[] = [], control?: Control): string {
   return `(${locatorKit.toString()})().find(${JSON.stringify(selector)}, ${JSON.stringify(fallbacks)}, ${JSON.stringify(control ?? null)})`
 }

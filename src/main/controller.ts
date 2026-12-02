@@ -21,6 +21,7 @@ import type {
   CheckResult,
   ConsoleError,
   DbConfig,
+  FoundBy,
   LastReplay,
   Locator,
   NewCheckStep,
@@ -546,10 +547,10 @@ export class Controller {
     const outcomes: StepOutcome[] = []
     /** Why each retried step's first try failed, and when its retry began, by step index. */
     const retries = new Map<number, { error: string; at: number }>()
-    /** The backup locator that found each step's element, when its selector didn't. */
-    const foundBy: Locator[] = []
+    /** What found each step's element, when its selector didn't. */
+    const foundBy: FoundBy[] = []
     const fallbacksUsed = (): Pick<ReplayResult, 'foundBy'> => {
-      const used = foundBy.flatMap((locator, stepIndex) => (locator ? [{ stepIndex, locator }] : []))
+      const used = foundBy.filter(Boolean)
       return used.length ? { foundBy: used } : {}
     }
     const totalChecks = test.steps.filter(isCriterion).length
@@ -567,7 +568,7 @@ export class Controller {
         environment: environment && { name: environment.name, baseUrl: environment.baseUrl },
         ...o,
         steps: test.steps.map((s, i) => {
-          const step = withOutcome({ ...s, at: startedAt[i] ?? 0, ...(foundBy[i] ? { foundBy: foundBy[i] } : {}) }, outcomes[i])
+          const step = withOutcome({ ...s, at: startedAt[i] ?? 0, ...(foundBy[i] ? { foundBy: foundBy[i].locator } : {}) }, outcomes[i])
           const retry = retries.get(i)
           // The retry is the try that acts, so the report places its requests and frame there. Requests of a
           // failed first try may land under the step before; a span over both tries pulled in unrelated traffic.
@@ -608,7 +609,7 @@ export class Controller {
           retries.set(index, { error, at: Date.now() })
           screencast?.pin()
         },
-        onFoundBy: (index, locator) => (foundBy[index] = locator),
+        onFoundBy: (stepIndex, locator, selector) => (foundBy[stepIndex] = { stepIndex, locator, ...(selector ? { selector } : {}) }),
         query: test.capture.database ? this.queries(test.capture.database) : undefined
       })
       logged = consoleErrors?.errors

@@ -118,3 +118,66 @@ it('lists a report saved before contents were stored as having no video', async 
   await writeFile(join(dir, 'reports', id, 'report.json'), JSON.stringify(old))
   expect(await store.listReports()).toEqual([{ id, testName: 'Old', source: 'recording', qaNote: '', createdAt: 1, steps: 0, unmetChecks: 0, video: false, database: false }])
 })
+
+describe('updating selectors after a backup found the element', () => {
+  const buy = { kind: 'role' as const, role: 'button', name: 'Buy' }
+  const name = { kind: 'role' as const, role: 'textbox', name: 'Name' }
+  const steps: Step[] = [
+    { type: 'navigate', url: 'https://example.com', at: 0 },
+    { type: 'fill', selector: '#name-a', value: 'Ada', fallbacks: [name], at: 1 },
+    { type: 'click', selector: '#buy-a', fallbacks: [buy], at: 2 },
+    { type: 'click', selector: '#help', at: 3 }
+  ]
+  const ran: TestCase = { ...test, steps }
+
+  it('rewrites only the steps a backup found, keeps their backups, and clears them from the last replay', async () => {
+    await store.saveTest(ran)
+    await store.saveLastReplay(test.id, ran, {
+      ok: true,
+      at: 5,
+      foundBy: [
+        { stepIndex: 1, locator: name, selector: '#name-b' },
+        { stepIndex: 2, locator: buy } // from before suggested selectors were kept
+      ]
+    })
+    const updated = await store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])
+    expect(updated.steps).toEqual([steps[0], { ...steps[1], selector: '#name-b' }, steps[2], steps[3]])
+    expect(updated.lastReplay).toEqual({ ok: true, at: 5, foundBy: [{ stepIndex: 2, locator: buy }] })
+    expect(await store.getTest(test.id)).toEqual(updated)
+  })
+
+  it('leaves the step a failed replay stopped at', async () => {
+    await store.saveTest(ran)
+    await store.saveLastReplay(test.id, ran, {
+      ok: false,
+      error: 'Expected text',
+      failedStepIndex: 2,
+      at: 5,
+      foundBy: [
+        { stepIndex: 1, locator: name, selector: '#name-b' },
+        { stepIndex: 2, locator: buy, selector: '#buy-b' }
+      ]
+    })
+    const updated = await store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])
+    expect(updated.steps).toEqual([steps[0], { ...steps[1], selector: '#name-b' }, steps[2], steps[3]])
+    expect(updated.lastReplay?.foundBy).toEqual([{ stepIndex: 2, locator: buy, selector: '#buy-b' }])
+  })
+
+  it('refuses when the last replay has no selector to take', async () => {
+    await store.saveTest(ran)
+    await expect(store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])).rejects.toThrow('No step’s selector needs updating.')
+    await store.saveLastReplay(test.id, ran, { ok: true, at: 5, foundBy: [{ stepIndex: 2, locator: buy }] })
+    await expect(store.updateSelectors(test.id, [])).rejects.toThrow('No step’s selector needs updating.')
+    // a later replay, say from the command line, found every element by its selector
+    await expect(store.updateSelectors(test.id, [{ stepIndex: 2, selector: '#buy-b' }])).rejects.toThrow('The test was replayed again since this result.')
+    expect((await store.getTest(test.id)).steps).toEqual(steps)
+  })
+
+  it('refuses when another replay has run since the result on screen', async () => {
+    await store.saveTest(ran)
+    // shown: step 1 from an earlier replay; saved: a later one (say, from the command line) that found step 2
+    await store.saveLastReplay(test.id, ran, { ok: true, at: 6, foundBy: [{ stepIndex: 2, locator: buy, selector: '#buy-b' }] })
+    await expect(store.updateSelectors(test.id, [{ stepIndex: 1, selector: '#name-b' }])).rejects.toThrow('The test was replayed again since this result.')
+    expect((await store.getTest(test.id)).steps).toEqual(steps)
+  })
+})
