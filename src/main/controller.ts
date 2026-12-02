@@ -1,4 +1,4 @@
-import { excerpt, fillTemplate, isValidName, normalizeText, PAGE, PAGE_URL, referencedNames, textMatches } from '../shared/checks'
+import { comparedUrl, excerpt, fillTemplate, isValidName, normalizeText, PAGE, PAGE_URL, referencedNames, textMatches } from '../shared/checks'
 import { MAX_WAIT_MS, stepList } from '../shared/steps'
 import type {
   BrowserKind,
@@ -184,7 +184,8 @@ export class Controller {
       if (!expected) throw new Error('Enter what the page must show.')
       const { text, missing } = fillTemplate(expected, vars)
       if (missing.length) throw new Error(`No value is captured as ${missing.map((n) => `{{${n}}}`).join(', ')}.`)
-      const actual = normalizeText(input.actual)
+      const read = normalizeText(input.actual)
+      const actual = input.selector === PAGE_URL ? comparedUrl(read, text) : read
       step = {
         type: 'check',
         selector: input.selector,

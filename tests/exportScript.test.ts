@@ -191,7 +191,7 @@ describe('exported Node.js script', () => {
           { type: 'click', selector: 'button[type=submit]', text: 'Sign in' },
           { type: 'check', selector: '#welcome', expected: 'Welcome back', match: 'equals' },
           { type: 'check', selector: '@url', expected: recorded + 'account', match: 'equals' },
-          { type: 'check', selector: '@url', expected: '/account', match: 'contains' }
+          { type: 'check', selector: '@url', expected: '/account', match: 'equals' }
         ],
         { name: 'Log in' }
       )
@@ -210,7 +210,7 @@ describe('exported Node.js script', () => {
     const file = await save(testCase([{ type: 'navigate', url: site.url + 'shop' }, { type: 'check', selector: '@url', expected: '/checkout', match: 'contains' }]))
     const r = await run(file, [])
     expect(r.code).toBe(1)
-    expect(r.err).toContain(`Failed at step 2: Expected the URL to contain “/checkout”, but it was “${site.url}shop”.`)
+    expect(r.err).toContain(`Failed at step 2: Expected the URL to contain “/checkout”, but it was “/shop”.`)
   })
 
   it('waits only as long as a step says', async () => {

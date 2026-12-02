@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { excerpt, fillTemplate, linkValues, matchVerb, nextName, PAGE_URL, referencedNames, resultText, targetName, textMatches } from '../src/shared/checks'
+import { comparedUrl, excerpt, fillTemplate, linkValues, matchVerb, nextName, PAGE_URL, referencedNames, resultText, targetName, textMatches } from '../src/shared/checks'
 
 describe('acceptance checks', () => {
   it('fills captured values into expected text', () => {
@@ -40,6 +40,15 @@ describe('acceptance checks', () => {
     expect(resultText('equals', { ok: false, expected: 'https://farm.example/', actual: 'https://farm.example/login' }, PAGE_URL)).toBe(
       'Expected the URL to be “https://farm.example/”, it was “https://farm.example/login”'
     )
+  })
+
+  it('compares a URL check on a path without the origin', () => {
+    expect(comparedUrl('https://farm.example/orders/7?tab=items', '/orders/7?tab=items')).toBe('/orders/7?tab=items')
+    expect(comparedUrl('http://localhost:3000', ' /')).toBe('')
+    // a host name can't satisfy a path
+    expect(textMatches(comparedUrl('https://orders.example/login', '/orders'), '/orders', 'contains')).toBe(false)
+    expect(comparedUrl('https://farm.example/orders/7', 'https://farm.example/orders/7')).toBe('https://farm.example/orders/7')
+    expect(comparedUrl('https://farm.example/orders/7', 'orders/7')).toBe('https://farm.example/orders/7')
   })
 
   it('suggests unused names', () => {

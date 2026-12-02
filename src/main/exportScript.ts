@@ -1,4 +1,4 @@
-import { PAGE_URL, TEXT_OF_SOURCE } from '../shared/checks'
+import { PAGE_URL, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep } from '../shared/steps'
 import { startsWithOrigin } from './urls'
 import type { BrowserKind, ScriptLanguage, Step, TestCase, TestEnvironment } from '../shared/types'
@@ -338,6 +338,7 @@ const CHECK_TIMEOUT = ${ms(DEFAULT_CHECK_WAIT_MS)} // how long a check waits for
 const EXCLUDES_QUIET = 1_500 // how long unwanted text must stay away
 /** Reads what an element shows: a field's value, a select's chosen option, or its text; for '@url', the page's URL. */
 const TEXT_OF = ${TEXT_OF}
+const URL_ORIGIN = new RegExp(${lit(URL_ORIGIN)}, 'i')
 
 const options = parseArgs(process.argv.slice(2))
 const secrets = readSecrets()
@@ -460,7 +461,9 @@ async function check(selector, match, expected) {
   let last
   let quietSince
   for (;;) {
-    const text = await readText(selector)
+    let text = await readText(selector)
+    // A URL check on a path ignores the origin, so it holds on any copy of the site.
+    if (selector === '@url' && text && expected.startsWith('/')) text = text.replace(URL_ORIGIN, '')
     if (text !== undefined) {
       if (match === 'excludes') {
         if (matches(text ?? '', expected, match)) {
@@ -809,6 +812,9 @@ def check(selector, match, expected):
     quiet_since = None
     while True:
         text = read_text(selector)
+        # A URL check on a path ignores the origin, so it holds on any copy of the site.
+        if selector == "@url" and isinstance(text, str) and expected.startswith("/"):
+            text = re.sub(URL_ORIGIN, "", text, flags=re.I)
         if text is not BETWEEN_PAGES:
             if match == "excludes":
                 if matches(text or "", expected, match):
@@ -831,6 +837,7 @@ def check(selector, match, expected):
 
 
 TEXT_OF = """${TEXT_OF}"""
+URL_ORIGIN = ${lit(URL_ORIGIN)}
 
 BETWEEN_PAGES = object()
 
@@ -948,6 +955,7 @@ const string Usage = ${lit(usage(p, 'dotnet'))};
 const string TextOf = """
     ${TEXT_OF.split('\n').join('\n    ')}
     """;
+const string UrlOrigin = ${lit(URL_ORIGIN)};
 // Environment variables holding typed passwords.
 var secretFields = new Dictionary<string, string>
 {${p.secrets.map((s) => `\n    [${lit(s.env)}] = ${lit(s.field)},`).join('')}${p.secrets.length ? '\n' : ''}};
@@ -1160,6 +1168,8 @@ async Task Check(string selector, string match, string expected)
     while (true)
     {
         var (betweenPages, text) = await ReadText(selector);
+        // A URL check on a path ignores the origin, so it holds on any copy of the site.
+        if (selector == "@url" && text is not null && expected.StartsWith('/')) text = Regex.Replace(text, UrlOrigin, "", RegexOptions.IgnoreCase);
         if (!betweenPages)
         {
             if (match == "excludes")

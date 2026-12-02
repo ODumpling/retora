@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { ArrowLeft, ArrowRight, Check, CircleAlert, FileText, Link, ScanLine, X } from 'lucide-react'
-import { fillTemplate, linkValues, nextName, PAGE, PAGE_URL, resultText, textMatches } from '../../../shared/checks'
+import { comparedUrl, fillTemplate, linkValues, nextName, PAGE, PAGE_URL, resultText, textMatches } from '../../../shared/checks'
 import { announceStep, describeStep } from '../../../shared/steps'
 import type { CheckMatch, NewCheckStep, PickedElement, RecordFinishResult, RecordStartRequest, Step, TestSuite } from '../../../shared/types'
 import { api, browserLabel, errorText, findPlace, placePath, plural } from '@/lib/app'
@@ -445,20 +445,11 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
     )
   } else if (picked?.mode === 'check') {
     const filled = fillTemplate(expected, vars)
-    const matches = !filled.missing.length && expected.trim() !== '' && textMatches(picked.el.text, filled.text, match)
+    const shown = picked.el.selector === PAGE_URL ? comparedUrl(picked.el.text, filled.text) : picked.el.text
+    const matches = !filled.missing.length && expected.trim() !== '' && textMatches(shown, filled.text, match)
     const names = Object.keys(vars)
     const whole = picked.el.selector === PAGE
     const url = picked.el.selector === PAGE_URL
-    // A URL is exactly the whole address, so "Is exactly" starts from it; "Contains" from the path. Edited text stays.
-    const changeMatch = (m: CheckMatch): void => {
-      if (url) {
-        const path = linkValues(urlPath(picked.el.text), vars)
-        const full = linkValues(picked.el.text, vars)
-        if (m === 'equals' && expected === path) setExpected(full)
-        if (m === 'contains' && expected === full) setExpected(path)
-      }
-      setMatch(m)
-    }
     form = (
       <form className="flex flex-col gap-3 rounded-lg border bg-muted p-3" onSubmit={(e) => (e.preventDefault(), void save())}>
         <p className="text-muted-foreground">
@@ -466,8 +457,8 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
             <>Checks all text on the page, wherever it appears.</>
           ) : url ? (
             <>
-              The page is at <code className="font-mono text-xs [overflow-wrap:anywhere]">{picked.el.text}</code>. Against an environment, its address
-              replaces the site’s.
+              The page is at <code className="font-mono text-xs [overflow-wrap:anywhere]">{picked.el.text}</code>. A path starting with / leaves out
+              the site’s address, so the check holds on any environment.
             </>
           ) : (
             <>
@@ -501,7 +492,7 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
           />
         </Field>
         <Field label="Match" htmlFor="check-match">
-          <Select value={match} onValueChange={(v) => changeMatch(v as CheckMatch)}>
+          <Select value={match} onValueChange={(v) => setMatch(v as CheckMatch)}>
             <SelectTrigger id="check-match" className="w-full bg-card">
               <SelectValue />
             </SelectTrigger>

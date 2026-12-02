@@ -1,4 +1,4 @@
-import { excerpt, fillTemplate, normalizeText, PAGE_URL, targetName, TEXT_OF_SOURCE, textMatches, type Vars } from '../shared/checks'
+import { comparedUrl, excerpt, fillTemplate, normalizeText, PAGE_URL, targetName, TEXT_OF_SOURCE, textMatches, type Vars } from '../shared/checks'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS } from '../shared/steps'
 import type { CheckResult, Step } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
@@ -109,7 +109,8 @@ export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeo
   let last: string | undefined
   let quietSince: number | undefined
   for (;;) {
-    const text = await readOnce(s, step.selector)
+    const read = await readOnce(s, step.selector)
+    const text = step.selector === PAGE_URL && read ? comparedUrl(read, expected) : read
     if (text !== undefined) {
       if (step.match === 'excludes') {
         if (textMatches(text ?? '', expected, 'excludes')) {

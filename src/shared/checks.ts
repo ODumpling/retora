@@ -37,11 +37,11 @@ export const PAGE_URL = '@url'
 
 /**
  * In-page script reading what a check or capture sees: the page's URL for PAGE_URL (decoded, so captured
- * text matches it), a field's value, a select's chosen option, or an element's text; null if it's missing.
+ * values match it, even ones with / or & in them), a field's value, a select's chosen option, or an element's text; null if it's missing.
  */
 export const TEXT_OF_SOURCE = `(selector) => {
   if (selector === ${JSON.stringify(PAGE_URL)}) {
-    try { return decodeURI(location.href); } catch { return location.href; }
+    try { return decodeURIComponent(location.href); } catch { return location.href; }
   }
   const el = document.querySelector(selector);
   if (!el) return null;
@@ -49,6 +49,17 @@ export const TEXT_OF_SOURCE = `(selector) => {
   if (el instanceof HTMLSelectElement) return el.selectedOptions[0]?.textContent ?? el.value;
   return (el instanceof HTMLElement ? el.innerText : el.textContent) ?? '';
 }`
+
+/** A URL's scheme and host, as a regex source the exported scripts share. */
+export const URL_ORIGIN = '^[a-z][a-z0-9+.-]*://[^/?#]*'
+
+/**
+ * What a URL check compares its expected text with: an expected path (starting with /) ignores the origin,
+ * so it holds on any environment and a host name can't match it; anything else sees the whole URL.
+ */
+export function comparedUrl(url: string, expected: string): string {
+  return normalizeText(expected).startsWith('/') ? url.replace(new RegExp(URL_ORIGIN, 'i'), '') : url
+}
 
 export type Match = 'contains' | 'equals' | 'excludes'
 

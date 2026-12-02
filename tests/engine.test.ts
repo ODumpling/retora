@@ -685,8 +685,9 @@ describe('record → judge → replay in Chrome', () => {
     await page.waitForSelector('#total:has-text("Total")')
     const url = await c.pageUrl()
     expect(url).toEqual({ selector: '@url', text: site.url + 'checkout' })
-    expect(c.addStep({ type: 'check', selector: url.selector, expected: '/checkout', match: 'contains', actual: url.text })).toMatchObject({
-      result: { ok: true, expected: '/checkout', actual: site.url + 'checkout' }
+    // a path is compared with the URL without its origin, so it can be exact on any environment
+    expect(c.addStep({ type: 'check', selector: url.selector, expected: '/checkout', match: 'equals', actual: url.text })).toMatchObject({
+      result: { ok: true, expected: '/checkout', actual: '/checkout' }
     })
     expect(c.addStep({ type: 'check', selector: url.selector, expected: site.url + 'shop', match: 'equals', actual: url.text })).toMatchObject({
       result: { ok: false }
@@ -696,7 +697,7 @@ describe('record → judge → replay in Chrome', () => {
     const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
     if (result.kind !== 'test') throw new Error('expected a test')
     expect(result.test.steps.slice(2).map(({ at, ...s }: Step) => s)).toEqual([
-      { type: 'check', selector: '@url', expected: '/checkout', match: 'contains' },
+      { type: 'check', selector: '@url', expected: '/checkout', match: 'equals' },
       { type: 'check', selector: '@url', expected: site.url + 'checkout', match: 'equals' }
     ])
     expect(await c.replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 2, total: 2 } })
@@ -728,7 +729,7 @@ describe('record → judge → replay in Chrome', () => {
     await store.saveTest(hash)
     const r = await c.replayTest(hash.id)
     expect(r).toMatchObject({ ok: false, failedStepIndex: 4, checks: { passed: 1, total: 2 } })
-    expect(r.error).toBe(`Expected the URL to contain “/orders”, but it was “${site.url}shop#£100.00”.`)
+    expect(r.error).toBe(`Expected the URL to contain “/orders”, but it was “/shop#£100.00”.`)
     const html = await readFile(join(dir, 'reports', r.reportId!, 'report.html'), 'utf8')
     expect(html).toContain('Acceptance criteria (1 of 2 met)')
     expect(html).toContain('the URL contains “/shop#{{price}}”')
