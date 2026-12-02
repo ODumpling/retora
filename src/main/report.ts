@@ -1,7 +1,7 @@
 import type { Frame, NetworkEntry, Report, Step, StepRect } from '../shared/types'
 import { describeStep } from '../shared/steps'
 import { describeLocator } from '../shared/locators'
-import { matchVerb, referencedNames, resultText, targetName } from '../shared/checks'
+import { checkSummary, referencedNames, resultText } from '../shared/checks'
 import { describeRequest, isCriterion, isUnmet, requestResultText } from '../shared/requests'
 
 /** Header values hidden in reports, since reports are meant to be shared. */
@@ -125,7 +125,7 @@ function rectPercent(rect: StepRect | undefined): { l: number; t: number; w: num
 
 /** One line on how a check or network check went; a network check names the request it matched. */
 function criterionResult(s: Step): string | undefined {
-  if (s.type === 'check' && s.result) return resultText(s.match, s.result, s.selector)
+  if (s.type === 'check' && s.result) return resultText(s.match, s.result, s)
   if (s.type === 'request' && s.result) return requestResultText(s, s.result)
   return undefined
 }
@@ -160,7 +160,7 @@ function criteriaHtml(r: Report): string {
     const mark = { met: '✓', unmet: '✗', unchecked: '–' }[status]
     const label = { met: 'Met', unmet: 'Not met', unchecked: 'Not checked' }[status]
     const detail = esc(criterionResult(step) ?? 'The run stopped before this check.')
-    const what = step.type === 'check' ? `${targetName(step.selector)} ${matchVerb(step.match, step.selector)} “${step.expected}”` : describeRequest(step)
+    const what = step.type === 'check' ? checkSummary(step) : describeRequest(step)
     const linked = uses.length
       ? `<div class="muted">${uses.map((u) => `<code>{{${esc(u.name)}}}</code> = “${esc(u.value)}”, captured at step ${u.index + 1}`).join('<br>')}</div>`
       : ''

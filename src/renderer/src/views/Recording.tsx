@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { ArrowLeft, ArrowRight, ArrowLeftRight, Check, CircleAlert, FileText, Link, ScanLine, X } from 'lucide-react'
-import { comparedUrl, fillTemplate, linkValues, nextName, PAGE, PAGE_URL, resultText, textMatches } from '../../../shared/checks'
+import { comparedUrl, fillTemplate, isStateMatch, linkValues, nextName, NO_ATTRIBUTE, NOT_FOUND, PAGE, PAGE_URL, resultText, textMatches } from '../../../shared/checks'
 import {
   describeRequest,
   isCriterion,
@@ -15,7 +15,19 @@ import {
   requestResultText
 } from '../../../shared/requests'
 import { announceStep, describeStep } from '../../../shared/steps'
-import type { CheckMatch, NewCheckStep, PickedElement, RecentRequests, RecordFinishResult, RecordStartRequest, SeenRequest, Step, TestSuite } from '../../../shared/types'
+import type {
+  CheckMatch,
+  NewCheckStep,
+  PickedElement,
+  RecentRequests,
+  RecordFinishResult,
+  RecordStartRequest,
+  SeenRequest,
+  StateMatch,
+  Step,
+  TestSuite,
+  TextMatch
+} from '../../../shared/types'
 import { api, browserLabel, errorText, findPlace, placePath, plural } from '@/lib/app'
 import { cn } from '@/lib/utils'
 import { ErrorText, Field, StepTag, Tokens } from '@/components/common'
@@ -26,6 +38,50 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea'
 
 type Criterion = Extract<Step, { type: 'check' | 'request' }>
+type CheckStep = Extract<Step, { type: 'check' }>
+
+/** What a check looks at, as picked in the form; visibility and enabled each cover two matches. */
+type CheckKind = 'text' | 'visibility' | 'enabled' | 'attribute' | 'count'
+
+const checkKind = (m: CheckMatch): CheckKind =>
+  m === 'visible' || m === 'hidden' ? 'visibility' : m === 'enabled' || m === 'disabled' ? 'enabled' : m === 'attribute' || m === 'count' ? m : 'text'
+
+/** What a check expects, before its expected text (if it has any). */
+function expectedLabel(s: CheckStep): string {
+  switch (s.match) {
+    case 'excludes':
+      return 'Doesn’t contain'
+    case 'equals':
+      return 'Is exactly'
+    case 'contains':
+      return 'Contains'
+    case 'attribute':
+      return `${s.attribute} is`
+    case 'count':
+      return `${s.expected} element${s.expected === '1' ? '' : 's'}`
+    case 'hidden':
+      return 'Hidden or gone'
+    default:
+      return s.match[0].toUpperCase() + s.match.slice(1)
+  }
+}
+
+/** What the page showed for a check. */
+function observedLabel(match: CheckMatch, actual: string): string {
+  if (actual === NOT_FOUND) return 'Not found'
+  if (match === 'attribute' && actual === NO_ATTRIBUTE) return 'No such attribute'
+  if (match === 'count') return `${actual} element${actual === '1' ? '' : 's'}`
+  if (isStateMatch(match) && match !== 'attribute') return actual ? actual[0].toUpperCase() + actual.slice(1) : 'Unreadable'
+  return `“${actual}”`
+}
+
+/** Whether a state check is met now, in the form's words. */
+function probeText(match: StateMatch, probe: { ok: boolean; actual: string } | null, error: string, expected: string, attribute: string): string {
+  if (error) return error
+  if (!probe) return 'Reading the page…'
+  if (probe.ok) return `Matches the page now: ${resultText(match, { ok: true, expected, actual: probe.actual }, { attribute }).replace(/^\w/, (c) => c.toLowerCase())}.`
+  return `Doesn’t match the page now: ${resultText(match, { ok: false, expected, actual: probe.actual }, { attribute }).replace(/^Expected/, 'expected')}. Add it anyway to record a failed criterion.`
+}
 
 export function RecordingView(props: {
   session: RecordStartRequest
@@ -305,7 +361,7 @@ function StepsCard(props: { title: string; steps: Step[]; note?: string; childre
 /** How a check or network check went, in one line. */
 function criterionText(s: Criterion): string {
   if (!s.result) return ''
-  return s.type === 'check' ? resultText(s.match, s.result, s.selector) : requestResultText(s, s.result)
+  return s.type === 'check' ? resultText(s.match, s.result, s) : requestResultText(s, s.result)
 }
 
 function capturedVars(steps: Step[]): Record<string, string> {
@@ -352,11 +408,68 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
   const [name, setName] = useState('')
   const [expected, setExpected] = useState('')
   const [match, setMatch] = useState<CheckMatch>('contains')
+  /** For a state check: the attribute it reads, and the selector (a count check may widen it). */
+  const [attribute, setAttribute] = useState('')
+  const [selector, setSelector] = useState('')
+  /** How the state check stands on the page now; null while it's being read. */
+  const [probe, setProbe] = useState<{ ok: boolean; actual: string } | null>(null)
+  const [probeError, setProbeError] = useState('')
   const [saving, setSaving] = useState(false)
   /** The network check being written, with the requests made since the last action to pick from. */
   const [requestForm, setRequestForm] = useState<RecentRequests | null>(null)
   const expectedRef = useRef<HTMLInputElement>(null)
   const vars = useMemo(() => capturedVars(steps), [steps])
+
+  // Reads a state check from the page as it's set up, so the form says whether it's met now.
+  const stateCheck = picked?.mode === 'check' && isStateMatch(match)
+  useEffect(() => {
+    setProbe(null)
+    setProbeError('')
+    // Nothing to read until there's a selector, and for an attribute check, an attribute to read.
+    if (!stateCheck || !selector.trim() || (match === 'attribute' && !attribute.trim())) return
+    let live = true
+    let timer: ReturnType<typeof setTimeout>
+    // Read again every second while the form is open, so the check is judged against the page as it is
+    // when it's added; a page mid-load can't be read, and is read again too.
+    const read = (): void => {
+      api
+        .invoke<{ ok: boolean; actual: string }>('record:probe', { selector, match, attribute: attribute.trim(), expected })
+        .then((r) => {
+          if (!live) return
+          setProbeError('')
+          setProbe((p) => (p?.ok === r.ok && p.actual === r.actual ? p : r))
+          timer = setTimeout(read, 1000)
+        })
+        .catch((err) => {
+          if (!live) return
+          setProbeError(errorText(err))
+          timer = setTimeout(read, 1000)
+        })
+    }
+    timer = setTimeout(read, 250)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [stateCheck, selector, match, attribute, expected])
+
+  const switchKind = (kind: CheckKind): void => {
+    if (!picked) return
+    setSelector(picked.el.selector)
+    if (kind === 'text') {
+      setMatch('contains')
+      setExpected(linkValues(picked.el.text, vars))
+    } else if (kind === 'attribute') {
+      const attrs = Object.entries(picked.el.attributes ?? {})
+      const [name, value] = attrs.find(([n]) => n !== 'class' && n !== 'style') ?? attrs[0] ?? ['', '']
+      setMatch('attribute')
+      setAttribute(name)
+      setExpected(linkValues(value, vars))
+    } else {
+      setMatch(kind === 'visibility' ? 'visible' : kind)
+      setExpected(kind === 'count' ? '1' : '')
+    }
+  }
 
   const pick = async (mode: 'capture' | 'check'): Promise<void> => {
     onError('')
@@ -369,6 +482,7 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
       else {
         setExpected(linkValues(el.text, vars))
         setMatch('contains')
+        setSelector(el.selector)
       }
       setPicked({ mode, el })
     } catch (err) {
@@ -380,11 +494,13 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
 
   const save = async (): Promise<void> => {
     if (!picked) return
-    const { selector, text, rect, fallbacks } = picked.el
+    const { text, rect, fallbacks } = picked.el
     const step: NewCheckStep =
       picked.mode === 'capture'
-        ? { type: 'capture', selector, name, value: text, rect, fallbacks }
-        : { type: 'check', selector, expected, match, actual: text, rect, fallbacks }
+        ? { type: 'capture', selector: picked.el.selector, name, value: text, rect, fallbacks }
+        : isStateMatch(match)
+          ? { type: 'check', selector, expected, match, attribute: match === 'attribute' ? attribute.trim() : undefined, actual: probe?.actual ?? '', rect, fallbacks }
+          : { type: 'check', selector: picked.el.selector, expected, match, actual: text, rect, fallbacks }
     setSaving(true)
     onError('')
     try {
@@ -404,6 +520,7 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
       const el = await api.invoke<PickedElement>('record:page-text')
       setExpected('')
       setMatch('excludes')
+      setSelector(el.selector)
       setPicked({ mode: 'check', el })
     } catch (err) {
       onError(errorText(err))
@@ -417,6 +534,7 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
       const el = await api.invoke<PickedElement>('record:page-url')
       setExpected(linkValues(urlPath(el.text), vars))
       setMatch('contains')
+      setSelector(el.selector)
       setPicked({ mode: 'check', el })
     } catch (err) {
       onError(errorText(err))
@@ -497,11 +615,48 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
     )
   } else if (picked?.mode === 'check') {
     const filled = fillTemplate(expected, vars)
-    const shown = picked.el.selector === PAGE_URL ? comparedUrl(picked.el.text, filled.text) : picked.el.text
-    const matches = !filled.missing.length && expected.trim() !== '' && textMatches(shown, filled.text, match)
     const names = Object.keys(vars)
     const whole = picked.el.selector === PAGE
     const url = picked.el.selector === PAGE_URL
+    const state = isStateMatch(match)
+    const kind = checkKind(match)
+    const matches = state
+      ? probe?.ok === true
+      : !filled.missing.length && expected.trim() !== '' && textMatches(url ? comparedUrl(picked.el.text, filled.text) : picked.el.text, filled.text, match as TextMatch)
+    /** Why a check on the element's state can't be read yet, if it can't. */
+    const unset = !state ? '' : !selector.trim() ? 'Enter a selector to count.' : match === 'attribute' && !attribute.trim() ? 'Name the attribute to check.' : ''
+    const ready = state ? !unset && probe !== null && !filled.missing.length && (match !== 'count' || /^\d+$/.test(expected.trim())) : !!expected.trim() && !filled.missing.length
+    const expectedInput = (label: string, placeholder?: string) => (
+      <Field label={label}>
+        <Input
+          ref={expectedRef}
+          autoFocus={kind === 'text'}
+          required={kind === 'text' || match === 'count'}
+          inputMode={match === 'count' ? 'numeric' : undefined}
+          className="bg-card font-mono"
+          value={expected}
+          onChange={(e) => setExpected(e.target.value)}
+          placeholder={placeholder}
+        />
+      </Field>
+    )
+    const select = (id: string, label: string, value: string, onChange: (v: string) => void, items: [string, string][]) => (
+      <Field label={label} htmlFor={id}>
+        <Select value={value} onValueChange={onChange}>
+          <SelectTrigger id={id} className="w-full bg-card">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {items.map(([v, l]) => (
+              <SelectItem key={v} value={v}>
+                {l}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
+    )
+    const attributes = Object.keys(picked.el.attributes ?? {})
     form = (
       <form className="flex flex-col gap-3 rounded-lg border bg-muted p-3" onSubmit={(e) => (e.preventDefault(), void save())}>
         <p className="text-muted-foreground">
@@ -518,47 +673,88 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
             </>
           )}
         </p>
-        <Field
-          label={
-            url
-              ? match === 'equals'
-                ? 'URL must be'
-                : 'URL must contain'
-              : whole
-                ? match === 'excludes'
-                  ? 'Page must not show'
-                  : 'Page must show'
-                : match === 'excludes'
-                  ? 'Must not show'
-                  : 'Must show'
-          }
-        >
-          <Input
-            ref={expectedRef}
-            autoFocus
-            required
-            className="bg-card font-mono"
-            value={expected}
-            onChange={(e) => setExpected(e.target.value)}
-            placeholder={match === 'excludes' ? 'Wrong email or password' : undefined}
-          />
-        </Field>
-        <Field label="Match" htmlFor="check-match">
-          <Select value={match} onValueChange={(v) => setMatch(v as CheckMatch)}>
-            <SelectTrigger id="check-match" className="w-full bg-card">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="contains">Contains</SelectItem>
-              {!whole && <SelectItem value="equals">Is exactly</SelectItem>}
-              {!url && <SelectItem value="excludes">Doesn’t contain</SelectItem>}
-            </SelectContent>
-          </Select>
-        </Field>
+        {!whole &&
+          !url &&
+          select('check-kind', 'Check', kind, (v) => switchKind(v as CheckKind), [
+            ['text', 'Text'],
+            ['visibility', 'Visibility'],
+            ['enabled', 'Enabled'],
+            ['attribute', 'Attribute'],
+            ['count', 'Count']
+          ])}
+        {kind === 'text' && (
+          <>
+            {expectedInput(
+              url
+                ? match === 'equals'
+                  ? 'URL must be'
+                  : 'URL must contain'
+                : whole
+                  ? match === 'excludes'
+                    ? 'Page must not show'
+                    : 'Page must show'
+                  : match === 'excludes'
+                    ? 'Must not show'
+                    : 'Must show',
+              match === 'excludes' ? 'Wrong email or password' : undefined
+            )}
+            {select('check-match', 'Match', match, (v) => setMatch(v as CheckMatch), [
+              ['contains', 'Contains'],
+              ...(whole ? [] : [['equals', 'Is exactly'] as [string, string]]),
+              ...(url ? [] : [['excludes', 'Doesn’t contain'] as [string, string]])
+            ])}
+          </>
+        )}
+        {kind === 'visibility' &&
+          select('check-state', 'Must be', match, (v) => setMatch(v as CheckMatch), [
+            ['visible', 'Visible'],
+            ['hidden', 'Hidden or gone']
+          ])}
+        {kind === 'enabled' &&
+          select('check-state', 'Must be', match, (v) => setMatch(v as CheckMatch), [
+            ['enabled', 'Enabled'],
+            ['disabled', 'Disabled']
+          ])}
+        {kind === 'attribute' && (
+          <>
+            <Field label="Attribute">
+              <Input
+                autoFocus
+                required
+                list="check-attributes"
+                className="bg-card font-mono"
+                value={attribute}
+                onChange={(e) => {
+                  setAttribute(e.target.value)
+                  const current = picked.el.attributes?.[e.target.value]
+                  if (current !== undefined) setExpected(linkValues(current, vars))
+                }}
+                placeholder="aria-expanded"
+              />
+              <datalist id="check-attributes">
+                {attributes.map((a) => (
+                  <option key={a} value={a} />
+                ))}
+              </datalist>
+            </Field>
+            {expectedInput('Must equal')}
+          </>
+        )}
+        {kind === 'count' && (
+          <>
+            <Field label="Elements matching" hint="A CSS selector. Widen it to count a list, such as .cart-item.">
+              <Input autoFocus required className="bg-card font-mono" value={selector} onChange={(e) => setSelector(e.target.value)} />
+            </Field>
+            {expectedInput('How many')}
+          </>
+        )}
         {match === 'excludes' && (
           <p className="text-xs text-muted-foreground">On replay, the text must stay away for 1.5 seconds, so an error that arrives late still fails the check.</p>
         )}
-        {names.length > 0 && (
+        {match === 'hidden' && (
+          <p className="text-xs text-muted-foreground">On replay, the element must stay hidden for 1.5 seconds, so one that appears late still fails the check.</p>
+        )}
+        {(kind === 'text' || kind === 'attribute') && names.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5" aria-label="Insert a captured value">
             <span className="text-xs text-muted-foreground">Insert:</span>
             {names.map((n) => (
@@ -574,20 +770,30 @@ function CheckTools({ steps, disabled, onError }: { steps: Step[]; disabled: boo
             ))}
           </div>
         )}
-        <p className={cn('text-[13px]', filled.missing.length || !matches ? 'text-destructive' : 'text-success')} aria-live="polite">
+        <p className={cn('text-[13px]', filled.missing.length || (ready && !matches) ? 'text-destructive' : ready ? 'text-success' : 'text-muted-foreground')} aria-live="polite">
           {filled.missing.length
             ? `Nothing is captured as ${filled.missing.map((n) => `{{${n}}}`).join(', ')}.`
-            : matches
-              ? `Matches the page now${filled.text !== expected.trim() ? ` (“${filled.text}”)` : ''}.`
-              : match === 'excludes'
-                ? `The page shows this now. Add it anyway to record a failed criterion.`
-                : `Doesn’t match the page now${filled.text !== expected.trim() ? ` (expects “${filled.text}”)` : ''}. Add it anyway to record a failed criterion.`}
+            : state
+              ? unset ||
+                probeText(
+                  match as StateMatch,
+                  probe,
+                  probeError,
+                  // a count as it's saved: 03 is 3
+                  match === 'count' && /^\d+$/.test(filled.text.trim()) ? String(Number(filled.text.trim())) : filled.text,
+                  attribute.trim()
+                )
+              : matches
+                ? `Matches the page now${filled.text !== expected.trim() ? ` (“${filled.text}”)` : ''}.`
+                : match === 'excludes'
+                  ? `The page shows this now. Add it anyway to record a failed criterion.`
+                  : `Doesn’t match the page now${filled.text !== expected.trim() ? ` (expects “${filled.text}”)` : ''}. Add it anyway to record a failed criterion.`}
         </p>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" size="sm" onClick={() => setPicked(null)}>
             Back
           </Button>
-          <Button type="submit" size="sm" disabled={saving || !expected.trim() || filled.missing.length > 0}>
+          <Button type="submit" size="sm" disabled={saving || !ready}>
             Add check
           </Button>
         </div>
@@ -815,7 +1021,7 @@ function Judge(props: {
                       <dt className="font-sans text-muted-foreground">Expected</dt>
                       {s.type === 'check' ? (
                         <dd>
-                          {s.match === 'excludes' ? 'Doesn’t contain' : s.match === 'equals' ? 'Is exactly' : 'Contains'} “<Tokens text={s.expected} />”
+                          {expectedLabel(s)} {(s.match === 'attribute' || !isStateMatch(s.match)) && <>“<Tokens text={s.expected} />”</>}
                           {s.result && s.result.expected !== s.expected && ` → “${s.result.expected}”`}
                         </dd>
                       ) : (
@@ -824,7 +1030,7 @@ function Judge(props: {
                       {s.result && (
                         <>
                           <dt className="font-sans text-muted-foreground">Observed</dt>
-                          <dd>{s.type === 'check' ? `“${s.result.actual}”` : requestResultText(s, s.result)}</dd>
+                          <dd>{s.type === 'check' ? observedLabel(s.match, s.result.actual) : requestResultText(s, s.result)}</dd>
                         </>
                       )}
                     </dl>

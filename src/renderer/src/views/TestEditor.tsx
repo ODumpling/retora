@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
-import { PAGE, PAGE_URL, referencedNames } from '../../../shared/checks'
+import { isStateMatch, PAGE, PAGE_URL, referencedNames } from '../../../shared/checks'
 import { stepWaitMs } from '../../../shared/steps'
 import type { BrowserKind, CheckMatch, Step, TestCase, TestEdit } from '../../../shared/types'
 import { api, errorText } from '@/lib/app'
@@ -338,25 +338,50 @@ function StepFields({ first, step, onChange }: { first: boolean; step: Step; onC
           {selector}
         </>
       )
-    case 'check':
+    case 'check': {
+      const state = isStateMatch(step.match)
+      const setMatch = (v: CheckMatch): void => {
+        if (!isStateMatch(v)) return onChange({ match: v, ...(state ? { expected: '' } : {}), attribute: undefined })
+        const expected = v === 'count' ? (/^\d+$/.test(step.expected) ? step.expected : '1') : v === 'attribute' ? (step.match === 'attribute' ? step.expected : '') : ''
+        onChange({ match: v, expected, attribute: v === 'attribute' ? (step.attribute ?? '') : undefined })
+      }
       return row(
         <>
           {selector}
-          <Field label="Match" htmlFor={matchId} className="flex-none">
-            <Select value={step.match} onValueChange={(v) => onChange({ match: v as CheckMatch })}>
-              <SelectTrigger id={matchId} className="w-40">
+          <Field label="Check" htmlFor={matchId} className="flex-none">
+            <Select value={step.match} onValueChange={(v) => setMatch(v as CheckMatch)}>
+              <SelectTrigger id={matchId} className="w-44">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="contains">Contains</SelectItem>
                 <SelectItem value="equals">Is exactly</SelectItem>
                 <SelectItem value="excludes">Doesn’t contain</SelectItem>
+                {/* The URL has no state; its selector isn't an element's. */}
+                {step.selector !== PAGE_URL && (
+                  <>
+                    <SelectItem value="visible">Is visible</SelectItem>
+                    <SelectItem value="hidden">Is hidden or gone</SelectItem>
+                    <SelectItem value="enabled">Is enabled</SelectItem>
+                    <SelectItem value="disabled">Is disabled</SelectItem>
+                    <SelectItem value="attribute">Attribute equals</SelectItem>
+                    <SelectItem value="count">Number of elements</SelectItem>
+                  </>
+                )}
               </SelectContent>
             </Select>
           </Field>
-          {field(step.selector === PAGE_URL ? 'Expected URL' : 'Expected text', step.expected, 'expected')}
+          {!state && field(step.selector === PAGE_URL ? 'Expected URL' : 'Expected text', step.expected, 'expected')}
+          {step.match === 'attribute' && (
+            <>
+              {field('Attribute', step.attribute ?? '', 'attribute')}
+              {field('Value', step.expected, 'expected')}
+            </>
+          )}
+          {step.match === 'count' && field('How many', step.expected, 'expected', { type: 'number' })}
         </>
       )
+    }
     case 'request':
       return (
         <div className="grid grid-cols-[110px_1fr_90px_auto] items-end gap-3">

@@ -16,7 +16,7 @@ const testCase = (steps: Unstamped[], over: Partial<TestCase> = {}): TestCase =>
   name: 'Buy mug',
   startUrl: steps[0].type === 'navigate' ? steps[0].url : '',
   browser: 'chrome',
-  steps: steps.map((s) => ({ ...s, at: 0 }) as Step),
+  steps: steps.map((s) => ({ ...s }) as Step),
   capture: { network: false, database: null },
   createdAt: 0,
   ...over
@@ -119,6 +119,21 @@ describe('exported scripts', () => {
     const dotnet = exportScript(slow, 'dotnet')
     expect(dotnet).toContain('Step(2, "Click (#go)", 30000);')
     expect(dotnet).toContain('Step(4, "Click (#next)");')
+  })
+
+  it.each(LANGS)('checks an element’s state in the %s script', (lang) => {
+    const script = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'capture', selector: '#id', name: 'id', value: '7' },
+        { type: 'check', selector: '#next', match: 'attribute', attribute: 'href', expected: '/item/{{id}}' }
+      ]),
+      lang
+    )
+    expect(script).toMatch(/[cC]heck_?[sS]tate\("#next", "attribute", "href", "\/item\/" \+ values\["id"\]\)/)
+    expect(script).toContain('document.querySelectorAll(selector)')
+    // the page code keeps its regex escapes, as the script's string literal holds them as written
+    expect(script).toContain(String.raw`const norm = (v) => v.replace(/\s+/g, ' ').trim();`)
   })
 
   it('lists the suite’s environments in the header', () => {
@@ -265,6 +280,29 @@ describe('exported Node.js script', () => {
     const fail = await run(await save(logIn(201)), ['--base-url', site.url])
     expect(fail.code).toBe(1)
     expect(fail.err).toContain(`Failed at step 4: Expected 201, but POST ${site.url}api/login returned 200.`)
+  })
+
+  it('checks an element’s state, waiting for the page', async () => {
+    const basket = (steps: Unstamped[]): TestCase => testCase([{ type: 'navigate', url: site.url + 'state' }, ...steps], { name: 'Basket' })
+    const file = await save(
+      basket([
+        { type: 'check', selector: '#toast', match: 'visible', expected: '' },
+        { type: 'check', selector: '#spinner', match: 'hidden', expected: '' },
+        { type: 'check', selector: '#save', match: 'enabled', expected: '' },
+        { type: 'check', selector: '#next', match: 'attribute', attribute: 'href', expected: '/page/2' },
+        { type: 'check', selector: '.item', match: 'count', expected: '3' }
+      ])
+    )
+    const r = await run(file, [])
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('  5. Check #next has href “/page/2”')
+    expect(r.out).toContain('Passed: Basket (5 of 5 checks met)')
+
+    const failing = await save(basket([{ type: 'check', selector: '.item', match: 'count', expected: '4' }]))
+    const f = await run(failing, [])
+    expect(f.code).toBe(1)
+    expect(f.err).toContain('Failed at step 2: Expected .item to match 4 elements, but it matched 3.')
   })
 
   it('rejects unknown options', async () => {

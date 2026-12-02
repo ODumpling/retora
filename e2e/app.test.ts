@@ -256,6 +256,76 @@ it('checks a request picked from the ones the page made, or written by hand, and
   await row.locator(`.error:has-text("Failed at step 3: Expected 204, but GET ${site.url}api/stock returned 200.")`).waitFor()
 })
 
+it('checks an element’s visibility, enabled state, attribute and count, and edits one', async () => {
+  await newRecording('Basket state', site.url + 'state')
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#toast', { state: 'visible' })
+  /** Picks an element to check and chooses what to check about it. */
+  const checkOn = async (selector: string, kind: string): Promise<void> => {
+    await ui.getByRole('button', { name: 'Add a check' }).click()
+    await browserWin.waitForSelector('[data-retora-pick]', { state: 'attached' })
+    await browserWin.click(selector)
+    await ui.getByLabel('Check', { exact: true }).click()
+    await ui.getByRole('option', { name: kind, exact: true }).click()
+    await ui.getByRole('listbox').waitFor({ state: 'detached' })
+  }
+  const add = async (n: number, met = true): Promise<void> => {
+    await ui.getByRole('button', { name: 'Add check' }).click()
+    await ui.waitForSelector(`.steps li.${met ? 'met' : 'unmet'}:nth-child(${n})`)
+  }
+
+  await checkOn('#toast', 'Visibility')
+  await ui.waitForSelector('text=Matches the page now: is visible.')
+  await add(2)
+  await checkOn('#save', 'Enabled')
+  await ui.getByLabel('Must be').click()
+  await ui.getByRole('option', { name: 'Disabled' }).click()
+  await ui.getByRole('listbox').waitFor({ state: 'detached' })
+  await ui.waitForSelector('text=Doesn’t match the page now: expected disabled, the element was enabled. Add it anyway to record a failed criterion.')
+  await ui.getByLabel('Must be').click()
+  await ui.getByRole('option', { name: 'Enabled' }).click()
+  await ui.waitForSelector('text=Matches the page now: is enabled.')
+  await add(3)
+  // offered the element's attributes; picking one fills in its value
+  await checkOn('#next', 'Attribute')
+  expect(await ui.getByLabel('Attribute', { exact: true }).inputValue()).toBe('id')
+  await ui.getByLabel('Attribute', { exact: true }).fill('href')
+  expect(await ui.getByLabel('Must equal').inputValue()).toBe('/page/2')
+  await ui.waitForSelector('text=Matches the page now: href is “/page/2”.')
+  if (shots) await ui.screenshot({ path: join(shots, '8e-attribute-check.png') })
+  await add(4)
+  // a count widens the picked element's selector to the list
+  await checkOn('.item', 'Count')
+  await ui.getByLabel('Elements matching').fill('.item')
+  await ui.getByLabel('How many').fill('3')
+  await ui.waitForSelector('text=Matches the page now: matches 3 elements.')
+  if (shots) await ui.screenshot({ path: join(shots, '8f-count-check.png') })
+  await add(5)
+  expect(await ui.locator('.steps .desc').allTextContents()).toEqual([
+    `Go to ${site.url}state`,
+    'Check [data-qa="toast"] is visible',
+    'Check [data-qa="save"] is enabled',
+    'Check #next has href “/page/2”',
+    'Check .item matches 3 elements'
+  ])
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Basket state' })
+  // On replay the page starts unsettled; each check waits for it.
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed · 4 of 4 checks met")').waitFor()
+
+  // the editor changes how many elements the count expects; the replay then fails at it
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const check = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') }).getByRole('group', { name: 'Step 5' })
+  expect(await check.getByLabel('How many').inputValue()).toBe('3')
+  await check.getByLabel('How many').fill('4')
+  if (shots) await ui.screenshot({ path: join(shots, '8g-count-edit.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.error:has-text("Failed at step 5: Expected .item to match 4 elements, but it matched 3.")').waitFor()
+})
+
 it('offers only failing verdicts when a check is not met, and can save the test anyway', async () => {
   await newRecording('Mug page has no errors', site.url + 'shop')
   const { page: browserWin } = await startRecording()

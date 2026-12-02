@@ -129,6 +129,22 @@ document.getElementById('next-1').addEventListener('click', () => setTimeout(() 
 }, 600));
 </script>`
 
+// Settles 800 ms after loading, so checks on its state have to wait for it.
+const STATE = `<!doctype html><h1>Basket</h1>
+<button id="save" data-qa="save" disabled>Save</button>
+<a id="next" href="/page/2" title="Next  sales">Next</a>
+<ul id="items"><li class="item">Eggs</li><li class="item">Milk</li></ul>
+<p id="toast" data-qa="toast" hidden>Saved</p>
+<p id="spinner">Loading…</p>
+<script>
+setTimeout(() => {
+  document.getElementById('save').disabled = false;
+  document.getElementById('spinner').remove();
+  document.getElementById('toast').hidden = false;
+  document.getElementById('items').insertAdjacentHTML('beforeend', '<li class="item">Bread</li>');
+}, 800);
+</script>`
+
 /**
  * Small site for recording tests. Records each submitted order and each /slow button click.
  * /shop sells an item at `price`; /checkout shows `checkoutTotal`, or the price when it's unset.
@@ -203,6 +219,10 @@ export async function startFixture(): Promise<{
     if (req.url === '/basket' || req.url === '/noisy') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(req.url === '/basket' ? BASKET : NOISY)
+    }
+    if (req.url === '/state') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      return res.end(STATE)
     }
     if (req.url === '/slow' || req.url === '/hover') {
       res.writeHead(200, { 'content-type': 'text/html' })

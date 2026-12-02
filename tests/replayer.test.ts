@@ -120,3 +120,71 @@ describe('backup locators', () => {
     expect(found).toEqual([backup])
   })
 })
+
+/** A page whose every read of a state check gives `now`, as the in-page judge would. */
+function stateStub(now: () => { ok: boolean; actual: string; failure: string }): CdpSession {
+  return {
+    send: async (method: string): Promise<any> => (method === 'Runtime.evaluate' ? { result: { value: now() } } : {}),
+    on: () => undefined
+  } as unknown as CdpSession
+}
+
+describe('checks on an element’s state', () => {
+  it('retries a state check that wasn’t met, and passes when the retry meets it', async () => {
+    let met = false
+    const retried: string[] = []
+    await replay(
+      stateStub(() => (met ? { ok: true, actual: 'enabled', failure: '' } : { ok: false, actual: 'disabled', failure: 'Expected #save to be enabled, but it was disabled.' })),
+      [{ type: 'check', selector: '#save', match: 'enabled', expected: '', waitMs: 300, at: 0 }],
+      {
+        retryFailedSteps: true,
+        onRetry: (_, error) => {
+          retried.push(error)
+          met = true
+        }
+      }
+    )
+    expect(retried).toEqual(['Expected #save to be enabled, but it was disabled.'])
+  })
+
+  it('doesn’t retry a hidden check that saw the element showing', async () => {
+    const retried: number[] = []
+    await expect(
+      replay(
+        stateStub(() => ({ ok: false, actual: 'visible', failure: 'Expected #toast to be hidden, but it was visible.' })),
+        [{ type: 'check', selector: '#toast', match: 'hidden', expected: '', waitMs: 300, at: 0 }],
+        { retryFailedSteps: true, onRetry: (i) => retried.push(i) }
+      )
+    ).rejects.toThrow('Expected #toast to be hidden, but it was visible.')
+    expect(retried).toEqual([])
+  })
+
+  it('passes a hidden check only once the element has stayed hidden', async () => {
+    const start = Date.now()
+    // Shows until 400 ms, then hidden for good.
+    await replay(
+      stateStub(() => (Date.now() - start < 400 ? { ok: false, actual: 'visible', failure: 'shown' } : { ok: true, actual: 'hidden', failure: '' })),
+      [{ type: 'check', selector: '#toast', match: 'hidden', expected: '', waitMs: 3000, at: 0 }]
+    )
+    expect(Date.now() - start).toBeGreaterThanOrEqual(400 + 1500)
+  })
+
+  it('says when a hidden check’s wait is too short for the element to stay hidden', async () => {
+    await expect(
+      replay(stateStub(() => ({ ok: true, actual: 'hidden', failure: '' })), [{ type: 'check', selector: '#toast', match: 'hidden', expected: '', waitMs: 500, at: 0 }])
+    ).rejects.toThrow('Expected #toast to stay hidden for 1.5 seconds, but the check’s wait ran out first.')
+  })
+
+  it('says when the page couldn’t be read', async () => {
+    const page = {
+      send: async (method: string): Promise<any> => {
+        if (method === 'Runtime.evaluate') throw new Error('Execution context was destroyed.')
+        return {}
+      },
+      on: () => undefined
+    } as unknown as CdpSession
+    await expect(replay(page, [{ type: 'check', selector: '#save', match: 'visible', expected: '', waitMs: 300, at: 0 }])).rejects.toThrow(
+      'Couldn’t check #save: the page didn’t settle, or the selector isn’t valid CSS.'
+    )
+  })
+})

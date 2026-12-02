@@ -1,4 +1,4 @@
-import { PAGE_URL, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
+import { isStateMatch, PAGE_URL, STATE_PROBE, TEXT_OF_SOURCE, URL_ORIGIN } from '../shared/checks'
 import { isCriterion } from '../shared/requests'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep } from '../shared/steps'
 import { startsWithOrigin } from './urls'
@@ -60,6 +60,8 @@ type Op =
   | { kind: 'select'; selector: string; value: string }
   | { kind: 'capture'; selector: string; name: string }
   | { kind: 'check'; selector: string; match: string; expected: Part[] }
+  /** A check on an element's state: visible, hidden, enabled, disabled, an attribute's value, or a count. */
+  | { kind: 'check_state'; selector: string; match: string; attribute: string; expected: Part[] }
   /** `onSite`: `url` is a path on the site under test, so --base-url moves it. */
   | { kind: 'request'; method: string; url: string; onSite: boolean; status: number }
 
@@ -137,6 +139,9 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
       case 'capture':
         return { kind: 'capture', selector: step.selector, name: step.name }
       case 'check': {
+        if (isStateMatch(step.match)) {
+          return { kind: 'check_state', selector: step.selector, match: step.match, attribute: step.attribute ?? '', expected: parts(step.expected) }
+        }
         // A URL check expecting a page of the recorded site follows --base-url, like navigation does.
         const expected =
           step.selector === PAGE_URL && site !== null && startsWithOrigin(step.expected, site)
@@ -300,6 +305,8 @@ function body(
         return `${l.values(op.name)} = ${l.await}${l.fn('capture')}(${lit(op.selector)}, ${lit(op.name)})`
       case 'check':
         return `${l.await}${l.fn('check')}(${lit(op.selector)}, ${lit(op.match)}, ${expr(op.expected)})`
+      case 'check_state':
+        return `${l.await}${l.fn('check_state')}(${lit(op.selector)}, ${lit(op.match)}, ${lit(op.attribute)}, ${expr(op.expected)})`
       case 'request':
         return `${l.await}${l.fn('check_request')}(${lit(op.method)}, ${op.onSite ? `${l.fn('site')}(${lit(op.url)})` : lit(op.url)}, ${op.status})`
     }
@@ -347,6 +354,8 @@ const CHECK_TIMEOUT = ${ms(DEFAULT_CHECK_WAIT_MS)} // how long a check waits for
 const EXCLUDES_QUIET = 1_500 // how long unwanted text must stay away
 /** Reads what an element shows: a field's value, a select's chosen option, or its text; for '@url', the page's URL. */
 const TEXT_OF = ${TEXT_OF}
+/** How a check on an element's state stands now: { ok, actual, failure }. The same code Retora's replay runs. */
+const STATE_PROBE = ${STATE_PROBE}
 const URL_ORIGIN = new RegExp(${lit(URL_ORIGIN)}, 'i')
 
 const options = parseArgs(process.argv.slice(2))
@@ -533,6 +542,29 @@ function urlMatches(pattern, url) {
   if (pattern.startsWith('/')) target = target.replace(/^[a-z][a-z\\d+.-]*:\\/\\/[^/?]*/i, '') || '/'
   const glob = pattern.split('*').map((s) => s.replace(/[.*+?^{}$()|[\\]\\\\]/g, '\\\\$&')).join('.*')
   return new RegExp('^' + glob + '$').test(target)
+}
+
+/**
+ * Waits for a check on an element's state to be met: visible, hidden, enabled, disabled, an attribute's value,
+ * or a number of elements. A 'hidden' check passes once the element has stayed hidden or gone for EXCLUDES_QUIET.
+ */
+async function checkState(selector, match, attribute, expected) {
+  const deadline = Date.now() + checkTimeout
+  let last
+  let quietSince
+  for (;;) {
+    const now = await page.evaluate(STATE_PROBE, { selector, match, attribute, expected }).catch(() => undefined)
+    if (now?.ok) {
+      if (match !== 'hidden') return void checksMet++
+      quietSince ??= Date.now()
+      if (Date.now() - quietSince >= EXCLUDES_QUIET) return void checksMet++
+    } else if (now) {
+      quietSince = undefined
+      last = now
+    }
+    if (Date.now() >= deadline) throw new Error(last?.failure ?? \`Couldn’t check \${selector}: the page didn’t settle, or the selector isn’t valid CSS.\`)
+    await page.waitForTimeout(100)
+  }
 }
 
 /** What the element shows, null if it's missing, undefined if the page is between documents. */
@@ -955,6 +987,39 @@ def url_matches(pattern, url):
 
 TEXT_OF = """${TEXT_OF}"""
 URL_ORIGIN = ${lit(URL_ORIGIN)}
+# How a check on an element's state stands now: { ok, actual, failure }. The same code Retora's replay runs.
+STATE_PROBE = r"""${STATE_PROBE}"""
+
+
+def check_state(selector, match, attribute, expected):
+    """
+    Waits for a check on an element's state to be met: visible, hidden, enabled, disabled, an attribute's value,
+    or a number of elements. A 'hidden' check passes once the element has stayed hidden or gone for EXCLUDES_QUIET.
+    """
+    global checks_met
+    deadline = time.monotonic() + check_timeout
+    last = None
+    quiet_since = None
+    while True:
+        try:
+            now = page.evaluate(STATE_PROBE, {"selector": selector, "match": match, "attribute": attribute, "expected": expected})
+        except PlaywrightError:
+            now = None
+        if now and now["ok"]:
+            if match != "hidden":
+                checks_met += 1
+                return
+            if quiet_since is None:
+                quiet_since = time.monotonic()
+            if time.monotonic() - quiet_since >= EXCLUDES_QUIET:
+                checks_met += 1
+                return
+        elif now:
+            quiet_since = None
+            last = now
+        if time.monotonic() >= deadline:
+            raise RuntimeError(last["failure"] if last else f"Couldn’t check {selector}: the page didn’t settle, or the selector isn’t valid CSS.")
+        page.wait_for_timeout(100)
 
 BETWEEN_PAGES = object()
 
@@ -1058,6 +1123,7 @@ function dotnetScript(p: Plan, recordedIn: string): string {
 ${comment(headerLines(p, 'dotnet', recordedIn), '//')}
 
 using System.Diagnostics;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 
@@ -1073,6 +1139,10 @@ const string TextOf = """
     ${TEXT_OF.split('\n').join('\n    ')}
     """;
 const string UrlOrigin = ${lit(URL_ORIGIN)};
+// How a check on an element's state stands now: { ok, actual, failure }. The same code Retora's replay runs.
+const string StateProbe = """
+    ${STATE_PROBE.split('\n').join('\n    ')}
+    """;
 // Environment variables holding typed passwords.
 var secretFields = new Dictionary<string, string>
 {${p.secrets.map((s) => `\n    [${lit(s.env)}] = ${lit(s.field)},`).join('')}${p.secrets.length ? '\n' : ''}};
@@ -1345,6 +1415,51 @@ async Task Check(string selector, string match, string expected)
         if (clock.ElapsedMilliseconds >= checkTimeout)
         {
             throw new Exception(CheckFailure(selector, match, expected, Excerpt(last ?? "", expected, match)));
+        }
+        await page.WaitForTimeoutAsync(100);
+    }
+}
+
+// Waits for a check on an element's state to be met: visible, hidden, enabled, disabled, an attribute's value,
+// or a number of elements. A "hidden" check passes once the element has stayed hidden or gone for ExcludesQuiet.
+async Task CheckState(string selector, string match, string attribute, string expected)
+{
+    var clock = Stopwatch.StartNew();
+    string? failure = null;
+    long? quietSince = null;
+    while (true)
+    {
+        JsonElement? now = null;
+        try
+        {
+            now = await page.EvaluateAsync<JsonElement>(StateProbe, new { selector, match, attribute, expected });
+        }
+        catch (PlaywrightException)
+        {
+            // the page is between documents
+        }
+        if (now is JsonElement met && met.GetProperty("ok").GetBoolean())
+        {
+            if (match != "hidden")
+            {
+                checksMet++;
+                return;
+            }
+            quietSince ??= clock.ElapsedMilliseconds;
+            if (clock.ElapsedMilliseconds - quietSince.Value >= ExcludesQuiet)
+            {
+                checksMet++;
+                return;
+            }
+        }
+        else if (now is JsonElement unmet)
+        {
+            quietSince = null;
+            failure = unmet.GetProperty("failure").GetString();
+        }
+        if (clock.ElapsedMilliseconds >= checkTimeout)
+        {
+            throw new Exception(failure ?? $"Couldn’t check {selector}: the page didn’t settle, or the selector isn’t valid CSS.");
         }
         await page.WaitForTimeoutAsync(100);
     }

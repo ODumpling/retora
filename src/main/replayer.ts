@@ -3,8 +3,12 @@ import {
   ELEMENT_TEXT_SOURCE,
   excerpt,
   fillTemplate,
+  isStateMatch,
   normalizeText,
+  NOT_FOUND,
   PAGE_URL,
+  STATE_OF_SOURCE,
+  STATE_PROBE,
   targetName,
   TEXT_OF_SOURCE,
   textMatches,
@@ -12,7 +16,7 @@ import {
 } from '../shared/checks'
 import { DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS } from '../shared/steps'
 import { isCriterion, judgeRequest, requestResultText, type RequestStep } from '../shared/requests'
-import type { CheckResult, ConsoleError, Locator, RequestResult, Step } from '../shared/types'
+import type { CheckResult, ConsoleError, Locator, RequestResult, Step, TextMatch } from '../shared/types'
 import { evaluate, type CdpSession } from './cdp'
 import { consoleFailure } from './console'
 import { findExpression, type Control } from './locatorKit'
@@ -94,6 +98,12 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       })
       vars[step.name] = value
       opts.onOutcome?.(i, { value })
+      return
+    }
+    if (step.type === 'check' && isStateMatch(step.match)) {
+      const { result, failure, definite } = await runStateCheck(session, step, vars, step.waitMs ?? defaultCheckTimeoutMs, found)
+      opts.onOutcome?.(i, { result })
+      if (!result.ok) throw definite ? new Definite(failure) : new Error(failure)
       return
     }
     if (step.type === 'check') {
@@ -238,7 +248,7 @@ export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeo
   const result = (ok: boolean, actual: string | undefined): CheckResult => ({
     ok,
     expected,
-    actual: excerpt(actual ?? '', expected, step.match)
+    actual: excerpt(actual ?? '', expected, step.match as TextMatch)
   })
   const deadline = Date.now() + timeoutMs
   // An `excludes` check leaves room after the grace period to watch an element a backup finds for EXCLUDES_QUIET_MS.
@@ -269,11 +279,110 @@ export async function runCheck(s: CdpSession, step: CheckStep, vars: Vars, timeo
         }
       } else if (text !== null) {
         last = text
-        if (textMatches(text, expected, step.match)) return result(true, text)
+        if (textMatches(text, expected, step.match as TextMatch)) return result(true, text)
       }
     }
     if (Date.now() >= deadline && t.tried) return result(false, last)
     await sleep(100)
+  }
+}
+
+/** How a state check stood at one reading; `via`: the backup that found the element, if one did. */
+interface StateNow {
+  ok: boolean
+  actual: string
+  failure: string
+  via?: number
+}
+
+/**
+ * Waits up to `timeoutMs` for a check on an element's state to be met; the page may still be updating. The element
+ * is found as a text check's is, by its selector and then its backups; a `count` check counts what its selector
+ * matches, without backups. A `hidden` check passes once the element has stayed hidden or gone for EXCLUDES_QUIET_MS,
+ * as an `excludes` check does, so an element that appears a moment late still fails it.
+ * Returns how it went and, for an unmet check, why in a sentence; `definite` when a retry can't change that.
+ */
+export async function runStateCheck(
+  s: CdpSession,
+  step: CheckStep,
+  vars: Vars,
+  timeoutMs: number,
+  found?: Found
+): Promise<{ result: CheckResult; failure: string; definite: boolean }> {
+  const { text: expected, missing } = fillTemplate(step.expected, vars)
+  if (missing.length) throw new Definite(`No value was captured as ${missing.map((n) => `{{${n}}}`).join(', ')} before this check.`)
+  const args = { match: step.match, attribute: step.attribute ?? '', expected }
+  const count = step.match === 'count'
+  const hidden = step.match === 'hidden'
+  // A `hidden` check leaves room after the grace period to watch an element a backup finds for EXCLUDES_QUIET_MS.
+  const grace = hidden ? Math.max(0, Math.min(BACKUP_GRACE_MS, (timeoutMs - EXCLUDES_QUIET_MS) / 2)) : undefined
+  const t = target(count ? { selector: step.selector } : step, timeoutMs, undefined, grace)
+  const expr = (t: Target): string =>
+    count
+      ? `(${STATE_PROBE})(${JSON.stringify({ ...args, selector: t.selector })})`
+      : `(() => {
+    const found = ${lookup(t)};
+    return { ...(${STATE_OF_SOURCE})(found ? found.el : null, ${JSON.stringify({ ...args, target: targetName(step.selector) })}), via: found ? found.via : undefined };
+  })()`
+  const done = (now: StateNow): { result: CheckResult; failure: string; definite: boolean } => ({
+    result: { ok: now.ok, expected, actual: now.actual },
+    failure: now.ok ? '' : now.failure,
+    // An element that showed was really there, even if a retry would no longer see it.
+    definite: hidden && !now.ok && now.actual === 'visible'
+  })
+  const deadline = Date.now() + timeoutMs
+  let last: StateNow | undefined
+  let quietSince: number | undefined
+  let source: number | undefined // what found the element once a backup has: the backup's index, or -1 for the selector
+  for (;;) {
+    const now = await evaluateLookup<StateNow>(s, t, expr).catch(() => undefined) // undefined mid-navigation
+    if (now) {
+      const seen = now.actual !== NOT_FOUND
+      if (seen && !count) found?.(now.via)
+      if (hidden) {
+        // Watching one element doesn't count as watching another found another way, nor does time the selector found nothing.
+        const from = now.via ?? -1
+        if (seen && (now.via !== undefined || source !== undefined) && from !== source) {
+          source = from
+          quietSince = undefined
+        }
+        if (now.ok) {
+          quietSince ??= Date.now()
+          // A missing element passes only once its backups have been looked for too.
+          if (Date.now() - quietSince >= EXCLUDES_QUIET_MS && (seen || t.tried)) return done(now)
+        } else {
+          quietSince = undefined
+          last = now
+        }
+      } else if (now.ok) {
+        return done(now)
+      } else {
+        last = now
+      }
+    }
+    if (Date.now() >= deadline && t.tried) {
+      const target = targetName(step.selector)
+      // Hidden, but not yet for the whole quiet time: the step's wait is shorter than it.
+      if (hidden && quietSince !== undefined && now?.ok) {
+        return done({ ok: false, actual: now.actual, failure: `Expected ${target} to stay hidden for ${EXCLUDES_QUIET_MS / 1000} seconds, but the check’s wait ran out first.` })
+      }
+      return done(last ?? { ok: false, actual: '', failure: `Couldn’t check ${target}: the page didn’t settle, or the selector isn’t valid CSS.` })
+    }
+    await sleep(100)
+  }
+}
+
+/** How a state check stands now, by its selector alone, as recording shows it; undefined while the page is between documents or the selector is invalid. */
+export async function probeState(
+  s: CdpSession,
+  check: { selector: string; match: string; attribute?: string; expected: string }
+): Promise<{ ok: boolean; actual: string } | undefined> {
+  const args = { selector: check.selector, match: check.match, attribute: check.attribute ?? '', expected: check.expected }
+  try {
+    const { ok, actual } = await evaluate<StateNow>(s, `(${STATE_PROBE})(${JSON.stringify(args)})`)
+    return { ok, actual }
+  } catch {
+    return undefined
   }
 }
 
@@ -290,7 +399,7 @@ export async function runRequestCheck(log: RequestLog, step: RequestStep, from: 
 export function checkFailure(step: CheckStep, r: CheckResult): string {
   const target = targetName(step.selector)
   if (step.selector === PAGE_URL) {
-    const how = { contains: 'to contain', equals: 'to be', excludes: 'not to contain' }[step.match]
+    const how = { contains: 'to contain', equals: 'to be', excludes: 'not to contain' }[step.match as TextMatch]
     return `Expected the URL ${how} “${r.expected}”, but it was “${r.actual}”.`
   }
   if (step.match === 'excludes') return `Expected ${target} not to show “${r.expected}”, but it showed “${r.actual}”.`

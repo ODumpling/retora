@@ -582,6 +582,95 @@ describe('record → judge → replay in Chrome', () => {
     expect(html).toContain(`Expected 200, but POST ${site.url}api/login returned 401`)
   })
 
+  it('checks an element’s visibility, enabled state, attribute and count, waiting for the page', async () => {
+    const c = controller()
+    await c.startRecording({ name: 'Basket', startUrl: site.url + 'state', browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#toast', { state: 'visible' })
+    const picked = await pick(c, 'check', '#next')
+    expect(picked.attributes).toEqual({ id: 'next', href: '/page/2', title: 'Next  sales' })
+    // Whitespace collapses as in text checks, and nothing else changes: an “s” is kept.
+    expect(await c.probeCheck({ selector: '#next', match: 'attribute', attribute: 'title', expected: 'Next sales' })).toEqual({ ok: true, actual: 'Next sales' })
+    // judged as addStep saves it: 03 is 3
+    expect(await c.probeCheck({ selector: '.item', match: 'count', expected: '03' })).toEqual({ ok: true, actual: '3' })
+    const checks = [
+      { selector: '#toast', match: 'visible', expected: '' },
+      { selector: '#spinner', match: 'hidden', expected: '' },
+      { selector: '#save', match: 'enabled', expected: '' },
+      { selector: '#next', match: 'attribute', attribute: 'href', expected: '/page/2' },
+      { selector: '.item', match: 'count', expected: '3' }
+    ] as const
+    for (const check of checks) {
+      const now = await c.probeCheck(check)
+      expect(now.ok).toBe(true)
+      c.addStep({ type: 'check', ...check, actual: now.actual })
+    }
+    // judged against what the page showed: the button is enabled now, so a disabled check isn't met
+    const disabled = await c.probeCheck({ selector: '#save', match: 'disabled', expected: '' })
+    expect(disabled).toEqual({ ok: false, actual: 'enabled' })
+    expect(c.addStep({ type: 'check', selector: '#save', match: 'disabled', expected: '', actual: disabled.actual })).toMatchObject({
+      result: { ok: false, expected: '', actual: 'enabled' }
+    })
+    c.removeStep(6)
+    expect(() => c.addStep({ type: 'check', selector: '.item', match: 'count', expected: 'three', actual: '3' })).toThrow('whole number')
+    expect(() => c.addStep({ type: 'check', selector: '#next', match: 'attribute', expected: 'x', actual: '' })).toThrow('Name the attribute')
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.slice(1).map(({ at, ...s }: Step) => s)).toEqual(checks.map((ch) => ({ type: 'check', ...ch })))
+
+    // On replay the page starts unsettled (button disabled, spinner showing, two items); each check waits for it.
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 5, total: 5 } })
+
+    const edit = { name: 'Basket', startUrl: site.url + 'state', browser: 'chrome' as const, steps: result.test.steps }
+    await expect(
+      c.updateTest(result.test.id, { ...edit, steps: edit.steps.map((s, i) => (i === 5 ? { ...s, expected: 'lots' } : s)) })
+    ).rejects.toThrow('Step 6: enter how many elements')
+    await c.updateTest(result.test.id, { ...edit, steps: edit.steps.map((s, i) => (i === 4 ? { ...s, expected: '/page/3' } : s)) })
+    const r = await c.replayTest(result.test.id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 4, checks: { passed: 3, total: 5 } })
+    expect(r.error).toBe('Expected #next to have href “/page/3”, but it was “/page/2”.')
+    const html = await readFile(join(dir, 'reports', r.reportId!, 'report.html'), 'utf8')
+    expect(html).toContain('#next has href “/page/3”')
+    expect(html).toContain('Expected href “/page/3”, it was “/page/2”')
+    expect(html).toContain('#toast is visible')
+    expect(html).toContain('.item matches 3 elements')
+
+    // a count that never comes, and an element that never goes
+    const steps = [
+      edit.steps[0],
+      { type: 'check', selector: '.item', match: 'count', expected: '4', at: 0 },
+      { type: 'check', selector: '#toast', match: 'hidden', expected: '', at: 0 }
+    ] as Step[]
+    await c.updateTest(result.test.id, { ...edit, steps })
+    expect((await c.replayTest(result.test.id)).error).toBe('Expected .item to match 4 elements, but it matched 3.')
+    await c.updateTest(result.test.id, { ...edit, steps: [steps[0], steps[2]] })
+    expect((await c.replayTest(result.test.id)).error).toBe('Expected #toast to be hidden, but it was visible.')
+
+    // A renamed element is found by its backup. A count is of what its selector matches, so it keeps no backups.
+    const save = { kind: 'testid', attr: 'data-qa', value: 'save' } as const
+    const toast = { kind: 'testid', attr: 'data-qa', value: 'toast' } as const
+    const renamed = await c.updateTest(result.test.id, {
+      ...edit,
+      steps: [
+        steps[0],
+        { type: 'check', selector: '#save-old', match: 'enabled', expected: '', fallbacks: [save], at: 0 },
+        { type: 'check', selector: '.item', match: 'count', expected: '3', fallbacks: [save], at: 0 }
+      ] as Step[]
+    })
+    expect(renamed.steps[2]).not.toHaveProperty('fallbacks')
+    expect(await c.replayTest(result.test.id)).toEqual({ ok: true, checks: { passed: 2, total: 2 }, foundBy: [{ stepIndex: 1, locator: save }] })
+    // A hidden check looks for its element by its backups too, so a renamed element that shows still fails it.
+    await c.updateTest(result.test.id, {
+      ...edit,
+      steps: [steps[0], { type: 'check', selector: '#toast-old', match: 'hidden', expected: '', fallbacks: [toast], at: 0 }] as Step[]
+    })
+    expect((await c.replayTest(result.test.id)).error).toBe('Expected #toast-old to be hidden, but it was visible.')
+    // The URL has no state to check.
+    await expect(
+      c.updateTest(result.test.id, { ...edit, steps: [steps[0], { type: 'check', selector: '@url', match: 'visible', expected: '', at: 0 }] as Step[] })
+    ).rejects.toThrow('Step 2: the URL has no state to check')
+  })
+
   it('pauses and resumes recording, and replays headless unless watched', async () => {
     const launches: { headless: boolean }[] = []
     const c = new Controller(

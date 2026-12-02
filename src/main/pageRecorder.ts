@@ -198,7 +198,12 @@ export function pageRecorder(makeKit: typeof locatorKit): void {
       block(e)
       const el = e.target instanceof Element ? e.target : target
       stop()
-      if (el) send({ pick: { ...locate(el, false), text: textOf(el), rect: rectOf(el) } })
+      if (el) {
+        // Its attributes, to offer one for a check on an attribute.
+        const attributes: Record<string, string> = {}
+        for (const a of Array.from(el.attributes)) attributes[a.name] = a.value
+        send({ pick: { ...locate(el, false), text: textOf(el), rect: rectOf(el), attributes } })
+      }
       else send({ pick: null })
     }
     const key = (e: KeyboardEvent): void => {
