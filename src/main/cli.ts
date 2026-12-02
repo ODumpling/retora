@@ -226,7 +226,7 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
       ? 'Give a test or --suite, not both. (Put a name with spaces in quotes.)'
       : options.group !== undefined && options.suite === undefined
         ? '--group needs --suite.'
-        : options.junit !== undefined && options.json !== undefined && resolve(options.junit) === resolve(options.json)
+        : options.junit !== undefined && options.json !== undefined && samePath(options.junit, options.json)
           ? '--junit and --json name the same file.'
           : ''
   if (misuse || (!query && options.suite === undefined)) {
@@ -295,6 +295,19 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
   return code
 }
 
+/** Whether two paths name the same file, on macOS and Windows ignoring case as their file systems do by default. */
+export function samePath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  const fold = (p: string): string => (platform === 'darwin' || platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
+  return fold(a) === fold(b)
+}
+
+/** A JUnit timestamp: local time with no zone, as Ant writes it and Jenkins reads it. */
+function localTimestamp(t: number): string {
+  const d = new Date(t)
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+}
+
 const placeName = (place: FoundPlace | undefined): { suite: string | null; group: string | null } => ({
   suite: place?.suite.name ?? null,
   group: place?.group?.name ?? null
@@ -348,7 +361,7 @@ export function junitXml({ scope, env, startedAt, ms, runs }: RunResults): strin
   const lines = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<testsuites name="Retora" ${totals}>`,
-    `  <testsuite name="${xml(name, true)}" ${totals} timestamp="${new Date(startedAt).toISOString().replace(/\.\d+Z$/, '')}">`
+    `  <testsuite name="${xml(name, true)}" ${totals} timestamp="${localTimestamp(startedAt)}">`
   ]
   if (env) {
     lines.push(

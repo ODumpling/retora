@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { findTest, junitXml, parseCliArgs, planRun, runCli, USAGE, type CliDeps, type RunOptions } from '../src/main/cli'
+import { findTest, junitXml, parseCliArgs, planRun, runCli, samePath, USAGE, type CliDeps, type RunOptions } from '../src/main/cli'
 import type { ReplayResult, TestCase, TestSuite } from '../src/shared/types'
 
 const test = (id: string, name: string): TestCase => ({
@@ -282,8 +282,11 @@ describe('runCli with a suite', () => {
     expect(r.replayed.map(([id]) => id)).toEqual(['t3', 't2', 't4', 't1'])
     expect(r.out.slice(-3)).toEqual(['3 of 4 passed.', 'JUnit results: /work/out/junit.xml', 'JSON results: /work/out/results.json'])
     const junit = r.files['out/junit.xml']
+    const d = new Date(1_800_000_000_000)
+    const two = (n: number): string => String(n).padStart(2, '0')
+    const localTime = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
     expect(junit).toContain('<testsuites name="Retora" tests="4" failures="1" errors="0" skipped="0" time="6.000">')
-    expect(junit).toContain('<testsuite name="Farm House" tests="4" failures="1" errors="0" skipped="0" time="6.000" timestamp="2027-01-15T08:00:00">')
+    expect(junit).toContain(`<testsuite name="Farm House" tests="4" failures="1" errors="0" skipped="0" time="6.000" timestamp="${localTime}">`)
     expect(junit).toContain('<testcase name="Open the shop" classname="Farm House" time="1.500"/>')
     expect(junit).toContain(
       [
@@ -309,11 +312,12 @@ describe('runCli with a suite', () => {
     })
   })
   it('records a test that can’t be replayed as an error, and exits 2', async () => {
-    const r = await runSuite({ suite: 'Farm House', group: 'Milk', junit: 'j.xml' }, { t1: new Error('EACCES: permission denied') })
+    const r = await runSuite({ suite: 'Farm House', group: 'Milk', junit: 'j.xml', json: 'r.json' }, { t1: new Error('EACCES: permission denied') })
     expect(r.code).toBe(2)
     expect(r.err).toEqual(['Could not replay “Buy milk”: EACCES: permission denied'])
     expect(r.out).toContain('0 of 1 passed; 1 could not be replayed.')
     expect(r.files['j.xml']).toContain('<error message="Could not replay “Buy milk”: EACCES: permission denied" type="error">')
+    expect(JSON.parse(r.files['r.json'])).toMatchObject({ total: 1, errors: 1, tests: [{ id: 't1', status: 'error', report: null }] })
   })
   it('exits 2 when a results file can’t be written, after writing the others', async () => {
     const r = await runSuite({ suite: 'Farm House', junit: '/locked/j.xml', json: 'r.json' }, {})
@@ -341,6 +345,15 @@ describe('runCli with a suite', () => {
     const failed: ReplayResult = { ok: false, error: 'Gone', failedStepIndex: 0, reportId: 'r1' }
     expect((await runSuite({ suite: 'Farm House' }, { t3: failed, t1: new Error('EACCES') })).code).toBe(1)
     expect((await runSuite({ suite: 'Farm House', junit: '/locked/j.xml' }, { t3: failed })).code).toBe(1)
+  })
+})
+
+describe('samePath', () => {
+  it('ignores case where the file system does', () => {
+    expect(samePath('r.out', './r.out', 'linux')).toBe(true)
+    expect(samePath('Results.out', 'results.out', 'darwin')).toBe(true)
+    expect(samePath('Results.out', 'results.out', 'win32')).toBe(true)
+    expect(samePath('Results.out', 'results.out', 'linux')).toBe(false)
   })
 })
 
