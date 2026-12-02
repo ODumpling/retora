@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it } from 'vitest'
@@ -28,16 +28,24 @@ function retora(args: string[], { pipedTo, data = dataDir }: { pipedTo?: string;
   })
 }
 
-async function saveTest(id: string, name: string, browser: BrowserKind, data = dataDir): Promise<void> {
-  const shop = `${site.url}shop`
+/** Saves a test that opens the shop and checks its price. `origin` is the site it was recorded on, if not the fixture. */
+async function saveTest(
+  id: string,
+  name: string,
+  browser: BrowserKind,
+  data = dataDir,
+  { origin = site.url, expected = '£100.00', ...place }: { origin?: string; expected?: string; suiteId?: string; groupId?: string } = {}
+): Promise<void> {
+  const shop = new URL('/shop', origin).href
   const test: TestCase = {
     id,
     name,
+    ...place,
     startUrl: shop,
     browser,
     steps: [
       { type: 'navigate', url: shop, at: 0 },
-      { type: 'check', selector: '#price', expected: '£100.00', match: 'contains', at: 0 }
+      { type: 'check', selector: '#price', expected, match: 'contains', at: 0 }
     ],
     capture: { network: false, database: null },
     createdAt: Date.now()
@@ -93,6 +101,52 @@ it('exits 1 when the test fails and its report cannot be saved', async () => {
     expect(r.err).toContain('Its report could not be saved.')
   } finally {
     site.price = '£100.00'
+    await rm(data, { recursive: true, force: true })
+  }
+})
+
+it('runs a group against an environment, exits 1 when a test fails and writes JUnit and JSON results', async () => {
+  const data = await mkdtemp(join(tmpdir(), 'retora-cli-'))
+  try {
+    const suite = { id: 'farm', name: 'Farm House', groups: [{ id: 'mugs', name: 'Mugs' }], environments: [{ id: 'local', name: 'Local', baseUrl: new URL(site.url).origin }] }
+    await writeFile(join(data, 'suites.json'), JSON.stringify([suite]))
+    // Recorded on a site that doesn't exist: they reach the shop only through the environment.
+    const place = { suiteId: 'farm', groupId: 'mugs', origin: 'http://shop.invalid' }
+    await saveTest('mug-pass', 'Buy a mug', 'inapp', data, place)
+    await saveTest('mug-fail', 'Buy a cheap mug', 'chrome', data, { ...place, expected: '£5.00' })
+    await saveTest('loose', 'Not in the group', 'inapp', data)
+    const junit = join(data, 'results', 'junit.xml') // in a folder that doesn't exist yet
+    const json = join(data, 'results', 'results.json')
+    const r = await retora(['run', '--suite', 'Farm House', '--group', 'Mugs', '--env', 'Local', '--junit', junit, '--json', json], { data })
+    expect(r.code, r.err).toBe(1)
+    expect(r.out).toMatch(/^Running 2 tests in “Farm House › Mugs” against Local\.\n/)
+    expect(r.out).toContain('1 of 2 passed.')
+    expect(r.out).toContain(`JUnit results: ${junit}`)
+    const xml = await readFile(junit, 'utf8')
+    expect(xml).toContain('<testsuite name="Farm House › Mugs" tests="2" failures="1" errors="0"')
+    expect(xml).toContain('<property name="environment" value="Local"/>')
+    expect(xml).toMatch(/<testcase name="Buy a mug" classname="Farm House\.Mugs" time="[\d.]+"\/>/)
+    expect(xml).toMatch(/<testcase name="Buy a cheap mug" classname="Farm House\.Mugs" time="[\d.]+">\n {6}<failure message="Failed at step 2 \(0 of 1 checks passed\)/)
+    const results = JSON.parse(await readFile(json, 'utf8'))
+    expect(results).toMatchObject({ suite: 'Farm House', group: 'Mugs', environment: { name: 'Local' }, total: 2, passed: 1, failed: 1, errors: 0 })
+    const byName = Object.fromEntries(results.tests.map((t: { name: string }) => [t.name, t]))
+    expect(byName['Buy a mug']).toMatchObject({ status: 'passed', report: null })
+    expect(byName['Buy a cheap mug']).toMatchObject({ status: 'failed', failedStep: 2 })
+    await access(byName['Buy a cheap mug'].report)
+  } finally {
+    await rm(data, { recursive: true, force: true })
+  }
+})
+
+it('exits 0 when every test in a suite passes', async () => {
+  const data = await mkdtemp(join(tmpdir(), 'retora-cli-'))
+  try {
+    await writeFile(join(data, 'suites.json'), JSON.stringify([{ id: 'farm', name: 'Farm House', groups: [] }]))
+    await saveTest('mug-pass', 'Buy a mug', 'inapp', data, { suiteId: 'farm' })
+    const r = await retora(['run', '--suite', 'farm house'], { data })
+    expect(r.code, r.err).toBe(0)
+    expect(r.out).toBe('Running 1 test in “Farm House”.\nReplaying “Buy a mug”…\nPassed (1 of 1 checks passed).\n1 of 1 passed.\n')
+  } finally {
     await rm(data, { recursive: true, force: true })
   }
 })

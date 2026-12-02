@@ -1,3 +1,4 @@
+import { findPlace, type FoundPlace } from '../../../shared/places'
 import type { BrowserKind, ScriptLanguage, TestCase, TestPlace, TestSuite } from '../../../shared/types'
 
 export const api = window.retora
@@ -19,24 +20,7 @@ export const formatDate = (t: number): string => new Date(t).toLocaleString(unde
 export const checkCount = (t: TestCase): number => t.steps.filter((s) => s.type === 'check').length
 export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
 
-export interface FoundPlace {
-  suite: TestSuite
-  group?: TestSuite['groups'][number]
-}
-
-/** The suite, and group if any, of a place that still exists. */
-export function findPlace(suites: TestSuite[], place: Partial<TestPlace>): FoundPlace | undefined {
-  // A test saved before suite-only tests existed has a group id only.
-  for (const suite of suites) {
-    if (place.suiteId !== undefined && suite.id !== place.suiteId) continue
-    const group = suite.groups.find((g) => g.id === place.groupId)
-    if (group) return { suite, group }
-  }
-  const suite = suites.find((s) => s.id === place.suiteId)
-  return suite && { suite }
-}
-
-export const placePath = ({ suite, group }: FoundPlace): string => (group ? `${suite.name} › ${group.name}` : suite.name)
+export { findPlace, placePath, type FoundPlace } from '../../../shared/places'
 
 /** The select value meaning no suite. */
 export const NO_SUITE = 'none'
