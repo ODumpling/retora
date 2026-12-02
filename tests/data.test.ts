@@ -54,6 +54,16 @@ describe('reading a CSV file', () => {
     // not when that column has a value, or a name
     expect(() => parseCsv('a,b,\n1,2,x\n')).toThrow('Column 3 of the header row (line 1) has no name.')
     expect(parseCsv('a,b,c\n1,2,\n').rows).toEqual([['1', '2', '']])
+    // a comma at the end of the header only
+    expect(parseCsv('a,b,\n1,2\n')).toEqual({ columns: ['a', 'b'], rows: [['1', '2']] })
+  })
+
+  it('reads the separator from the sep= line Excel may start a file with', () => {
+    expect(parseCsv('sep=;\r\nname;price\r\nAda;1,50\r\n')).toEqual({ columns: ['name', 'price'], rows: [['Ada', '1,50']] })
+    expect(parseCsv('sep=,\nname,note\nAda,a;b\n').rows).toEqual([['Ada', 'a;b']])
+    // later lines keep their numbers
+    expect(() => parseCsv('sep=;\nname;price\nAda\n')).toThrow('Line 3 has 1 value, but the header names 2 columns.')
+    expect(() => parseCsv('sep=|\nname|price\n')).toThrow('The CSV file separates values with “|”. Save it with commas or semicolons.')
   })
 
   it('reads semicolons as spreadsheets save them where the comma is the decimal mark', () => {
@@ -146,9 +156,28 @@ describe('rows', () => {
   })
 
   it('are kept with a test’s replays without their values, which the test’s data gives back', () => {
-    const replay: ReplayResult = { ok: true, rows: [{ row: 2, values: rowValues(people, 1), ok: true, ms: 1 }] }
+    const replay: ReplayResult = {
+      ok: false,
+      rows: [
+        {
+          row: 2,
+          values: rowValues(people, 1),
+          ok: true,
+          ms: 1,
+          checks: { passed: 1, total: 1 },
+          generated: [{ name: 'now', value: 'x' }],
+          retried: [3],
+          reportId: 'r1'
+        },
+        { row: 1, values: rowValues(people, 0), ok: false, ms: 2, error: 'Gone', failedStepIndex: 3, reportId: 'r2' }
+      ]
+    }
     const kept = keptReplay(replay)
-    expect(kept.rows).toEqual([{ row: 2, ok: true, ms: 1 }])
+    // a passed row keeps only what the history shows; a failed one all but its values
+    expect(kept.rows).toEqual([
+      { row: 2, ok: true, ms: 1, retried: [3], reportId: 'r1' },
+      { row: 1, ok: false, ms: 2, error: 'Gone', failedStepIndex: 3, reportId: 'r2' }
+    ])
     expect(valuesOf(kept.rows![0], people)).toEqual({ name: 'Grace', email: 'grace@farm.example' })
     expect(valuesOf(replay.rows![0], undefined)).toEqual({ name: 'Grace', email: 'grace@farm.example' })
     expect(keptReplay({ ok: true })).toEqual({ ok: true })

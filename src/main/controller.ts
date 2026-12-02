@@ -812,10 +812,10 @@ export class Controller {
       // The suite's variables at their values for the environment, or the recorded site.
       const vars = suiteValues(suite?.variables, environment?.id)
       let result: ReplayResult
-      if (!test.data) result = await this.runReplay(test, environment, visible, retry, vars)
+      // A missing saved state would fail every row the same way, so the replay fails once, before any row, as without data.
+      const noState = !!test.startState && !(await this.store.findState(test.startState, siteOf(test.startUrl)))
+      if (!test.data || noState) result = await this.runReplay(test, environment, visible, retry, vars)
       else {
-        // A missing saved state fails every row the same way, so it fails the replay once, before any row.
-        if (test.startState) await this.requireState(test.startState, test.startUrl, environment)
         // Once per row, each in a fresh browser, every row run even after one fails. A row's value wins over a suite variable.
         const rows: RowResult[] = []
         for (const [i] of test.data.rows.entries()) {

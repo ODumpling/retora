@@ -89,7 +89,13 @@ function RowResults(props: { name: string; rows: RowResult[]; data: TestCase['da
       {outcomeDetail(row)}
       {row.generated?.length ? ` · Generated ${generatedSummary(row.generated)}.` : ''}
       {row.reportId && props.reports.some((p) => p.id === row.reportId) && (
-        <Button variant="link" size="xs" className="h-auto py-0" onClick={() => api.invoke('reports:open', row.reportId)}>
+        <Button
+          variant="link"
+          size="xs"
+          className="h-auto py-0"
+          aria-label={`Open row ${row.row}’s report`}
+          onClick={() => api.invoke('reports:open', row.reportId)}
+        >
           Open report
         </Button>
       )}
@@ -135,7 +141,7 @@ export function TestsView(props: {
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set())
   /** The step each replaying test is on, by test id. */
   const [progress, setProgress] = useState<Record<string, { index: number; total: number; row?: number; rows?: number }>>({})
-  /** Results of replays run since the app started, by test id; null once an edit clears one. Others come from `test.lastReplay`. */
+  /** Results of replays run since the app started, by test id; null once an edit clears one. Others come from the test's last saved replay. */
   const [results, setResults] = useState<Record<string, RunOutcome | null>>({})
   /** The environment picked in each suite, by suite id. Unset: the site each test was recorded on. */
   const [envChoice, setEnvChoice] = useState<Record<string, string>>({})

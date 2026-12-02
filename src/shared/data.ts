@@ -25,17 +25,28 @@ export const MAX_DATA_COLUMNS = 100
  * kept as written (spaces included); column names are trimmed. Throws, naming the line, for text that isn't such CSV.
  */
 export function parseCsv(text: string): Pick<TestData, 'columns' | 'rows'> {
-  const csv = text.replace(/^\uFEFF/, '')
-  const firstLine = csv.split(/\r\n|\n|\r/, 1)[0]
-  const delimiter = firstLine.includes(';') && !firstLine.includes(',') ? ';' : ','
+  let csv = text.replace(/^\uFEFF/, '')
+  let firstLine = csv.split(/\r\n|\n|\r/, 1)[0]
+  // Excel may start the file with a line naming the separator, such as sep=; — read it, and leave the line blank so
+  // later lines keep their numbers.
+  const sep = /^sep=(.)$/.exec(firstLine)?.[1]
+  if (sep) {
+    if (sep !== ',' && sep !== ';') throw new Error(`The CSV file separates values with “${sep}”. Save it with commas or semicolons.`)
+    csv = csv.slice(firstLine.length)
+    firstLine = ''
+  }
+  const delimiter: ',' | ';' = sep === ',' || sep === ';' ? sep : firstLine.includes(';') && !firstLine.includes(',') ? ';' : ','
   const records = csvRecords(csv, delimiter)
   if (!records.length) throw new Error('The CSV file is empty. Its first row names the columns, as in: email,name')
   const [header, ...body] = records
-  // A delimiter at the end of every line: an empty column with no name and no values.
+  // A delimiter at the end of every line, or of the header only: an empty column with no name and no values.
   const width = header.values.length
-  if (width > 1 && !header.values[width - 1].trim() && body.every((r) => r.values.length === width && r.values[width - 1] === '')) {
-    header.values.pop()
-    for (const r of body) r.values.pop()
+  if (width > 1 && !header.values[width - 1].trim()) {
+    const emptyLast = (r: { values: string[] }): boolean => r.values.length === width && r.values[width - 1] === ''
+    if (body.every(emptyLast) || body.every((r) => r.values.length === width - 1)) {
+      header.values.pop()
+      for (const r of body) if (emptyLast(r)) r.values.pop()
+    }
   }
   const columns = header.values.map((c) => c.trim())
   columns.forEach((c, i) => {
@@ -155,7 +166,14 @@ export const valuesOf = (row: Pick<RowResult, 'row' | 'values'>, data: TestData 
  */
 export function keptReplay<R extends ReplayResult>(replay: R): R {
   if (!replay.rows) return replay
-  return { ...replay, rows: replay.rows.map(({ values: _values, ...row }) => row) }
+  return {
+    ...replay,
+    rows: replay.rows.map(({ values: _values, ...row }): RowResult => {
+      if (!row.ok) return row
+      // A passed row keeps only what the history shows: that it passed, any steps it retried and its report.
+      return { row: row.row, ok: true, ms: row.ms, ...(row.retried ? { retried: row.retried } : {}), ...(row.reportId ? { reportId: row.reportId } : {}) }
+    })
+  }
 }
 
 /** A row's values for a line of text: `email = “ada@farm.example”, plan = “pro”`, long values and many columns cut short. */

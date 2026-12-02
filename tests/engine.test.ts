@@ -14,6 +14,7 @@ import { Screencast } from '../src/main/screencast'
 import { MemoryVault } from '../src/main/secrets'
 import { Store } from '../src/main/store'
 import { NOT_FOUND } from '../src/shared/checks'
+import { keptReplay } from '../src/shared/data'
 import { bindQuery } from '../src/shared/queries'
 import { describeStep } from '../src/shared/steps'
 import { iframeSelector } from '../src/main/frames'
@@ -2745,12 +2746,16 @@ describe('record → judge → replay in Chrome', () => {
     expect(html).toContain('<tr><th><code>{{customer}}</code></th><td>Grace</td></tr><tr><th><code>{{expected}}</code></th><td>Hopper</td></tr>')
     expect(html).toContain('<code>{{expected}}</code> = “Hopper”, from row 2 of the data')
     // kept with the test's replays, without the values its data holds
-    expect((await store.getTest(test.id)).replays?.at(-1)?.rows).toEqual(r.rows!.map(({ values: _v, ...row }) => row))
+    expect((await store.getTest(test.id)).replays?.at(-1)).toEqual(expect.objectContaining({ rows: keptReplay(r).rows }))
 
-    // a missing saved state fails the replay once, not once per row
+    // a missing saved state fails the replay once, not once per row: one result, one report, kept in its history
     await store.saveTest({ ...test, startState: 'Nobody' })
     const ordersNow = site.orders.length
-    await expect(c.replayTest(test.id)).rejects.toThrow(/^No state called “Nobody” is saved for /)
+    const noState = await c.replayTest(test.id)
+    expect(noState).toMatchObject({ ok: false, error: expect.stringMatching(/^No state called “Nobody” is saved for /) })
+    expect(noState.rows).toBeUndefined()
+    expect(noState.reportId).toBeDefined()
+    expect((await store.getTest(test.id)).replays?.at(-1)).toMatchObject({ ok: false, reportId: noState.reportId })
     expect(site.orders.length).toBe(ordersNow)
 
     // without data, replay is as before: once, with the suite's value
