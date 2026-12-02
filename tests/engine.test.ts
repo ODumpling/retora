@@ -736,6 +736,19 @@ describe('record → judge → replay in Chrome', () => {
     expect(html).toContain('The URL contains “/shop#£100.00”')
   })
 
+  it('records typing before a URL check', async () => {
+    const c = controller()
+    await c.startRecording({ name: 'URL after typing', startUrl: site.url, browser: 'chrome', capture: { network: false, database: null } })
+    const page = lastHandle!.page!
+    await page.waitForSelector('#order')
+    await page.type('input[name=customer]', 'Ada')
+    const url = await c.pageUrl()
+    c.addStep({ type: 'check', selector: url.selector, expected: '/', match: 'equals', actual: url.text })
+    const result = await c.finishRecording({ verdict: 'pass', qaNote: '' })
+    if (result.kind !== 'test') throw new Error('expected a test')
+    expect(result.test.steps.map((s: Step) => s.type)).toEqual(['navigate', 'fill', 'check'])
+  })
+
   it('replays a suite’s test against one of its environments', async () => {
     const staging = await startFixture()
     try {

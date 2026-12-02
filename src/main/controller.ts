@@ -165,6 +165,7 @@ export class Controller {
   /** The page's URL as a checkable value, for checks on where the page is, such as /orders/{{orderId}}. */
   async pageUrl(): Promise<PickedElement> {
     const a = this.requireLiveRecording()
+    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
     return { selector: PAGE_URL, text: await readTextNow(a.handle.session, PAGE_URL) }
   }
 
