@@ -65,7 +65,7 @@ interface SuiteRun {
   atOnce: number
 }
 /** How many of the suite's tests run at once. */
-const parallelOf = (suite: TestSuite): number => Math.max(1, Math.min(MAX_PARALLEL, Math.floor(suite.parallel ?? 1)))
+const parallelOf = ({ parallel }: TestSuite): number => (Number.isInteger(parallel) ? Math.max(1, Math.min(MAX_PARALLEL, parallel!)) : 1)
 
 export function TestsView(props: {
   suites: TestSuite[]
@@ -451,7 +451,8 @@ export function TestsView(props: {
             setParallelPick((prev) => ({ ...prev, [suite.id]: n }))
             void act(() =>
               api.invoke('suites:set-parallel', { suiteId: suite.id, parallel: n }).catch((err) => {
-                setParallelPick(({ [suite.id]: _unsaved, ...rest }) => rest)
+                // Unless a newer pick replaced it.
+                setParallelPick(({ [suite.id]: picked, ...rest }) => (picked === n ? rest : { ...rest, [suite.id]: picked }))
                 throw err
               })
             )
@@ -660,7 +661,7 @@ function SuiteRunBar(props: {
             Tests at once
           </Label>
           <Select value={String(props.parallel)} disabled={props.busy} onValueChange={(v) => props.onPickParallel(Number(v))}>
-            <SelectTrigger id={parallelId} size="sm" title="Each test runs in its own headless browser. In-app browser tests run one at a time.">
+            <SelectTrigger id={parallelId} size="sm" title="Each test runs in its own headless browser. In-app browser tests run one at a time. Tests run at once shouldn’t depend on each other’s data.">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

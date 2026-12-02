@@ -244,9 +244,10 @@ export class Store {
     // Frames live only in the HTML; listing reports parses every report.json.
     const { frames: _frames, ...meta } = report
     const stored: StoredReport = { ...meta, video: hasVideo(report) }
-    await writeFile(join(dir, 'report.json'), JSON.stringify(stored, null, 2))
+    // The HTML first, then the listing's report.json in one piece, so a report listed while others save opens whole.
     const html = join(dir, 'report.html')
     await writeFile(html, renderReportHtml(report))
+    await writeWhole(join(dir, 'report.json'), JSON.stringify(stored, null, 2))
     return html
   }
 

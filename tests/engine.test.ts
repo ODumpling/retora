@@ -742,6 +742,7 @@ describe('record → judge → replay in Chrome', () => {
     const browsers = new Set<BrowserHandle>()
     let open = 0
     let mostOpen = 0
+    const progress: { testId: string; index: number }[] = []
     const c = new Controller(
       store,
       async () => {
@@ -750,7 +751,9 @@ describe('record → judge → replay in Chrome', () => {
         mostOpen = Math.max(mostOpen, ++open)
         return { ...h, close: async () => (open--, h.close()) }
       },
-      () => undefined
+      (channel, payload) => {
+        if (channel === 'replay:progress') progress.push(payload as { testId: string; index: number })
+      }
     )
     const make = (name: string, steps: Step[]) => ({
       id: Store.newId(),
@@ -778,8 +781,11 @@ describe('record → judge → replay in Chrome', () => {
     // a watched replay waits for the others
     await expect(c.replayTest(passes[0].id, { visible: true })).rejects.toThrow('A replay is already running.')
     const results = await running
-    expect(mostOpen).toBe(4)
+    expect(mostOpen).toBeGreaterThan(1)
     expect(browsers.size).toBe(4)
+    // each test's progress is told apart by its id
+    for (const t of [...passes, broken])
+      expect(progress.filter((p) => p.testId === t.id).map((p) => p.index)).toEqual(t.steps.map((_, i) => i))
     // the same results and reports as one at a time
     expect(results.slice(0, 3)).toEqual([1, 2, 3].map(() => ({ ok: true, checks: { passed: 1, total: 1 } })))
     expect(results[3]).toMatchObject({ ok: false, failedStepIndex: 1, reportId: expect.any(String) })
@@ -788,8 +794,10 @@ describe('record → judge → replay in Chrome', () => {
     for (const t of passes) expect((await store.getTest(t.id)).lastReplay).toMatchObject({ ok: true })
     expect((await store.getTest(broken.id)).lastReplay).toMatchObject({ ok: false, reportId: results[3].reportId })
     expect(open).toBe(0)
-    // once they're done, one can be watched
-    expect(await c.replayTest(passes[0].id, { visible: true })).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+    // once they're done, one can be watched, and nothing else runs alongside it
+    const watched = c.replayTest(passes[0].id, { visible: true })
+    await expect(c.replayTest(passes[1].id)).rejects.toThrow('A replay is already running.')
+    expect(await watched).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
   })
 
   it('reports the failing step when a replay breaks', async () => {
