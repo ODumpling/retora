@@ -3,6 +3,7 @@ import { foundBySummary } from '../shared/locators'
 import { generatedSummary } from '../shared/generated'
 import { findPlace, placePath, type FoundPlace } from '../shared/places'
 import { passedOnRetry, stepList } from '../shared/steps'
+import { suiteTests } from '../shared/suiteRun'
 import type { ReplayResult, TestCase, TestEnvironment, TestSuite } from '../shared/types'
 import { maskTypedPasswords } from './controller'
 
@@ -149,15 +150,9 @@ export function planRun(test: string, options: RunOptions, tests: TestCase[], su
   const group =
     options.group === undefined ? undefined : findNamed(suite.groups, options.group.trim(), { one: 'group', many: 'groups', pick: 'Give one' }, ` in “${suite.name}”`)
   const scope: FoundPlace = group ? { suite, group } : { suite }
-  const placed = tests.map((t) => ({ t, place: findPlace(suites, t) }))
-  const picked = group
-    ? placed.filter(({ place }) => place?.suite.id === suite.id && place.group?.id === group.id)
-    : [
-        ...placed.filter(({ place }) => place?.suite.id === suite.id && !place.group),
-        ...suite.groups.flatMap((g) => placed.filter(({ place }) => place?.suite.id === suite.id && place.group?.id === g.id))
-      ]
+  const picked = suiteTests(suites, tests, suite, group)
   if (!picked.length) throw new Error(`“${placePath(scope)}” has no tests.`)
-  return { tests: picked.map(({ t }) => t), scope, env: pickEnv(suite) }
+  return { tests: picked, scope, env: pickEnv(suite) }
 }
 
 export interface CliDeps {

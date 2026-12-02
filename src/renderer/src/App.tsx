@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { CircleDot, FileText, Folder, List, Plus } from 'lucide-react'
 import icon from '../icon.svg'
-import type { RecordStartRequest, ReportSummary, Step, TestCase, TestSuite } from '../../shared/types'
+import type { RecordStartRequest, ReportSummary, Step, SuiteRunState, TestCase, TestSuite } from '../../shared/types'
 import { api, findPlace, type FoundPlace } from '@/lib/app'
 import { cn } from '@/lib/utils'
 import { FormDialog, Field } from '@/components/common'
@@ -30,6 +30,8 @@ export function App() {
   const [steps, setSteps] = useState<Step[]>([])
   const [browserClosed, setBrowserClosed] = useState(false)
   const [paused, setPaused] = useState(false)
+  /** A suite run its schedule started, while it runs. */
+  const [scheduledRun, setScheduledRun] = useState<SuiteRunState | null>(null)
 
   /** Reloads everything; returns the suites for callers that need them before the next render. */
   const refresh = useCallback(async (): Promise<TestSuite[]> => {
@@ -40,6 +42,34 @@ export function App() {
     return s
   }, [])
   useEffect(() => void refresh(), [refresh])
+
+  // Each test a scheduled run finishes saves its result, and a failure adds a report.
+  useEffect(() => {
+    let heard = false
+    // One reload at a time, so an older list can't replace a newer one.
+    let reloads: Promise<unknown> = Promise.resolve()
+    /** Whether a reload is waiting for the one before it; one is enough. */
+    let queued = false
+    let done = -1
+    const off = api.on('suite-run:scheduled', (state: SuiteRunState | null) => {
+      heard = true
+      setScheduledRun(state)
+      // When a test finishes, and when the run ends.
+      if (state && state.done === done) return
+      done = state?.done ?? -1
+      if (queued) return
+      queued = true
+      reloads = reloads
+        .catch(() => undefined)
+        .then(() => {
+          queued = false
+          return refresh()
+        })
+    })
+    // A run may be under way already, if the window was closed and opened again.
+    void api.invoke<SuiteRunState | null>('suites:scheduled-run').then((state) => !heard && setScheduledRun(state))
+    return off
+  }, [refresh])
 
   useEffect(() => {
     const offStep = api.on('record:step', (s: Step) => setSteps((prev) => [...prev, s]))
@@ -189,7 +219,7 @@ export function App() {
           )}
         </div>
         <div hidden={view !== 'tests'}>
-          <TestsView suites={suites} tests={tests} reports={reports} scope={scope} setScope={setScope} leaveEditor={leaveEditor} onChange={refresh} />
+          <TestsView suites={suites} tests={tests} reports={reports} scope={scope} setScope={setScope} leaveEditor={leaveEditor} scheduledRun={scheduledRun} onChange={refresh} />
         </div>
         <div hidden={view !== 'reports'}>
           <ReportsView reports={reports} onChange={refresh} />

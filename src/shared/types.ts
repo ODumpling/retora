@@ -259,6 +259,29 @@ export interface TestSuite {
   parallel?: number
   /** Values typed text and checks can use as `{{name}}`. Missing in suites saved before variables existed. */
   variables?: SuiteVariable[]
+  /** When the suite runs by itself while Retora is open. Missing: only when asked. */
+  schedule?: SuiteSchedule
+}
+
+/** When a suite runs by itself, such as weekdays at 07:00 against Staging. Times are the computer's local time. */
+export interface SuiteSchedule {
+  /** Time of day, HH:MM. */
+  time: string
+  /** Days of the week it runs, as Date#getDay numbers them (0 is Sunday). */
+  days: number[]
+  /** The suite's environment to run against; missing: the site each test was recorded on. */
+  environmentId?: string
+}
+
+/** A suite run under way that its schedule started. */
+export interface SuiteRunState {
+  suiteId: string
+  /** Tests begun, finished, and in the run. */
+  started: number
+  done: number
+  total: number
+  /** How many run at once. */
+  atOnce: number
 }
 
 /**

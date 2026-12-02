@@ -43,6 +43,7 @@ import type {
   SavedState,
   SavedStateSummary,
   StateMatch,
+  SuiteRunState,
   TextMatch,
   Step,
   TestCase,
@@ -54,6 +55,7 @@ import type {
 } from '../shared/types'
 import { cleanLocators } from '../shared/locators'
 import { scrollOffset } from '../shared/scroll'
+import { parallelOf, runPool, SCHEDULED_RUN_BUSY, suiteTests } from '../shared/suiteRun'
 import { safeFileName } from '../shared/uploads'
 import { Tabs, type BrowserHandle, type LaunchOptions } from './browsers'
 import { captureState, loadState } from './browserState'
@@ -96,6 +98,16 @@ interface ActiveRecording {
 
 export { normalizeUrl } from './urls'
 
+/** How a scheduled suite run went: each test's result, in the order the suite lists them. */
+export interface SuiteRunOutcome {
+  suite: string
+  /** The environment it ran against; missing when it used the recorded site. */
+  env?: string
+  results: { testId: string; testName: string; result: ReplayResult }[]
+  /** Whether it was stopped before every test ran. */
+  stopped: boolean
+}
+
 /** How long a report waits for its screenshot of the page. */
 const SCREENSHOT_TIMEOUT_MS = 5_000
 
@@ -109,6 +121,14 @@ export class Controller {
   /** Replays running now. Headless ones run side by side, as a suite does; a watched one runs alone. */
   private replays = 0
   private watching = false
+  /** The suite run its schedule started, while it runs. Other replays can’t start until it ends. */
+  private scheduled?: SuiteRunState
+  /** Set to stop the scheduled run after the tests it's running. */
+  private stopScheduled = false
+  /** Suite runs under way in the window, which may be between tests. */
+  private suiteHolds = 0
+  /** Recordings starting: their browser is opening. */
+  private starting = 0
   /** Counts pick requests and cancels, so a cancel during a pick's setup stops it. */
   private picks = 0
 
@@ -132,6 +152,8 @@ export class Controller {
     const req = { ...fields, name: input.name.trim(), startUrl: normalizeUrl(input.startUrl), ...(startState ? { startState } : {}) }
     const generation = ++this.startGeneration
     this.startingPlace = req.place
+    // Counted before the first wait, so a scheduled run can't start while the browser opens.
+    this.starting++
     let handle: BrowserHandle
     let state: SavedState | undefined
     try {
@@ -145,6 +167,7 @@ export class Controller {
     } finally {
       // From here the active recording holds its place (it's set without waiting). A cancelled start's was cleared on cancel.
       if (generation === this.startGeneration) this.startingPlace = undefined
+      this.starting--
     }
     if (generation !== this.startGeneration || this.active) {
       await handle.close()
@@ -657,7 +680,105 @@ export class Controller {
    * Runs a saved test, headless unless `visible`; against one of its suite's environments when `environmentId` is given.
    * Retries a failing step once when its suite says to.
    */
-  async replayTest(id: string, { visible = false, environmentId }: { visible?: boolean; environmentId?: string } = {}): Promise<ReplayResult> {
+  async replayTest(id: string, opts: { visible?: boolean; environmentId?: string } = {}): Promise<ReplayResult> {
+    if (this.scheduled) throw new Error(SCHEDULED_RUN_BUSY)
+    return this.replayOne(id, opts)
+  }
+
+  /** Whether a replay or recording is under way, so a scheduled run must wait for it. */
+  get isBusy(): boolean {
+    return this.replays > 0 || this.suiteHolds > 0 || !!this.active || this.starting > 0 || !!this.scheduled
+  }
+
+  /**
+   * Notes that the window started or ended a suite run, so a scheduled run waits for all of it.
+   * Refuses to start one while a scheduled run is under way.
+   */
+  holdForSuiteRun(on: boolean): void {
+    if (on && this.scheduled) throw new Error(SCHEDULED_RUN_BUSY)
+    this.suiteHolds = Math.max(0, this.suiteHolds + (on ? 1 : -1))
+  }
+
+  /** Ends the window's suite runs, as a reload or a closed window does. */
+  releaseSuiteHolds(): void {
+    this.suiteHolds = 0
+  }
+
+  /** The suite run its schedule started, while it runs. */
+  get scheduledRun(): SuiteRunState | null {
+    return this.scheduled ?? null
+  }
+
+  /** Stops the scheduled run once the tests it's running finish. */
+  stopScheduledRun(): void {
+    if (this.scheduled) this.stopScheduled = true
+  }
+
+  /**
+   * Replays every test in the suite headless, as Run suite does: in the order it lists them, as many at once as its
+   * Tests at once setting allows, with in-app browser tests one at a time. Runs against the environment
+   * `environmentId` names, if any. Emits `suite-run:scheduled` with its progress, and null when it ends.
+   */
+  async runScheduledSuite(suiteId: string, environmentId?: string): Promise<SuiteRunOutcome> {
+    if (this.isBusy) throw new Error('A replay or recording is under way.')
+    // Claimed at once, so no replay or recording starts while the tests are listed.
+    const show = (state: SuiteRunState): void => {
+      this.scheduled = state
+      this.emit('suite-run:scheduled', state)
+    }
+    show({ suiteId, started: 0, done: 0, total: 0, atOnce: 1 })
+    this.stopScheduled = false
+    const results = new Map<string, ReplayResult>()
+    /** Tests deleted since the run began. */
+    const gone = new Set<string>()
+    try {
+      const suites = await this.store.listSuites()
+      const suite = suites.find((s) => s.id === suiteId)
+      if (!suite) throw new Error('That suite no longer exists.')
+      const env = environmentId ? suite.environments?.find((e) => e.id === environmentId) : undefined
+      if (environmentId && !env) throw new Error(`“${suite.name}” has no such environment any more.`)
+      const tests = suiteTests(suites, await this.store.listTests(), suite)
+      if (!tests.length) throw new Error(`“${suite.name}” has no tests.`)
+      const atOnce = Math.min(parallelOf(suite), tests.length)
+      show({ suiteId, started: 0, done: 0, total: tests.length, atOnce })
+      await runPool(
+        tests,
+        atOnce,
+        async (t) => {
+          try {
+            results.set(t.id, await this.replayOne(t.id, env ? { environmentId: env.id } : {}))
+          } catch (err) {
+            // A test deleted during the run didn't fail.
+            if ((err as NodeJS.ErrnoException).code === 'ENOENT') gone.add(t.id)
+            else if (env && !(await this.environmentExists(suiteId, env.id))) {
+              // Nor did one whose environment was deleted (its schedule was removed first): the run stops there.
+              gone.add(t.id)
+              this.stopScheduled = true
+            } else results.set(t.id, { ok: false, error: (err as Error).message })
+          }
+        },
+        { stopped: () => this.stopScheduled, progress: (p) => show({ suiteId, ...p }) }
+      )
+      return {
+        suite: suite.name,
+        ...(env ? { env: env.name } : {}),
+        results: tests.filter((t) => results.has(t.id)).map((t) => ({ testId: t.id, testName: t.name, result: results.get(t.id)! })),
+        stopped: results.size + gone.size < tests.length
+      }
+    } finally {
+      this.scheduled = undefined
+      this.stopScheduled = false
+      this.emit('suite-run:scheduled', null)
+    }
+  }
+
+  private async environmentExists(suiteId: string, envId: string): Promise<boolean> {
+    // Suites that can't be read don't say it was deleted.
+    const suites = await this.store.listSuites().catch(() => null)
+    return !suites || !!suites.find((s) => s.id === suiteId)?.environments?.some((e) => e.id === envId)
+  }
+
+  private async replayOne(id: string, { visible = false, environmentId }: { visible?: boolean; environmentId?: string } = {}): Promise<ReplayResult> {
     if (this.watching || (visible && this.replays > 0)) throw new Error('A replay is already running.')
     this.replays++
     this.watching = visible

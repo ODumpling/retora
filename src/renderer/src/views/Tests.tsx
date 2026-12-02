@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
-import { Braces, Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
+import { Braces, CalendarClock, Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2, X } from 'lucide-react'
 import { passedOnRetry, stepList } from '../../../shared/steps'
 import { generatedSummary } from '../../../shared/generated'
-import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
+import { dayName, describeSchedule, WEEK } from '../../../shared/schedule'
+import { parallelOf, runPool, SCHEDULED_RUN_BUSY, suiteTests, type PoolProgress } from '../../../shared/suiteRun'
+import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type SuiteRunState, type SuiteSchedule, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
 import { foundBySummary, selectorUpdates } from '../../../shared/locators'
 import {
   allPlaces,
@@ -39,6 +41,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { TestEditor } from './TestEditor'
 import { FlakyBadge, RECENT, ReplayStrip, TestHistory } from './TestHistory'
 
@@ -56,18 +59,10 @@ interface SuiteResult {
 }
 /** The Run against value for the site each test was recorded on. */
 const RECORDED = 'recorded'
-/** A suite or group run under way. */
-interface SuiteRun {
+/** A suite or group run under way: tests begun, finished, and in the run, and how many run at once. */
+interface SuiteRun extends PoolProgress {
   runId: string
-  /** Tests begun, finished, and in the run. */
-  started: number
-  done: number
-  total: number
-  /** How many run at once. */
-  atOnce: number
 }
-/** How many of the suite's tests run at once. */
-const parallelOf = ({ parallel }: TestSuite): number => (Number.isInteger(parallel) ? Math.max(1, Math.min(MAX_PARALLEL, parallel!)) : 1)
 
 export function TestsView(props: {
   suites: TestSuite[]
@@ -79,6 +74,8 @@ export function TestsView(props: {
   setScope: (s: Scope) => void
   /** Set here so App can leave the editor before showing other tests. */
   leaveEditor: MutableRefObject<(quiet?: boolean) => Promise<boolean>>
+  /** A suite run its schedule started, while it runs. */
+  scheduledRun: SuiteRunState | null
   onChange: () => Promise<unknown>
 }) {
   const { suites, tests, onChange } = props
@@ -99,6 +96,8 @@ export function TestsView(props: {
   /** The last run of each suite or group, by its id. */
   const [suiteResults, setSuiteResults] = useState<Record<string, SuiteResult>>({})
   const stopSuite = useRef(false)
+  /** Whether a suite run is asking to start. */
+  const suiteStarting = useRef(false)
   /** Tests at once picked in each suite, by suite id, used before the saved setting reloads. */
   const [parallelPick, setParallelPick] = useState<Record<string, number>>({})
   const atOnceFor = (suite: TestSuite): number => parallelPick[suite.id] ?? parallelOf(suite)
@@ -133,6 +132,7 @@ export function TestsView(props: {
   const [envForm, setEnvForm] = useState<{ suiteId: string; env?: TestEnvironment; name: string; baseUrl: string } | null>(null)
   const [varForm, setVarForm] = useState<{ suiteId: string; variable?: SuiteVariable; name: string; value: string; byEnv: Record<string, string> } | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
+  const [scheduleForm, setScheduleForm] = useState<{ suite: TestSuite; time: string; days: string[]; envId: string } | null>(null)
 
   useEffect(
     () =>
@@ -147,7 +147,7 @@ export function TestsView(props: {
   const inSuiteOnly = (suiteId: string): TestCase[] => placed.filter(({ place }) => place?.suite.id === suiteId && !place.group).map(({ test }) => test)
   const noSuite = placed.filter(({ place }) => !place).map(({ test }) => test)
   /** The suite's tests in the order they're listed: its own, then each group's. */
-  const inSuite = (suite: TestSuite): TestCase[] => [...inSuiteOnly(suite.id), ...suite.groups.flatMap((g) => inGroup(g.id))]
+  const inSuite = (suite: TestSuite): TestCase[] => suiteTests(suites, tests, suite)
 
   /** The environment picked for the test's suite, if any. */
   const envFor = (t: TestCase): TestEnvironment | undefined => {
@@ -167,7 +167,9 @@ export function TestsView(props: {
       await reload().catch(() => undefined)
       return r.ok
     } catch (err) {
-      setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err), env: env?.name, at: Date.now() } }))
+      // Refused as a scheduled run began, before this window heard of it: not the test's result.
+      if (errorText(err).includes(SCHEDULED_RUN_BUSY)) setError(SCHEDULED_RUN_BUSY)
+      else setResults((prev) => ({ ...prev, [t.id]: { ok: false, error: errorText(err), env: env?.name, at: Date.now() } }))
       return false
     } finally {
       setRunning((prev) => {
@@ -187,38 +189,32 @@ export function TestsView(props: {
     const runId = group?.id ?? suite.id
     const items = group ? inGroup(group.id) : inSuite(suite)
     const env = suite.environments?.find((e) => e.id === envChoice[suite.id])
-    const atOnce = Math.min(atOnceFor(suite), items.length)
+    // Marked running at once, so a second click can't start another run while the hold is asked for.
+    if (suiteStarting.current) return
+    suiteStarting.current = true
+    setSuiteRun({ runId, started: 0, done: 0, total: items.length, atOnce: Math.min(atOnceFor(suite), items.length) })
+    setError('')
+    // So a scheduled run waits for the whole suite, not only the test running now. Refused while one runs.
+    try {
+      await api.invoke('suites:hold', true)
+    } catch (err) {
+      setError(errorText(err))
+      setSuiteRun(null)
+      return
+    } finally {
+      suiteStarting.current = false
+    }
     stopSuite.current = false
     setSuiteResults(({ [runId]: _old, ...rest }) => rest)
-    const queue = [...items]
-    let inAppRunning = false
     let passed = 0
     let done = 0
-    const show = (): void => setSuiteRun({ runId, started: items.length - queue.length, done, total: items.length, atOnce })
-    /**
-     * Takes the next test until none are left or the run is stopped. Skips in-app tests while one runs;
-     * if only those are left, the worker running one takes them.
-     */
-    const worker = async (): Promise<void> => {
-      while (!stopSuite.current) {
-        const i = queue.findIndex((t) => t.browser !== 'inapp' || !inAppRunning)
-        if (i === -1) return
-        const [t] = queue.splice(i, 1)
-        const inApp = t.browser === 'inapp'
-        if (inApp) inAppRunning = true
-        show()
-        try {
-          if (await runTest(t, false)) passed++
-        } finally {
-          if (inApp) inAppRunning = false
-        }
-        done++
-        if (items.length - queue.length > done) show() // others still running
-      }
-    }
     try {
-      await Promise.all(Array.from({ length: atOnce }, worker))
+      done = await runPool(items, atOnceFor(suite), async (t) => void ((await runTest(t, false)) && passed++), {
+        stopped: () => stopSuite.current,
+        progress: (p) => setSuiteRun({ runId, ...p })
+      })
     } finally {
+      void api.invoke('suites:hold', false).catch(() => undefined)
       setSuiteRun(null)
       const seq = ++resultSeq.current
       setSuiteResults((prev) => ({ ...prev, [runId]: { passed, total: done, env: env?.name, stopped: done < items.length, seq } }))
@@ -228,7 +224,8 @@ export function TestsView(props: {
   const [savingRetry, setSavingRetry] = useState(false)
   /** Whether a test's selectors are being updated; until the list shows them, editing it would start from the old ones. */
   const [updatingSelectors, setUpdatingSelectors] = useState(false)
-  const busy = running.size > 0 || suiteRun !== null || savingRetry || updatingSelectors
+  const scheduled = props.scheduledRun
+  const busy = running.size > 0 || suiteRun !== null || scheduled !== null || savingRetry || updatingSelectors
 
   const act = async (fn: () => Promise<unknown>): Promise<void> => {
     setError('')
@@ -264,7 +261,10 @@ export function TestsView(props: {
   }
 
   const row = (t: TestCase) => {
-    const r = t.id in results ? results[t.id] : t.replays?.at(-1)
+    // This session's result, unless a scheduled run saved a later one.
+    const mine = results[t.id]
+    const saved = t.replays?.at(-1)
+    const r = !(t.id in results) ? saved : mine && saved && saved.at > (mine.at ?? 0) ? saved : (mine ?? saved)
     const where = findPlace(suites, t)
     return (
       <li key={t.id} className="flex items-center gap-3 border-t px-4 py-3 first:border-t-0">
@@ -528,6 +528,22 @@ export function TestsView(props: {
           showEnvs={!!showEnvs[suite.id]}
           onToggleEnvs={() => setShowEnvs((prev) => ({ ...prev, [suite.id]: !prev[suite.id] }))}
           runLabel={group ? 'Run group' : 'Run suite'}
+          scheduled={scheduled?.suiteId === suite.id ? scheduled : null}
+          onStopScheduled={() => act(() => api.invoke('suites:stop-scheduled-run'))}
+          schedule={
+            group
+              ? undefined
+              : {
+                  onEdit: () =>
+                    setScheduleForm({
+                      suite,
+                      time: suite.schedule?.time ?? '07:00',
+                      days: (suite.schedule?.days ?? [1, 2, 3, 4, 5]).map(String),
+                      envId: suite.schedule?.environmentId ?? RECORDED
+                    }),
+                  onRemove: () => act(() => api.invoke('suites:schedule', { suiteId: suite.id, schedule: null }))
+                }
+          }
           runAll={group ? { label: `Run all ${all.length} in ${suite.name}`, count: all.length, onRun: () => runSuite(suite) } : undefined}
           onAddEnv={() => setEnvForm({ suiteId: suite.id, name: '', baseUrl: '' })}
           onEditEnv={(env) => setEnvForm({ suiteId: suite.id, env, name: env.name, baseUrl: env.baseUrl })}
@@ -601,10 +617,74 @@ export function TestsView(props: {
     )
   }
 
+  const scheduledSuite = scheduled && suites.find((s) => s.id === scheduled.suiteId)
   return (
     <div className="mx-auto max-w-[1040px] px-7 pt-7 pb-12">
+      {scheduledSuite && found?.suite.id !== scheduledSuite.id && (
+        <p role="status" className="mb-4 flex items-center gap-2 rounded-lg border bg-muted px-3 py-2 text-[13px]">
+          <CalendarClock className="size-4 shrink-0" aria-hidden />
+          <span>
+            A scheduled run of {scheduledSuite.name} is under way{scheduled.total ? `: ${scheduled.done} of ${scheduled.total} done` : ''}. Replays can start when it ends.
+          </span>
+        </p>
+      )}
       {page}
       {confirmDialog}
+      <FormDialog
+        open={scheduleForm !== null}
+        onOpenChange={(o) => !o && setScheduleForm(null)}
+        title={`Schedule ${scheduleForm?.suite.name ?? ''}`}
+        description="While Retora is open, the suite runs headless at this time, as Run suite does. If a test fails, a desktop notification opens its report."
+        submit="Save schedule"
+        canSubmit={!!scheduleForm?.time && scheduleForm.days.length > 0}
+        onSubmit={async () => {
+          const f = scheduleForm!
+          const schedule: SuiteSchedule = { time: f.time, days: f.days.map(Number), ...(f.envId !== RECORDED ? { environmentId: f.envId } : {}) }
+          await api.invoke('suites:schedule', { suiteId: f.suite.id, schedule })
+          setScheduleForm(null)
+          await onChange()
+        }}
+      >
+        <Field label="Time" htmlFor="schedule-time">
+          <Input id="schedule-time" type="time" required className="w-32" value={scheduleForm?.time ?? ''} onChange={(e) => setScheduleForm({ ...scheduleForm!, time: e.target.value })} />
+        </Field>
+        <div className="flex flex-col gap-1.5">
+          <span id="schedule-days" className="text-[13px] font-semibold">
+            Days
+          </span>
+          <ToggleGroup
+            type="multiple"
+            variant="outline"
+            size="sm"
+            aria-labelledby="schedule-days"
+            value={scheduleForm?.days ?? []}
+            onValueChange={(days) => setScheduleForm({ ...scheduleForm!, days })}
+          >
+            {WEEK.map((d) => (
+              <ToggleGroupItem key={d} value={String(d)} className="data-[state=on]:bg-brand-soft data-[state=on]:font-semibold data-[state=on]:text-primary">
+                {dayName(d)}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </div>
+        {(scheduleForm?.suite.environments?.length ?? 0) > 0 && (
+          <Field label="Run against" htmlFor="schedule-env">
+            <Select value={scheduleForm?.envId ?? RECORDED} onValueChange={(envId) => setScheduleForm({ ...scheduleForm!, envId })}>
+              <SelectTrigger id="schedule-env" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={RECORDED}>Recorded site</SelectItem>
+                {scheduleForm!.suite.environments!.map((e) => (
+                  <SelectItem key={e.id} value={e.id} title={e.baseUrl}>
+                    {e.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        )}
+      </FormDialog>
       <FormDialog
         open={newGroup !== null}
         onOpenChange={(o) => !o && setNewGroup(null)}
@@ -738,6 +818,11 @@ function SuiteRunBar(props: {
   showEnvs: boolean
   onToggleEnvs: () => void
   runLabel: string
+  /** A run of this suite its schedule started, while it runs. */
+  scheduled: SuiteRunState | null
+  onStopScheduled: () => void
+  /** Sets or removes the suite's schedule, on the suite's page. */
+  schedule?: { onEdit: () => void; onRemove: () => void }
   /** On a group page, runs the whole suite. */
   runAll?: { label: string; count: number; onRun: () => void }
   onAddEnv: () => void
@@ -756,6 +841,12 @@ function SuiteRunBar(props: {
   const pickId = `run-against-${props.suite.id}`
   const parallelId = `parallel-${props.suite.id}`
   const run = props.run
+  const current = props.suite.schedule
+  /** The schedule, with the environment it runs against. */
+  const scheduleText = (s: SuiteSchedule): string => {
+    const env = envs.find((e) => e.id === s.environmentId)
+    return `${describeSchedule(s)}${env ? ` on ${env.name}` : ''}`
+  }
   return (
     <div className="overflow-hidden rounded-xl border bg-card shadow-xs">
       <div className="flex flex-wrap items-center gap-3 px-4 py-3">
@@ -811,8 +902,36 @@ function SuiteRunBar(props: {
           <Checkbox checked={props.suite.retryFailedSteps === true} disabled={props.busy} onCheckedChange={(c) => props.onRetryChange(c === true)} />
           Retry failed steps once
         </Label>
+        {props.schedule && (
+          <div className="flex items-center">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={props.schedule.onEdit}
+              aria-label={current ? `Edit schedule: ${scheduleText(current)}` : undefined}
+              title="Run the suite by itself at a time of day while Retora is open"
+            >
+              <CalendarClock />
+              {current ? scheduleText(current) : 'Schedule'}
+            </Button>
+            {current && (
+              <Button variant="ghost" size="icon-xs" aria-label="Remove schedule" title="Remove schedule" onClick={props.schedule.onRemove}>
+                <X />
+              </Button>
+            )}
+          </div>
+        )}
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {run ? (
+          {props.scheduled ? (
+            <>
+              <span className="text-muted-foreground" aria-live="polite">
+                Scheduled run: {props.scheduled.total ? `${props.scheduled.done} of ${props.scheduled.total} done…` : 'starting…'}
+              </span>
+              <Button variant="outline" size="sm" onClick={props.onStopScheduled}>
+                {props.scheduled.atOnce === 1 ? 'Stop after this test' : 'Stop after these tests'}
+              </Button>
+            </>
+          ) : run ? (
             <>
               <span className="text-muted-foreground" aria-live="polite">
                 {run.atOnce === 1
