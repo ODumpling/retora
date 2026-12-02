@@ -108,7 +108,7 @@ export class Store {
         written.push(slot)
       }
       await mkdir(this.testsDir, { recursive: true })
-      await writeWhole(this.testFile(test.id), JSON.stringify({ ...stored, templates: TEMPLATES }, null, 2))
+      await writeWhole(this.testFile(test.id), JSON.stringify({ ...stored, templates: Math.max(test.templates ?? 0, TEMPLATES) }, null, 2))
     } catch (err) {
       await Promise.all(written.map((slot) => this.vault.delete(account(test.id, slot)).catch(() => undefined)))
       throw err

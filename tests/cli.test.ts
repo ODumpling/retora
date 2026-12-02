@@ -300,7 +300,8 @@ describe('runCli with a suite', () => {
       checks: { passed: 0, total: 1 },
       generated: [{ name: 'random.email', value: 'retora-abc@example.com' }]
     }
-    const r = await runSuite({ suite: 's1', junit: 'out/junit.xml', json: 'out/results.json' }, { t2: failed })
+    const signedUp: ReplayResult = { ok: true, generated: [{ name: 'now', value: '2027-01-15T08:00:00Z' }] }
+    const r = await runSuite({ suite: 's1', junit: 'out/junit.xml', json: 'out/results.json' }, { t2: failed, t4: signedUp })
     expect(r.code).toBe(1)
     expect(r.replayed.map(([id]) => id)).toEqual(['t3', 't2', 't4', 't1'])
     expect(r.out.slice(-3)).toEqual(['3 of 4 passed.', 'JUnit results: /work/out/junit.xml', 'JSON results: /work/out/results.json'])
@@ -312,7 +313,17 @@ describe('runCli with a suite', () => {
       [
         '    <testcase name="Buy eggs" classname="Farm House.Eggs" time="1.500">',
         '      <failure message="Failed at step 3 (0 of 1 checks passed): Expected “£1” but saw “£2”" type="failure">Failed at step 3 (0 of 1 checks passed): Expected “£1” but saw “£2”',
+        'Generated {{random.email}} = “retora-abc@example.com”.',
         'Report: /data/reports/r1/report.html</failure>',
+        '    </testcase>'
+      ].join('\n')
+    )
+    // a pass shows the values it made up too
+    expect(junit).toContain(
+      [
+        '    <testcase name="Old egg test" classname="Farm House.Eggs" time="1.500">',
+        '      <system-out>Passed.',
+        'Generated {{now}} = “2027-01-15T08:00:00Z”.</system-out>',
         '    </testcase>'
       ].join('\n')
     )

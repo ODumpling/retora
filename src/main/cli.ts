@@ -384,9 +384,11 @@ export function junitXml({ scope, env, startedAt, ms, runs }: RunResults): strin
   for (const r of runs) {
     const name = shared.has(key(r)) ? `${r.test.name} (${r.test.id})` : r.test.name
     const open = `    <testcase name="${xml(name, true)}" classname="${xml(classname(r), true)}" time="${seconds(r.ms)}"`
-    const body = r.report ? `${r.message}\nReport: ${r.report}` : r.message
+    // The values a run made up, so CI that keeps only this file can find, say, the account a signup test made.
+    const generated = r.result?.generated?.length ? `Generated ${generatedSummary(r.result.generated)}.` : ''
+    const body = [r.message, generated, r.report ? `Report: ${r.report}` : ''].filter(Boolean).join('\n')
     const s = status(r)
-    if (s === 'passed' && !r.report) lines.push(`${open}/>`)
+    if (s === 'passed' && !r.report && !generated) lines.push(`${open}/>`)
     else if (s === 'passed') lines.push(`${open}>`, `      <system-out>${xml(body)}</system-out>`, '    </testcase>')
     else {
       const tag = s === 'failed' ? 'failure' : 'error'

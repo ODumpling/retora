@@ -145,6 +145,9 @@ describe('tests saved before generated values', () => {
       // nor is a test saved by a later version
       await writeFile(join(dir, 'tests', 'v9.json'), JSON.stringify({ ...saved, id: 'v9', templates: 9 }))
       expect((await store.getTest('v9')).steps).toEqual(steps)
+      // and saving it keeps its stamp, so it isn't read as this version's
+      await store.saveTest(await store.getTest('v9'))
+      expect((await store.getTest('v9')).templates).toBe(9)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
