@@ -121,7 +121,7 @@ export class Controller {
   /** Replays running now. Headless ones run side by side, as a suite does; a watched one runs alone. */
   private replays = 0
   private watching = false
-  /** The suite run its schedule started, while it runs. Other replays wait for it to end. */
+  /** The suite run its schedule started, while it runs. Other replays can’t start until it ends. */
   private scheduled?: SuiteRunState
   /** Set to stop the scheduled run after the tests it's running. */
   private stopScheduled = false
