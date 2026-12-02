@@ -182,6 +182,58 @@ it('posts a suite run’s failures to the suite’s Slack webhook', async () => 
   }
 })
 
+it.each([
+  ['the in-app browser', 'inapp'],
+  ['Chrome', 'chrome']
+] as const)('serves a test’s mocked responses in %s, in a suite run against an environment', async (_browser, browser) => {
+  const data = await mkdtemp(join(tmpdir(), 'retora-cli-'))
+  try {
+    const origin = new URL(site.url).origin
+    await writeFile(join(data, 'suites.json'), JSON.stringify([{ id: 'farm', name: 'Farm House', groups: [], environments: [{ id: 'local', name: 'Local', baseUrl: origin }] }]))
+    // Recorded on a site that doesn't exist: the mocks of its requests move to the environment with it.
+    const recorded = 'http://shop.invalid'
+    const test: TestCase = {
+      id: 'mocked',
+      name: 'Stock from a mocked backend',
+      suiteId: 'farm',
+      startUrl: `${recorded}/stock`,
+      browser,
+      steps: [
+        { type: 'navigate', url: `${recorded}/stock`, at: 0 },
+        // the page itself is mocked, and the stock it fetches: slow, and failing
+        { type: 'check', selector: '#stock', expected: 'Sold out', match: 'equals', at: 0 },
+        { type: 'check', selector: '#again', expected: 'Down', match: 'equals', at: 0 }
+      ],
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      mocks: [
+        {
+          method: 'GET',
+          url: `${recorded}/stock`,
+          status: 200,
+          headers: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+          body:
+            '<!doctype html><p id="stock"></p><p id="again"></p><script>' +
+            "fetch('/api/stock').then((r) => r.json()).then((j) => (stock.textContent = j.inStock ? 'In stock' : 'Sold out'));" +
+            "fetch('/api/stock?again').then(() => (again.textContent = 'Up'), () => (again.textContent = 'Down'))</script>"
+        },
+        { method: 'GET', url: `${recorded}/api/stock`, status: 200, headers: [{ name: 'Content-Type', value: 'application/json' }], body: '{"inStock":false}', delayMs: 500 },
+        { method: 'GET', url: `${recorded}/api/stock?again`, status: 200, headers: [], body: '', fail: true }
+      ]
+    }
+    await mkdir(join(data, 'tests'), { recursive: true })
+    await writeFile(join(data, 'tests', 'mocked.json'), JSON.stringify(test))
+    const before = site.paths.length
+    const r = await retora(['run', '--suite', 'Farm House', '--env', 'Local'], { data })
+    expect(r.code, r.out + r.err).toBe(0)
+    expect(r.out).toContain('Passed (2 of 2 checks passed).')
+    // nothing reached the site: the page and the stock were mocked
+    expect(site.paths.slice(before).filter((p) => !p.startsWith('/favicon'))).toEqual([])
+  } finally {
+    await rm(data, { recursive: true, force: true })
+  }
+})
+
 it('exits 2 for a test that does not exist', async () => {
   const r = await retora(['run', 'Nope'])
   expect(r.code).toBe(2)

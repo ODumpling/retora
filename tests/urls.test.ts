@@ -62,6 +62,17 @@ describe('retarget', () => {
     ])
   })
 
+  it('moves mocks of the recorded site’s requests with it', () => {
+    const mocks = [
+      { method: 'GET', url: 'https://farm.example/api/stock?id=1', status: 500, headers: [], body: '' },
+      { method: 'GET', url: 'https://pay.example/api', status: 500, headers: [], body: '' }
+    ]
+    expect(retarget('https://farm.example/', [], 'http://localhost:3000', mocks).mocks?.map((m) => m.url)).toEqual([
+      'http://localhost:3000/api/stock?id=1',
+      'https://pay.example/api'
+    ])
+  })
+
   it('refuses tests that open a file', () => {
     expect(() => retarget('file:///tmp/a.html', [], 'https://farm.example')).toThrow('can’t run against an environment')
   })

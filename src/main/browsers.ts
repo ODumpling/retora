@@ -30,6 +30,11 @@ export interface BrowserHandle {
   onClosed(listener: () => void): void
   /** A tab or popup opened by the page, announced in the order they opened. */
   onNewTab(listener: (tab: BrowserTab) => void): void
+  /**
+   * Each popup's session the moment it attaches, before the popup's first request and before `onNewTab` announces it,
+   * for setup its first page load needs. In-app browser only; Playwright sets up Chrome and Edge's popups itself.
+   */
+  onPopupSession?(listener: (session: CdpSession) => void): void
   /** The user moved the page with the browser's own controls (back, forward, reload, address bar), or stopped it. In-app browser only. */
   onUserNavigation?(listener: (kind: 'go' | 'stop') => void): void
   close(): Promise<void>
@@ -42,6 +47,11 @@ export interface LaunchOptions {
   replay?: boolean
   /** Screen size or device the page runs at; by default the window's own size (headless: HEADLESS_VIEWPORT). */
   screen?: ScreenSize
+  /**
+   * Keep the site's service workers out, as a replay with mocked responses does: a worker could answer in a mock's
+   * place. Chrome and Edge block them from the start; the in-app browser bypasses them per tab (see ResponseMocks).
+   */
+  blockServiceWorkers?: boolean
 }
 
 /**
@@ -83,7 +93,7 @@ export function closedTab(): Pick<BrowserTab, 'session' | 'onClosed'> {
 /** Launches the user's installed Chrome or Edge. */
 export async function launchExternal(
   channel: 'chrome' | 'msedge',
-  opts: { headless?: boolean; replay?: boolean; screen?: ScreenSize } = {}
+  opts: { headless?: boolean; replay?: boolean; screen?: ScreenSize; blockServiceWorkers?: boolean } = {}
 ): Promise<BrowserHandle> {
   let browser
   try {
@@ -93,8 +103,8 @@ export async function launchExternal(
     throw new Error(`Could not start ${name}. Is it installed? (${(err as Error).message.split('\n')[0]})`)
   }
   const { screen } = opts
-  const context = await browser.newContext(
-    screen
+  const context = await browser.newContext({
+    ...(screen
       ? {
           viewport: { width: screen.width, height: screen.height },
           deviceScaleFactor: screen.scale ?? 1,
@@ -102,8 +112,9 @@ export async function launchExternal(
           hasTouch: !!screen.mobile,
           ...(screen.userAgent ? { userAgent: screen.userAgent } : {})
         }
-      : { viewport: opts.headless ? HEADLESS_VIEWPORT : null }
-  )
+      : { viewport: opts.headless ? HEADLESS_VIEWPORT : null }),
+    ...(opts.blockServiceWorkers ? { serviceWorkers: 'block' as const } : {})
+  })
   // On a phone or tablet a popup opens full screen, whatever size window.open asks for. Without the size, Playwright
   // opens it at the test's screen from its first script; with it, at the size asked for.
   if (screen?.mobile) await context.addInitScript(POPUP_FULL_SCREEN)

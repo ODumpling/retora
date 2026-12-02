@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, Redo2, Undo2 } from 'lucide-react'
 import { isStateMatch, PAGE, PAGE_URL, unknownRandomText } from '../../../shared/checks'
 import { GENERATED_NAMES, generatedKind, isUnknownRandom } from '../../../shared/generated'
@@ -16,6 +16,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { draftsKey, fromDrafts, MocksEditor, savedDrafts, type MockDraft } from './MocksEditor'
 import { BrowserPicker, ScreenPicker } from './NewRecording'
 import { Panel } from './Recording'
 
@@ -43,9 +44,11 @@ interface Draft {
   data: TestData | null
   /** Rows keep their key when moved, so inputs keep focus. */
   rows: { key: number; step: Step }[]
+  /** Responses a replay serves in place of the site's, as typed. */
+  mocks: MockDraft[]
 }
 
-/** Edits a saved test: its name, start URL, browser, screen, the state it starts from, and its steps. */
+/** Edits a saved test: its name, start URL, browser, screen, the state it starts from, its steps and its mocked responses. */
 export function TestEditor(props: {
   test: TestCase
   /** Names of the variables of the test's suite, which typed text and checks can use as `{{name}}`. */
@@ -68,10 +71,15 @@ export function TestEditor(props: {
       noConsoleErrors: !!test.noConsoleErrors,
       startState: test.startState ?? '',
       data: test.data ?? null,
-      rows: test.steps.map((step, key) => ({ key, step }))
+      rows: test.steps.map((step, key) => ({ key, step })),
+      mocks: savedDrafts(test)
     })
   )
-  const { name, startUrl, browser, screen, noConsoleErrors, startState, data, rows } = history.present
+  const { name, startUrl, browser, screen, noConsoleErrors, startState, data, rows, mocks } = history.present
+  /** The saved mocks as the editor shows them, to tell whether they changed. */
+  const [savedMocks] = useState(() => draftsKey(savedDrafts(test)))
+  // Kept between renders: bodies can be large, and the editor renders on each keystroke.
+  const mocksKey = useMemo(() => draftsKey(mocks), [mocks])
   /** Applies an edit. Edits in a row with the same `group` (typing into one field) undo together. */
   const change = (fn: (d: Draft) => Draft, group?: string): void => setHistory((h) => record(h, fn(h.present), group))
   const section = useRef<HTMLElement>(null)
@@ -94,7 +102,7 @@ export function TestEditor(props: {
       noConsoleErrors: !!test.noConsoleErrors,
       startState: test.startState ?? '',
       ...(test.data ? { data: test.data } : {})
-    })
+    }) || mocksKey !== savedMocks
   useEffect(() => {
     onState({ dirty, saving: saving || copying > 0 })
   }, [dirty, saving, copying, onState])
@@ -149,7 +157,7 @@ export function TestEditor(props: {
     setSaving(true)
     setError('')
     try {
-      await onSaved(await api.invoke<TestCase>('tests:update', test.id, edit))
+      await onSaved(await api.invoke<TestCase>('tests:update', test.id, { ...edit, mocks: fromDrafts(mocks) }))
     } catch (err) {
       setError(errorText(err))
     } finally {
@@ -300,6 +308,7 @@ export function TestEditor(props: {
             ))}
           </ol>
         </Panel>
+        <MocksEditor drafts={mocks} disabled={saving} onChange={(fn, group) => change((d) => ({ ...d, mocks: fn(d.mocks) }), group)} />
       </form>
     </section>
   )

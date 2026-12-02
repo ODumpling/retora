@@ -205,6 +205,7 @@ export async function launchInApp({ headless, replay, screen }: LaunchOptions): 
   // Tabs and popups the page opens get windows of their own, like a sign-in window, and are recorded there.
   const popups = new Set<BrowserWindow>()
   const tabListeners: ((tab: BrowserTab) => void)[] = []
+  const popupSessionListeners: ((session: CdpSession) => void)[] = []
   // Tabs are announced one at a time, so in the order they opened, each once it runs at the test's screen.
   let announcing = Promise.resolve()
   const allowPopups = (opener: WebContents): void => {
@@ -243,6 +244,7 @@ export async function launchInApp({ headless, replay, screen }: LaunchOptions): 
       try {
         contents.debugger.attach('1.3')
         const cdp = windowSession(popup, contents)
+        popupSessionListeners.forEach((l) => l(cdp))
         // The popup runs at the test's screen size too, before a step can run in it. It may have started loading
         // already: its window has the size from the start, and its layout follows the rest.
         if (atScreen) emulated = emulateScreen(cdp, screen, fit).catch(() => undefined)
@@ -304,6 +306,7 @@ export async function launchInApp({ headless, replay, screen }: LaunchOptions): 
     session: cdp,
     onClosed: (l) => void closedListeners.push(l),
     onNewTab: (l) => void tabListeners.push(l),
+    onPopupSession: (l) => void popupSessionListeners.push(l),
     onUserNavigation: (l) => void navListeners.push(l),
     close: async () => {
       if (!win.isDestroyed()) win.close()

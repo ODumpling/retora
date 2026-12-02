@@ -460,6 +460,8 @@ export interface TestCase {
   templates?: number
   /** Rows from a CSV file: replay runs once per row, each column a `{{name}}`. Missing: replay runs once. */
   data?: TestData
+  /** Responses a replay serves in place of the real ones. Missing: none, as in tests saved before mocks existed. */
+  mocks?: MockResponse[]
 }
 
 /**
@@ -473,6 +475,45 @@ export interface TestData {
   columns: string[]
   /** Each row's values, in column order. */
   rows: string[][]
+}
+
+/**
+ * A response a replay serves instead of the real one, to test a slow or failing backend.
+ * It answers requests with the same method and URL (ignoring any #fragment).
+ */
+export interface MockResponse {
+  /** Uppercase, such as GET. */
+  method: string
+  url: string
+  /** HTTP status, such as 200 or 500. Unused when `fail` is set. */
+  status: number
+  headers: MockHeader[]
+  body: string
+  /** `body` is base64, for binary bodies imported from a HAR file. */
+  base64?: boolean
+  /** Wait this long before answering. */
+  delayMs?: number
+  /** Fail the request as a network error instead of answering. */
+  fail?: boolean
+}
+
+export interface MockHeader {
+  name: string
+  value: string
+}
+
+/** A request a replay answered with a mock: the mock's method and URL, and how it answered. */
+export interface MockedRequest {
+  method: string
+  url: string
+  /** When the page sent it (Retora's clock); the answer came `delayMs` later. */
+  at: number
+  /** The status served; missing when it failed the request, or hadn't answered yet. */
+  status?: number
+  failed?: boolean
+  delayMs?: number
+  /** Still waiting out its delay when the replay ended: the page never got the answer. */
+  pending?: true
 }
 
 /** One replay of a test, kept with the test so its history shows after the app restarts. */
@@ -498,6 +539,8 @@ export interface NetworkEntry {
   startedAt: number
   durationMs?: number
   failed?: string
+  /** Answered by one of the test's mocks. */
+  mocked?: boolean
 }
 
 /** Something the page logged as an error during a replay. */
@@ -553,6 +596,8 @@ export interface Report {
   network?: NetworkEntry[]
   /** Errors the page logged; present when the test checks for them. */
   consoleErrors?: ConsoleError[]
+  /** Requests a replay answered with the test's mocks; missing when the test has none. */
+  mocked?: MockedRequest[]
   database?: DbSnapshot[]
   /** The kind of database the test uses, so its database checks' queries are read as its SQL. */
   databaseKind?: DbConfig['kind']
@@ -582,6 +627,8 @@ export interface ReportSummary {
   requests?: number
   /** Whether a database query returned rows (possibly none). False when every query failed. */
   database: boolean
+  /** Requests answered with mocks; missing when the test had none. */
+  mocked?: number
 }
 
 export interface RecordStartRequest {
@@ -622,6 +669,8 @@ export interface TestEdit {
   startState?: string
   /** Rows to replay the test once per row of; missing to replay it once. */
   data?: TestData
+  /** Responses a replay serves in place of the real ones; missing for none. */
+  mocks?: MockResponse[]
 }
 
 export interface ReplayRequest {

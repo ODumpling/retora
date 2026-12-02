@@ -6,8 +6,9 @@ import { PNG } from 'pngjs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchExternal, type BrowserHandle, type BrowserTab } from '../src/main/browsers'
 import { captureState, loadState } from '../src/main/browserState'
-import type { CdpSession } from '../src/main/cdp'
+import { evaluate, type CdpSession } from '../src/main/cdp'
 import { Controller, maskSecrets, normalizeUrl, validateEdit } from '../src/main/controller'
+import { ResponseMocks } from '../src/main/mocks'
 import { Recorder } from '../src/main/recorder'
 import { consoleErrorsByStep, renderReportHtml, requestsByStep, videoTimeline } from '../src/main/report'
 import { replay, StepError, type QueryRunner } from '../src/main/replayer'
@@ -3706,5 +3707,215 @@ describe('record → judge → replay in Chrome', () => {
     if (result.kind !== 'test') throw new Error('expected a test')
     // the page stays a phone's (a mobile layout), rather than a 393px desktop window
     expect(await c.replayTest(result.test.id)).toMatchObject({ ok: true, checks: { passed: 1, total: 1 } })
+  }, 120_000)
+
+  it('replays with mocked responses: a different body, a delay, an error, and lists them in the report', async () => {
+    const c = controller()
+    const stock = `${site.url}api/stock`
+    const test: TestCase = {
+      id: Store.newId(),
+      name: 'Sold out',
+      startUrl: site.url,
+      browser: 'chrome',
+      capture: { network: true, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate', url: site.url, at: 0 },
+        { type: 'click', selector: '.ping', at: 0 },
+        { type: 'check', selector: '#stock', expected: 'Sold out', match: 'equals', at: 0 }
+      ]
+    }
+    await store.saveTest(test)
+    const { id, createdAt: _c, capture: _cap, ...edit } = test
+    // the site says in stock; the mock says sold out
+    const soldOut = { method: 'GET', url: stock, status: 200, headers: [{ name: 'content-type', value: 'application/json' }], body: '{"inStock":false}' }
+    await c.updateTest(id, { ...edit, mocks: [soldOut] })
+    expect(await c.replayTest(id)).toEqual({ ok: true, checks: { passed: 1, total: 1 } })
+
+    // a slow backend: the answer waits, and the check still sees it
+    await c.updateTest(id, { ...edit, mocks: [{ ...soldOut, delayMs: 1500 }] })
+    const started = Date.now()
+    expect(await c.replayTest(id)).toMatchObject({ ok: true })
+    expect(Date.now() - started).toBeGreaterThan(1500)
+
+    // a failing backend: an HTTP error, then a network error; each report lists the mocked request
+    await c.updateTest(id, { ...edit, mocks: [{ ...soldOut, status: 503, body: 'down' }] })
+    let r = await c.replayTest(id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 2 })
+    let report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.mocked).toEqual([{ method: 'GET', url: stock, at: expect.any(Number), status: 503 }])
+    expect(report.network.find((e: { url: string }) => e.url === stock)).toMatchObject({ status: 503, mocked: true })
+    expect(report.network.find((e: { url: string }) => e.url === site.url).mocked).toBeUndefined()
+    const html = await readFile(join(dir, 'reports', r.reportId!, 'report.html'), 'utf8')
+    expect(html).toContain('Mocked responses (1)')
+    expect(html).toContain('503</span> <span class="u">' + stock)
+    expect((await store.listReports()).find((x) => x.id === r.reportId)?.mocked).toBe(1)
+
+    await c.updateTest(id, { ...edit, mocks: [{ ...soldOut, fail: true, delayMs: 200 }] })
+    r = await c.replayTest(id)
+    report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.mocked).toEqual([{ method: 'GET', url: stock, at: expect.any(Number), failed: true, delayMs: 200 }])
+    expect(report.network.find((e: { url: string }) => e.url === stock).failed).toBeTruthy()
+    expect(await readFile(join(dir, 'reports', r.reportId!, 'report.html'), 'utf8')).toContain('network error after 200 ms')
+
+    // a backend too slow for the check: the report says the page never got the answer
+    const impatient = { ...edit, steps: edit.steps.map((s, i) => (i === 2 ? { ...s, waitMs: 1000 } : s)) }
+    await c.updateTest(id, { ...impatient, mocks: [{ ...soldOut, delayMs: 8000 }] })
+    r = await c.replayTest(id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 2 })
+    report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.mocked).toEqual([{ method: 'GET', url: stock, at: expect.any(Number), delayMs: 8000, pending: true }])
+    expect(await readFile(join(dir, 'reports', r.reportId!, 'report.html'), 'utf8')).toContain('no answer yet (delayed 8000 ms)')
+
+    // a change to the mocks clears the history, as other replays saw other answers
+    expect((await store.getTest(id)).replays).toHaveLength(1)
+    // mocks are checked when saved; an edit without them drops them
+    await expect(c.updateTest(id, { ...edit, mocks: [soldOut, { ...soldOut, url: `${stock}#x` }] })).rejects.toThrow('already answers GET')
+    await expect(c.updateTest(id, { ...edit, mocks: [{ ...soldOut, status: 99 }] })).rejects.toThrow('Mocked response 1: the status must be from 200 to 599.')
+    expect((await c.updateTest(id, edit)).mocks).toBeUndefined()
+  }, 180_000) // four replays, two of them waiting out a failing check
+
+  it('mocks only requests with the mocked method and URL, and answers a cross-site request and its preflight', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const s = handle.session
+      const other = site.url.replace('127.0.0.1', 'localhost')
+      const mocks = new ResponseMocks([
+        { method: 'GET', url: `${site.url}api/stock?q=a*b`, status: 200, headers: [], body: 'mocked' },
+        { method: 'POST', url: `${site.url}api/clicked`, status: 201, headers: [], body: 'posted' },
+        // another site, asked with a header that needs a preflight, which that site doesn't answer for CORS
+        { method: 'PUT', url: `${other}api/stock`, status: 202, headers: [{ name: 'X-Mock', value: 'yes' }], body: 'cross' }
+      ])
+      await mocks.add(s)
+      await s.send('Page.navigate', { url: site.url })
+      await handle.page!.waitForSelector('#order')
+      const get = (url: string, method = 'GET', headers: Record<string, string> = {}): Promise<string> =>
+        evaluate<string>(
+          s,
+          `fetch(${JSON.stringify(url)}, { method: ${JSON.stringify(method)}, headers: ${JSON.stringify(headers)} }).then(async (r) => r.status + ' ' + (await r.text()), (e) => 'error ' + e.message)`
+        )
+      expect(await get('/api/stock?q=a*b')).toBe('200 mocked')
+      expect(await get('/api/stock?q=aXb')).toMatch(/^200 <!doctype/) // * is not a wildcard: the site answers
+      expect(await get('/api/clicked', 'POST')).toBe('201 posted')
+      expect(await get('/api/clicked')).toBe('200 ok') // another method goes to the site
+      expect(await get(`${other}api/stock`, 'PUT', { 'Content-Type': 'application/json', 'X-Token': 'a' })).toBe('202 cross')
+      expect(await get(`${other}api/stock`)).toBe('error Failed to fetch') // not mocked: the site doesn't allow it
+      expect(mocks.snapshot().map((m) => `${m.method} ${m.status}`)).toEqual(['GET 200', 'POST 201', 'PUT 202'])
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it.each(['playwright', 'cdp'] as const)('mocks a request the site’s service worker would answer, through %s', async (how) => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const mocks = new ResponseMocks([{ method: 'GET', url: `${site.url}api/sw-stock`, status: 200, headers: [], body: 'mocked' }])
+      if (how === 'playwright') await mocks.attach(handle)
+      else await mocks.add(handle.session)
+      const page = handle.page!
+      await page.goto(`${site.url}sw`)
+      await page.waitForSelector('#sw:has-text("controlled")')
+      // without mocks, the worker now answers: a second browser shows it does
+      const stock = (): Promise<string> => page.evaluate(() => fetch('/api/sw-stock').then((r) => r.text()))
+      expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true)
+      expect(await stock()).toBe('mocked')
+      await page.reload()
+      expect(await stock()).toBe('mocked')
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('in Chrome, a service worker answers /api/sw-stock when no mocks are set', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const page = handle.page!
+      await page.goto(`${site.url}sw`)
+      await page.waitForSelector('#sw:has-text("controlled")')
+      expect(await page.evaluate(() => fetch('/api/sw-stock').then((r) => r.text()))).toBe('from worker')
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('in Chrome, answers a cross-site mocked request and its preflight through Playwright, which mocks from a test file as written', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const other = site.url.replace('127.0.0.1', 'localhost')
+      // as a test file written by hand might have them: a lowercase method and a #fragment
+      const mocks = new ResponseMocks([
+        { method: 'put', url: `${other}api/stock#x`, status: 202, headers: [{ name: 'X-Mock', value: 'yes' }], body: 'cross' },
+        { method: 'GET', url: `${other}api/clicked`, status: 200, headers: [], body: 'simple' }
+      ])
+      await mocks.attach(handle)
+      const page = handle.page!
+      await page.goto(site.url)
+      const call = (url: string, method: string, headers: Record<string, string> = {}): Promise<string> =>
+        page.evaluate(
+          ([url, method, headers]) =>
+            fetch(url, { method, headers }).then(
+              async (r) => `${r.status} ${await r.text()}`,
+              (e: Error) => `error ${e.message}`
+            ),
+          [url, method, headers] as const
+        )
+      const before = site.paths.length
+      expect(await call(`${other}api/stock`, 'PUT', { 'Content-Type': 'application/json', 'X-Token': 'a' })).toBe('202 cross')
+      expect(await call(`${other}api/clicked`, 'GET')).toBe('200 simple')
+      expect(site.paths.slice(before)).toEqual([]) // neither the request nor its preflight reached the site
+      expect(mocks.snapshot().map((m) => `${m.method} ${m.url}`)).toEqual([`PUT ${other}api/stock`, `GET ${other}api/clicked`])
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('mocks requests in a popup and its cross-site iframe, and moves mocks of the site to an environment', async () => {
+    site.payments.length = 0
+    const c = controller()
+    const card = `${site.url.replace('127.0.0.1', 'localhost')}api/pay`
+    const test: TestCase = {
+      id: Store.newId(),
+      name: 'Pay in a mocked popup',
+      startUrl: `${site.url}pay-popup`,
+      browser: 'chrome',
+      capture: { network: false, database: null },
+      createdAt: Date.now(),
+      steps: [
+        { type: 'navigate', url: `${site.url}pay-popup`, at: 0 },
+        { type: 'click', selector: '#pay', at: 0 },
+        { type: 'fill', selector: 'input[name=number]', value: '4242424242424242', frame: ['#card'], tab: 1, at: 0 },
+        { type: 'press', selector: 'input[name=number]', key: 'Enter', frame: ['#card'], tab: 1, at: 0 },
+        { type: 'check', selector: '#status', expected: 'ending 4242', match: 'contains', frame: ['#card'], tab: 1, at: 0 },
+        { type: 'check', selector: '#tipped', expected: 'Mocked tip', match: 'equals', frame: ['iframe[name="tip"]'], tab: 1, at: 0 },
+        // fails, so the replay writes a report listing the mocked requests
+        { type: 'check', selector: '#nothing', expected: 'x', match: 'equals', tab: 1, at: 0, waitMs: 500 }
+      ]
+    }
+    await store.saveTest(test)
+    // the page of the popup's same-site iframe, which loads as the popup opens, and what its cross-site card iframe sends
+    // (Chrome won't let a mocked page itself frame a site on this computer: it counts as a public page)
+    const { id, createdAt: _c, capture: _cap, ...edit } = test
+    await c.updateTest(id, {
+      ...edit,
+      mocks: [
+        { method: 'GET', url: `${site.url}tip`, status: 200, headers: [{ name: 'Content-Type', value: 'text/html' }], body: '<h1 id="tipped">Mocked tip</h1>' },
+        { method: 'POST', url: card, status: 200, headers: [], body: 'ok', delayMs: 300 }
+      ]
+    })
+    const r = await c.replayTest(id)
+    expect(r).toMatchObject({ ok: false, failedStepIndex: 6 })
+    expect(site.payments).toEqual([]) // the card's payment never reached the site
+    const report = JSON.parse(await readFile(join(dir, 'reports', r.reportId!, 'report.json'), 'utf8'))
+    expect(report.mocked.map((m: { method: string; url: string }) => `${m.method} ${m.url}`)).toEqual([`GET ${site.url}tip`, `POST ${card}`])
+
+    // against an environment (the same site by another name), the mock of the test's own site moves with it
+    const suite = await store.createSuite('Mocks')
+    const staging = site.url.replace('127.0.0.1', 'localhost').replace(/\/$/, '')
+    const stg = await store.createEnvironment(suite.id, { name: 'Staging', baseUrl: staging })
+    await store.saveTest({ ...(await store.getTest(id)), suiteId: suite.id })
+    const env = await c.replayTest(id, { environmentId: stg.id })
+    const moved = JSON.parse(await readFile(join(dir, 'reports', env.reportId!, 'report.json'), 'utf8'))
+    expect(moved.mocked.map((m: { url: string }) => m.url)).toEqual([`${staging}/tip`, card])
+    expect(site.payments).toEqual([])
   }, 120_000)
 })

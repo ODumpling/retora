@@ -23,6 +23,7 @@ import { validateScreen } from '../shared/screens'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, MAX_WAIT_MS, runsInTab, stepList } from '../shared/steps'
 import { generatedForRun, namesUsed, queryNames, quotedNamesProblem, queryStepNames, type SqlDialect } from '../shared/queries'
 import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, requestMatches, windowStart } from '../shared/requests'
+import { mockUrl, normalizedMocks, validateMocks } from '../shared/mocks'
 import type {
   BrowserKind,
   CaptureOptions,
@@ -33,6 +34,7 @@ import type {
   FoundBy,
   Locator,
   PastReplay,
+  NetworkEntry,
   NewCheckStep,
   PickedElement,
   RecordFinishRequest,
@@ -74,6 +76,7 @@ import { evaluate, type CdpSession } from './cdp'
 import { ConsoleCapture } from './console'
 import { controlsTransaction, databaseQueries, snapshotDatabase } from './db'
 import { exportScript, isScriptLanguage, scriptFileName, type ScriptLanguage } from './exportScript'
+import { ResponseMocks } from './mocks'
 import { isPageOrFetch, NetworkCapture, RequestLog } from './network'
 import { DIALOG_OPEN, Recorder, tabField } from './recorder'
 import { redactHeaders } from './report'
@@ -921,7 +924,9 @@ export class Controller {
       }
       const suite = await this.suiteOf(saved)
       const environment = environmentId ? findEnvironment(saved, suite, environmentId) : undefined
-      const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl) } : saved
+      // Mocks as replay reads them, so a hand-written one with a bad URL is left out rather than stop the move.
+      const mocks = saved.mocks && normalizedMocks(saved.mocks)
+      const test = environment ? { ...saved, ...retarget(saved.startUrl, saved.steps, environment.baseUrl, mocks) } : saved
       const retry = suite?.retryFailedSteps === true
       // The suite's variables at their values for the environment, or the recorded site.
       const vars = suiteValues(suite?.variables, environment?.id)
@@ -976,6 +981,7 @@ export class Controller {
     let network: NetworkCapture | undefined
     let consoleErrors: ConsoleCapture | undefined
     let logged: ConsoleError[] | undefined
+    let mocks: ResponseMocks | undefined
     let screencast: Screencast | undefined
     let tabs: Tabs | undefined
     /** The size the browser opened at, for a test without a screen setting. */
@@ -1028,6 +1034,7 @@ export class Controller {
         // Missing when the browser never got to the page, so the report doesn't claim it logged nothing.
         // As the replay ended, so the report lists what its result saw, not an error logged while it's made.
         consoleErrors: logged ?? consoleErrors?.errors,
+        mocks,
         screencast,
         capture: test.capture
       })
@@ -1038,7 +1045,7 @@ export class Controller {
             throw err
           })
         : undefined
-      handle = await this.launch(test.browser, { headless: !visible, replay: true, screen: test.screen })
+      handle = await this.launch(test.browser, { headless: !visible, replay: true, screen: test.screen, ...(test.mocks?.length ? { blockServiceWorkers: true } : {}) })
       // Without a screen setting, the size the browser opened at, for the report should the page stop answering.
       if (!test.screen) {
         viewport = positiveSize(
@@ -1048,6 +1055,11 @@ export class Controller {
       // Before the screencast and captures, which are of the test's own steps.
       if (state) await loadState(handle.session, state)
       tabs = new Tabs(handle)
+      // After the state, which answers its own requests as it loads; before the first step opens the page.
+      if (test.mocks?.length) {
+        mocks = new ResponseMocks(test.mocks)
+        await mocks.attach(handle)
+      }
       screencast = new Screencast(handle.session)
       await screencast.start()
       if (test.capture.network) {
@@ -1064,6 +1076,7 @@ export class Controller {
         screencast?.add(session).catch(() => undefined)
         network?.add(session).catch(() => undefined)
         consoleErrors?.add(session).catch(() => undefined)
+        mocks?.add(session).catch(() => undefined)
       })
       await replay(tabs, test.steps, {
         retryFailedSteps,
@@ -1245,6 +1258,7 @@ export class Controller {
     session?: CdpSession
     network?: NetworkCapture
     consoleErrors?: ConsoleError[]
+    mocks?: ResponseMocks
     screencast?: Screencast
     capture: CaptureOptions
   }): Promise<Report> {
@@ -1272,6 +1286,17 @@ export class Controller {
     // Or, with the browser closed, the size the page had at the last step that kept where its element was, or as it began.
     const rect = !screen ? o.steps.findLast((s) => s.rect)?.rect : undefined
     screen ??= positiveSize(rect && { width: Math.round(rect.vw), height: Math.round(rect.vh) }) ?? o.viewport
+    const mocks = o.mocks?.snapshot()
+    // A mock answers every request with its method and URL, so those are the captured requests it answered.
+    const answered = new Set(mocks?.map((m) => `${m.method} ${m.url}`))
+    const wasMocked = (e: NetworkEntry): boolean => {
+      try {
+        return answered.has(`${e.method} ${mockUrl(e.url)}`)
+      } catch {
+        return false
+      }
+    }
+    const mocked = mocks?.map((m) => ({ ...m, url: maskTypedPasswords(m.url, o.steps) }))
     return {
       id: Store.newId(),
       testId: o.testId,
@@ -1305,10 +1330,12 @@ export class Controller {
             url: maskTypedPasswords(e.url, o.steps),
             postData: e.postData && maskSecrets(e.postData, o.steps),
             requestHeaders: redactHeaders(e.requestHeaders),
-            responseHeaders: e.responseHeaders && redactHeaders(e.responseHeaders)
+            responseHeaders: e.responseHeaders && redactHeaders(e.responseHeaders),
+            ...(wasMocked(e) ? { mocked: true } : {})
           }))
         : undefined,
       ...(o.consoleErrors ? { consoleErrors: o.consoleErrors } : {}),
+      ...(mocked ? { mocked } : {}),
       database: o.capture.database ? await snapshotDatabase(o.capture.database) : undefined,
       ...(o.capture.database ? { databaseKind: o.capture.database.kind } : {}),
       createdAt: Date.now()
@@ -1382,7 +1409,7 @@ export function validateEdit(
   edit: TestEdit,
   dialect: SqlDialect = 'postgres',
   variables: string[] = []
-): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'screen' | 'steps' | 'noConsoleErrors' | 'startState' | 'data'> {
+): Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'screen' | 'steps' | 'noConsoleErrors' | 'startState' | 'data' | 'mocks'> {
   const name = String(edit.name ?? '').trim()
   if (!name) throw new Error('Give the test a name.')
   const data = cleanData(edit.data)
@@ -1562,6 +1589,7 @@ export function validateEdit(
     const frame = 'selector' in fields && fields.type !== 'drag' ? inFrame(raw.frame) : {}
     return wait === undefined ? { ...fields, ...frame, ...tab } : { ...fields, ...frame, ...tab, waitMs: wait }
   })
+  const mocks = validateMocks(edit.mocks ?? [])
   const startState = typeof edit.startState === 'string' ? edit.startState.trim() : ''
   if (startState) siteOf(startUrl) // a file has no site to load a state for
   return {
@@ -1572,7 +1600,8 @@ export function validateEdit(
     steps,
     ...(edit.noConsoleErrors === true ? { noConsoleErrors: true } : {}),
     ...(startState ? { startState } : {}),
-    ...(data ? { data } : {})
+    ...(data ? { data } : {}),
+    ...(mocks.length ? { mocks } : {})
   }
 }
 

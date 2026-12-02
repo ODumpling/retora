@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/p
 import { basename, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { escapeRandomNames, isValidName, variableEnvName } from '../shared/checks'
+import { normalizedMocks } from '../shared/mocks'
 import { isUnmet } from '../shared/requests'
 import { validateSchedule } from '../shared/schedule'
 import {
@@ -297,12 +298,12 @@ export class Store {
    * Saves changes from the editor. If they change what a replay runs, its replays were of the old test, so they go.
    * Copies of files no step uploads any more go too.
    */
-  editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'screen' | 'steps' | 'noConsoleErrors' | 'startState' | 'data'>): Promise<TestCase> {
+  editTest(id: string, fields: Pick<TestCase, 'name' | 'startUrl' | 'browser' | 'screen' | 'steps' | 'noConsoleErrors' | 'startState' | 'data' | 'mocks'>): Promise<TestCase> {
     // Queued, so a replay finishing as the edit is saved can't write the old steps back.
     return this.serial(async () => {
-      // The edit says whether the test checks for console errors, which state it starts from, its screen and its data; leaving one out drops it.
+      // The edit says whether the test checks for console errors, which state it starts from, its screen, its data and its mocks; leaving one out drops it.
       const saved = await this.loadTest(id)
-      const { replays, noConsoleErrors: _check, startState: _state, screen: _screen, data: _data, ...test } = saved
+      const { replays, noConsoleErrors: _check, startState: _state, screen: _screen, data: _data, mocks: _mocks, ...test } = saved
       // A password this computer's keychain doesn't have, left empty in the editor, keeps naming the slot it's in elsewhere.
       // The step is the saved one recorded at the same time, as steps may have moved; or else the one in its place with its selector.
       const secretFills = saved.steps.filter((s) => s.type === 'fill' && s.secret)
@@ -393,7 +394,7 @@ export class Store {
 
   /**
    * Adds how a replay of `ran` went to the test's history. Skipped if the test was deleted or its steps, browser,
-   * screen, console check, start state or data changed while it ran, as the result would describe a test it no longer is.
+   * screen, console check, start state, data or mocks changed while it ran, as the result would describe a test it no longer is.
    */
   saveReplay(id: string, ran: RunFields, replay: PastReplay): Promise<void> {
     return this.serial(async () => {
@@ -826,7 +827,8 @@ export function reportSummary(r: Omit<Report, 'frames' | 'shots'> & { newBaselin
     video,
     // The requests report.html lists; it leaves out those no action caused.
     ...(r.network ? { requests: requestsByStep(r).groups.reduce((n, g) => n + g.requests.length, 0) } : {}),
-    database: !!r.database?.some((d) => d.rows)
+    database: !!r.database?.some((d) => d.rows),
+    ...(r.mocked ? { mocked: r.mocked.length } : {})
   }
 }
 
@@ -975,7 +977,7 @@ function currentTest(test: TestCase): TestCase {
 }
 
 /** What a replay of a test runs. */
-type RunFields = Pick<TestCase, 'steps' | 'browser' | 'screen' | 'noConsoleErrors' | 'startState' | 'data'>
+type RunFields = Pick<TestCase, 'steps' | 'browser' | 'screen' | 'noConsoleErrors' | 'startState' | 'data' | 'mocks'>
 
 /** Whether a replay of `a` runs the same as one of `b`. */
 function sameRun(a: RunFields, b: RunFields): boolean {
@@ -986,6 +988,9 @@ function sameRun(a: RunFields, b: RunFields): boolean {
     // Replays of other rows are of another test. The rows are compared as they were read, in order.
     JSON.stringify(a.data) === JSON.stringify(b.data) &&
     sortedJson(a.screen ?? null) === sortedJson(b.screen ?? null) &&
+    // A replay with other mocked responses saw other answers.
+    // As replay reads them, so saving a hand-written test's mocks in the editor's form keeps its history.
+    sortedJson(normalizedMocks(a.mocks)) === sortedJson(normalizedMocks(b.mocks)) &&
     // The editor rebuilds each step, so its fields can come in another order than the recorder wrote them.
     sortedJson(a.steps) === sortedJson(b.steps)
   )
