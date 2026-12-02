@@ -347,7 +347,7 @@ it.skipIf(!process.env.RETORA_PG_URL)('checks what a database query returns, usi
   await query.pressSequentially(" = '£100.00'")
   expect(await query.inputValue()).toBe("SELECT 'paid' AS status WHERE {{price}} = '£100.00'")
   await ui.getByLabel('Must return').fill('paid')
-  if (shots) await ui.screenshot({ path: join(shots, '8e-db-check.png') })
+  if (shots) await ui.screenshot({ path: join(shots, '8h-db-check.png') })
   await ui.getByRole('button', { name: 'Add check' }).click()
   await ui.waitForSelector('.steps li.met:nth-child(3)')
   expect(await ui.locator('.steps li:nth-child(3) .desc').textContent()).toBe(
@@ -366,7 +366,7 @@ it.skipIf(!process.env.RETORA_PG_URL)('checks what a database query returns, usi
 
   await judge()
   await ui.getByText('Step 3 · database').waitFor()
-  if (shots) await ui.screenshot({ path: join(shots, '8f-db-judge.png') })
+  if (shots) await ui.screenshot({ path: join(shots, '8i-db-judge.png') })
   await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
   const row = ui.locator('.list li', { hasText: 'Mug is paid' })
   await row.getByRole('button', { name: 'Replay', exact: true }).click()
@@ -377,7 +377,7 @@ it.skipIf(!process.env.RETORA_PG_URL)('checks what a database query returns, usi
   const check = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') }).getByRole('group', { name: 'Step 3' })
   expect(await check.getByRole('textbox', { name: /^Query/ }).inputValue()).toBe("SELECT 'paid' AS status WHERE {{price}} = '£100.00'")
   await check.getByLabel('Expected value').fill('refunded')
-  if (shots) await ui.screenshot({ path: join(shots, '8g-db-edit.png'), fullPage: true })
+  if (shots) await ui.screenshot({ path: join(shots, '8j-db-edit.png'), fullPage: true })
   await ui.getByRole('button', { name: 'Save changes' }).click()
   await row.getByRole('button', { name: 'Replay', exact: true }).click()
   await row.locator('.error:has-text("Failed at step 3: Expected the query to return “refunded”, but it returned “paid”.")').waitFor()
