@@ -28,8 +28,8 @@ import type {
   ConsoleError,
   DbConfig,
   FoundBy,
-  LastReplay,
   Locator,
+  PastReplay,
   NewCheckStep,
   PickedElement,
   RecordFinishRequest,
@@ -677,9 +677,9 @@ export class Controller {
       const retry = suite?.retryFailedSteps === true
       // The suite's variables at their values for the environment, or the recorded site.
       const result = await this.runReplay(test, environment, visible, retry, suiteValues(suite?.variables, environment?.id))
-      const lastReplay: LastReplay = { ...result, ...(environment ? { env: environment.name } : {}), at: Date.now() }
-      // A result that can't be kept still shows until the app restarts.
-      await this.store.saveLastReplay(id, saved, lastReplay).catch(() => undefined)
+      const replay: PastReplay = { ...result, ...(environment ? { env: environment.name } : {}), at: Date.now() }
+      // Added to the test's history. A result that can't be kept still shows until the app restarts.
+      await this.store.saveReplay(id, saved, replay).catch(() => undefined)
       return result
     } finally {
       this.replays--

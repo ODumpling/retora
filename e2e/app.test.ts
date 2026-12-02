@@ -991,7 +991,7 @@ it('finds a renamed element by a backup and says which one', async () => {
   // and the row shows the saved result instead
   for (const f of await readdir(join(dataDir, 'tests'))) {
     const saved = JSON.parse(await readFile(join(dataDir, 'tests', f), 'utf8'))
-    if (saved.name === 'Search') await writeFile(join(dataDir, 'tests', f), JSON.stringify({ ...saved, lastReplay: { ok: true, at: Date.now() } }))
+    if (saved.name === 'Search') await writeFile(join(dataDir, 'tests', f), JSON.stringify({ ...saved, replays: [...saved.replays, { ok: true, at: Date.now() }] }))
   }
   await row.getByRole('button', { name: 'Update selectors' }).click()
   await ui.getByText('The test was replayed again since this result.').waitFor()
@@ -1082,8 +1082,17 @@ it('records HTML5 and pointer-event drags in the in-app browser and replays them
   expect(site.drops).toEqual(['egg=basket', 'hen=coop', 'egg=basket', 'hen=coop'])
 })
 
-it('shows each test’s last replay after a restart', async () => {
+it('shows each test’s replay history after a restart, and marks flaky tests', async () => {
   await app.close()
+  // Order as Grace's last replays passed, failed, then passed again: flaky
+  const testsDir = join(dataDir, 'tests')
+  for (const f of await readdir(testsDir)) {
+    const t = JSON.parse(await readFile(join(testsDir, f), 'utf8'))
+    if (!t.name.startsWith('Order as Grace')) continue
+    const last = t.replays.at(-1)
+    t.replays = [{ ok: true, at: last.at - 2000 }, { ok: false, error: 'Timed out', failedStepIndex: 1, at: last.at - 1000 }, last]
+    await writeFile(join(testsDir, f), JSON.stringify(t))
+  }
   await launch()
   await tree('All tests').click()
   const row = (name: string) => ui.locator('.list li', { hasText: name })
@@ -1092,7 +1101,35 @@ it('shows each test’s last replay after a restart', async () => {
   await row('Order as Ada').locator('.error:has-text("Failed at step 4")').getByRole('button', { name: 'Open report' }).waitFor()
   await expect(row('Order as Ada').locator('[title^="Last replayed "]').count()).resolves.toBe(1)
   await expect(row('Mug page has no errors').locator('[title="Not replayed yet"]').count()).resolves.toBe(1)
+  // recent results per test; a test that flips between pass and fail is flaky, one that broke or passes isn't
+  await expect(row('Order as Grace').getByRole('img', { name: '3 replays, oldest first: passed, failed, passed' }).count()).resolves.toBe(1)
+  await row('Order as Grace').getByText('Flaky', { exact: true }).waitFor()
+  // replayed in the app: failed, passed after a retry, then failed after one
+  await row('Flaky page').getByRole('img', { name: '3 replays, oldest first: failed, passed, failed' }).waitFor()
+  await row('Flaky page').getByText('Flaky', { exact: true }).waitFor()
+  for (const steady of ['Buy mug', 'Order as Ada', 'Mug page has no errors'])
+    await expect(row(steady).getByText('Flaky', { exact: true }).count()).resolves.toBe(0)
   if (shots) await ui.screenshot({ path: join(shots, '15-after-restart.png') })
+
+  // a test's page lists its replays, newest first, with links to their reports
+  await row('Order as Grace').getByRole('button', { name: 'Order as Grace, small', exact: true }).click()
+  await ui.getByRole('heading', { name: 'Order as Grace, small' }).waitFor()
+  await ui.getByText('Flakiness 100%: changed between pass and fail 2 times in the last 3 replays.', { exact: false }).waitFor()
+  await expect(ui.evaluate(() => document.activeElement?.id)).resolves.toBe('history-title')
+  const history = ui.getByRole('list', { name: 'Replays, newest first' }).getByRole('listitem')
+  await expect(history.allInnerTexts()).resolves.toEqual([expect.stringMatching(/^Passed/), expect.stringMatching(/^Failed at step 2\s+Timed out/), expect.stringMatching(/^Passed/)])
+  if (shots) await ui.screenshot({ path: join(shots, '15a-history.png') })
+  await ui.getByRole('button', { name: 'Back to tests' }).click()
+  await expect.poll(() => ui.evaluate(() => document.activeElement?.textContent)).toBe('Order as Grace, small')
+  await row('Order as Ada').getByRole('button', { name: 'Order as Ada', exact: true }).click()
+  await ui
+    .getByRole('list', { name: 'Replays, newest first' })
+    .getByRole('listitem')
+    .filter({ hasText: 'Failed at step 4' })
+    .getByRole('button', { name: 'Open report' })
+    .waitFor()
+  await expect(ui.getByText('Flaky', { exact: true }).count()).resolves.toBe(0)
+  await tree('All tests').click()
 
   // with its report deleted, the result stays but doesn't link to it
   await nav('Reports').click()
@@ -1357,7 +1394,7 @@ it('keeps a typed password in the keychain, not the test file, replays with it, 
 
     // A test saved before passwords moved to the keychain has its PIN in the file; opening the app moves it there.
     const oldId = randomUUID()
-    const { lastReplay: _last, templates: _templates, ...rest } = saved
+    const { replays: _replays, templates: _templates, ...rest } = saved
     const steps = saved.steps.map(({ keychain, ...s }: { keychain?: string }) => (keychain ? { ...s, value: '9876' } : s))
     await writeFile(join(testsDir, `${oldId}.json`), JSON.stringify({ ...rest, id: oldId, name: 'Order with an old PIN', steps }))
     await app.close()
