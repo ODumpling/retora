@@ -62,6 +62,18 @@ document.getElementById('login').addEventListener('submit', async (e) => {
 const LATE = (ms: number): string => `<!doctype html><p id="late"></p>
 <script>setTimeout(() => (document.getElementById('late').textContent = 'Ready'), ${ms})</script>`
 
+// Adding to the basket works, but a moment later the page throws, like a broken analytics call.
+const BASKET = `<!doctype html><h1>Basket</h1><button id="add">Add</button><p id="count">0 items</p>
+<script>
+document.getElementById('add').addEventListener('click', () => {
+  document.getElementById('count').textContent = '1 item';
+  setTimeout(() => { throw new TypeError('basket.total is undefined') }, 100);
+});
+</script>`
+
+const NOISY = `<!doctype html><h1 id="title">Prices</h1>
+<script>console.error('Could not load prices', 503)</script>`
+
 /**
  * A search form. `version` 'renamed' changes every id, class and test id, as a redesign might, gives
  * the button an aria-label and adds a hidden copy of it; 'broken' also adds a second visible button
@@ -183,6 +195,10 @@ export async function startFixture(): Promise<{
     if (req.url === '/shop' || req.url === '/checkout') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       return res.end(req.url === '/shop' ? SHOP(state.price) : CHECKOUT(state.checkoutTotal ?? state.price))
+    }
+    if (req.url === '/basket' || req.url === '/noisy') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      return res.end(req.url === '/basket' ? BASKET : NOISY)
     }
     if (req.url === '/slow' || req.url === '/hover') {
       res.writeHead(200, { 'content-type': 'text/html' })

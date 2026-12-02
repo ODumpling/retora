@@ -653,6 +653,8 @@ it('shows each test’s last replay after a restart', async () => {
 it('undoes and redoes edits to a test until it is saved', async () => {
   const undoKey = 'ControlOrMeta+z'
   const redoKey = process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+y'
+  // On a Mac, End scrolls the page rather than moving the caret once the editor is taller than the window.
+  const lineEnd = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End'
   await tree('All tests').click()
   const row = ui.locator('.list li', { hasText: 'Order as Ada' })
   await row.getByRole('button', { name: 'Edit' }).click()
@@ -664,7 +666,7 @@ it('undoes and redoes edits to a test until it is saved', async () => {
 
   // type into a step, then remove another
   await text.click()
-  await text.press('End')
+  await text.press(lineEnd)
   await text.pressSequentially(' Lovelace')
   await step(2).getByRole('button', { name: 'Remove step 2' }).click()
   expect(await steps()).toBe(3)
@@ -703,10 +705,10 @@ it('undoes and redoes edits to a test until it is saved', async () => {
 
   // typing into a field again after leaving it is a separate edit
   const nameField = editor.getByLabel('Test name')
-  await nameField.press('End')
+  await nameField.press(lineEnd)
   await nameField.pressSequentially(' 1')
   await editor.getByLabel('Start URL').focus()
-  await nameField.press('End')
+  await nameField.press(lineEnd)
   await nameField.pressSequentially(' 2')
   await nameField.press(undoKey)
   expect(await nameField.inputValue()).toBe('Order as Ada Lovelace 1')
@@ -714,4 +716,42 @@ it('undoes and redoes edits to a test until it is saved', async () => {
   expect(await nameField.inputValue()).toBe('Order as Ada Lovelace')
   await editor.getByRole('button', { name: 'Cancel' }).click()
   await editor.waitFor({ state: 'detached' }) // nothing changed, so nothing to ask
+})
+
+it('fails a replay when the page logs a console error, if the test checks for it', async () => {
+  await tree('All tests').click()
+  await newRecording('Prices page', site.url + 'noisy')
+  const { page: browserWin } = await startRecording()
+  await browserWin.waitForSelector('#title')
+  await ui.waitForSelector('.steps li:nth-child(1)')
+  await judge()
+  await ui.getByRole('button', { name: 'Mark passed and save test' }).click()
+  const row = ui.locator('.list li', { hasText: 'Prices page' })
+  await row.waitFor()
+
+  // off by default: the page logs an error, but the replay passes
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.ok:has-text("Passed")').waitFor()
+
+  // turned on in the editor, the same replay fails naming the error
+  await row.getByRole('button', { name: 'Edit' }).click()
+  const editor = ui.locator('section', { has: ui.locator('h1:has-text("Edit test")') })
+  const check = editor.getByRole('checkbox', { name: 'Fail if the page logs a console error or throws an uncaught exception' })
+  await check.click()
+  if (shots) await ui.screenshot({ path: join(shots, '18-console-check.png'), fullPage: true })
+  await ui.getByRole('button', { name: 'Save changes' }).click()
+  await row.getByRole('button', { name: 'Replay', exact: true }).click()
+  await row.locator('.error:has-text("Failed at step 1: The page logged a console error: “Could not load prices 503”.")').waitFor()
+  if (shots) await ui.screenshot({ path: join(shots, '19-console-failed.png') })
+
+  // the report lists it
+  const reportsDir = join(dataDir, 'reports')
+  const reports = await Promise.all(
+    (await readdir(reportsDir)).map(async (d) => JSON.parse(await readFile(join(reportsDir, d, 'report.json'), 'utf8')))
+  )
+  const report = reports.find((r) => r.testName === 'Prices page')
+  expect(report.consoleErrors).toEqual([{ kind: 'console', text: 'Could not load prices 503', source: site.url + 'noisy:2', at: expect.any(Number) }])
+  const html = await readFile(join(reportsDir, report.id, 'report.html'), 'utf8')
+  expect(html).toContain('Console errors (1)')
+  if (shots) await copyFile(join(reportsDir, report.id, 'report.html'), join(shots, 'console-report.html'))
 })

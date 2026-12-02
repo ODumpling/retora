@@ -164,6 +164,34 @@ function criteriaHtml(r: Report): string {
   return `<h2>Acceptance criteria (${met} of ${list.length} met)</h2><ul class="criteria">${items.join('')}</ul>`
 }
 
+/** The errors the page logged, each with the step it was logged during. */
+export function consoleErrorsByStep(r: Report): { error: NonNullable<Report['consoleErrors']>[number]; step?: number }[] {
+  const ran = r.steps.map((s, index) => ({ at: s.at, index })).filter((s) => s.at)
+  // Errors that stay come first in the list; the report shows them in the order they came.
+  return (r.consoleErrors ?? [])
+    .filter((e) => !e.notListed)
+    .sort((a, b) => a.at - b.at)
+    .map((error) => {
+      const step = ran.findLast((s) => s.at <= error.at)
+      return { error, ...(step ? { step: step.index } : {}) }
+    })
+}
+
+function consoleHtml(r: Report): string {
+  if (!r.consoleErrors) return ''
+  const list = consoleErrorsByStep(r)
+  const notListed = r.consoleErrors.reduce((n, e) => n + (e.notListed ?? 0), 0)
+  if (!list.length && !notListed) return '<h2>Console errors</h2><p class="muted">The page logged no errors.</p>'
+  const items = list.map(({ error: e, step }) => {
+    const kind = e.kind === 'exception' ? 'Uncaught exception' : e.kind === 'crash' ? 'Crash' : 'Console error'
+    const where = [step !== undefined ? `step ${step + 1}` : '', e.source ? esc(e.source) : ''].filter(Boolean).join(' · ')
+    return `<li class="ce"><div><strong>${kind}</strong>${where ? ` <span class="muted">(${where})</span>` : ''}</div><pre>${esc(e.text)}</pre></li>`
+  })
+  const s = notListed === 1 ? '' : 's'
+  const more = !notListed ? '' : `<p class="muted">${items.length ? `And ${notListed} more error${s}` : `${notListed} error${s}`}, not listed.</p>`
+  return `<h2>Console errors (${list.length + notListed})</h2>${items.length ? `<ul class="console">${items.join('')}</ul>` : ''}${more}`
+}
+
 function guideHtml(r: Report): string {
   const frames = r.frames ?? []
   const items = r.steps.map((s, i) => {
@@ -328,6 +356,7 @@ h4{margin:12px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;
 .mk{flex:none;display:inline-grid;place-items:center;width:22px;height:22px;border-radius:999px;font-weight:700;background:var(--code)}
 .ac.met .mk{background:var(--ok);color:#fff}.ac.unmet .mk{background:var(--bad);color:#fff}
 .ac .err{margin-top:2px}code{font:12px ui-monospace,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:4px}
+.console{list-style:none;padding:0;margin:0;display:grid;gap:6px}.ce{border:1px solid var(--bad);border-radius:8px;padding:10px 12px;overflow-wrap:anywhere}.ce pre{margin:6px 0 0;white-space:pre-wrap}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 img{max-width:100%;border:1px solid var(--line);border-radius:6px}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -368,6 +397,7 @@ ${r.passed ? '<span class="badge warn">PASSED AFTER A RETRY</span>' : '<span cla
 <div class="meta">${esc(when)} · ${esc(browser)} · ${r.source === 'replay' ? 'Automated replay' : 'Manual recording'}${r.environment ? ` · ${esc(r.environment.name)} environment` : ''} · ${esc(r.startUrl)}</div>
 <h2>QA note</h2><div class="note${r.passed ? ' warn' : ''}">${esc(r.qaNote) || '<span class="muted">No note.</span>'}</div>
 ${criteriaHtml(r)}
+${consoleHtml(r)}
 <div class="tabs" role="tablist" aria-label="Report view">
   <button type="button" role="tab" id="tab-guide" aria-controls="guide" aria-selected="true">Step-by-step guide</button>
   <button type="button" role="tab" id="tab-video" aria-controls="video" aria-selected="false" tabindex="-1">Video</button>
