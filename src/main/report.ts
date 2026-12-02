@@ -187,8 +187,9 @@ function consoleHtml(r: Report): string {
     const where = [step !== undefined ? `step ${step + 1}` : '', e.source ? esc(e.source) : ''].filter(Boolean).join(' · ')
     return `<li class="ce"><div><strong>${kind}</strong>${where ? ` <span class="muted">(${where})</span>` : ''}</div><pre>${esc(e.text)}</pre></li>`
   })
-  const more = notListed ? `<p class="muted">And ${notListed} more error${notListed === 1 ? '' : 's'}, not listed.</p>` : ''
-  return `<h2>Console errors (${list.length + notListed})</h2><ul class="console">${items.join('')}</ul>${more}`
+  const s = notListed === 1 ? '' : 's'
+  const more = !notListed ? '' : `<p class="muted">${items.length ? `And ${notListed} more error${s}` : `${notListed} error${s}`}, not listed.</p>`
+  return `<h2>Console errors (${list.length + notListed})</h2>${items.length ? `<ul class="console">${items.join('')}</ul>` : ''}${more}`
 }
 
 function guideHtml(r: Report): string {

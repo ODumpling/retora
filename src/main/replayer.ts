@@ -56,6 +56,8 @@ export const RETRY_DELAY_MS = 500
 
 /** How long a replay that fails on console errors waits after the last step for one to arrive. */
 export const CONSOLE_QUIET_MS = 1000
+/** How long the check that the page is still open waits for an answer. */
+const CONSOLE_PROBE_MS = 500
 
 /**
  * Replays recorded steps through CDP. Throws StepError on the first failing step;
@@ -127,10 +129,19 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
       // An error caused by the last action may arrive a moment after it, and a rejected promise may yet be handled.
       if (i === steps.length - 1) {
         await sleep(CONSOLE_QUIET_MS)
-        // The page must still be there, or it wasn't watched for the whole wait (a watched replay's window can be closed).
-        await evaluate(session, '0').catch((err) => {
-          throw new StepError(i, `The page closed before Retora could check it logged no errors: ${(err as Error).message}`)
-        })
+        // With no error seen, the page must still be there, or it wasn't watched for the whole wait (a watched
+        // replay's window can be closed). Asked of the tab, so a navigation or an open dialog doesn't fail it;
+        // a closed tab answers at once, so a busy one that's slow to answer is taken as still there.
+        if (!consoleError()) {
+          const closed = await Promise.race([
+            session.send('Page.getFrameTree').then(
+              () => undefined,
+              (err: Error) => err
+            ),
+            sleep(CONSOLE_PROBE_MS).then(() => undefined)
+          ])
+          if (closed) throw new StepError(i, `The page closed before Retora could check it logged no errors: ${closed.message}`)
+        }
       }
       const logged = consoleError()
       if (logged) throw new StepError(i, logged)

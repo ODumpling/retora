@@ -223,6 +223,24 @@ describe('console errors', () => {
     const run = replay(s, steps, { consoleErrors: { errors: [] } })
     setTimeout(() => (closed = true), 500)
     await expect(run).rejects.toMatchObject({ stepIndex: 0, message: 'The page closed before Retora could check it logged no errors: Target closed' })
+
+    // an error logged before it closed is the one named
+    closed = false
+    const errors: ConsoleError[] = []
+    const again = replay(s, steps, { consoleErrors: { errors } })
+    setTimeout(() => {
+      errors.push({ kind: 'console', text: 'Checkout failed', at: 0 })
+      closed = true
+    }, 500)
+    await expect(again).rejects.toMatchObject({ stepIndex: 0, message: 'The page logged a console error: “Checkout failed”.' })
+  })
+
+  it('takes a page that is slow to answer after the last step as still open', async () => {
+    const s = fakeSession({ text: '£10' })
+    const send = s.send
+    s.send = (method: string, params?: Record<string, unknown>) => (method === 'Page.getFrameTree' ? new Promise(() => {}) : send(method, params))
+    const steps = [{ type: 'capture' as const, selector: '#total', name: 'total', value: '', at: 0 }]
+    await expect(replay(s, steps, { consoleErrors: { errors: [] } })).resolves.toBeUndefined()
   })
 
   it('fails the last step on an error logged just after it', async () => {
@@ -260,5 +278,9 @@ describe('console errors', () => {
     expect(html).toContain('Console errors (5)')
     expect(html).toContain('pending &lt;b&gt;')
     expect(html).toContain('And 3 more errors, not listed.')
+    const onlyMore = renderReportHtml({ ...report, consoleErrors: [report.consoleErrors![2]] })
+    expect(onlyMore).toContain('Console errors (3)')
+    expect(onlyMore).toContain('3 errors, not listed.')
+    expect(onlyMore).not.toContain('<ul class="console">')
   })
 })
