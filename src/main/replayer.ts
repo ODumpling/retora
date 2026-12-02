@@ -110,6 +110,7 @@ export async function replay(session: CdpSession, steps: Step[], opts: ReplayOpt
     } catch (err) {
       if (!opts.retryFailedSteps || err instanceof Definite || consoleError()) throw failure(err)
       await sleep(RETRY_DELAY_MS)
+      if (consoleError()) throw failure(err)
       opts.onRetry?.(i, (err as Error).message)
       lastVia = undefined
       try {

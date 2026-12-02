@@ -67,6 +67,12 @@ describe('last replay', () => {
     expect((await store.getTest(test.id)).lastReplay).toBeUndefined()
     await store.saveLastReplay(test.id, { steps, browser: 'msedge' }, last)
     expect((await store.getTest(test.id)).lastReplay).toBeUndefined()
+    // nor for the console check turned on while it ran
+    await store.editTest(test.id, { name: test.name, startUrl: test.startUrl, browser: test.browser, steps, noConsoleErrors: true })
+    await store.saveLastReplay(test.id, { steps, browser: test.browser }, last)
+    expect((await store.getTest(test.id)).lastReplay).toBeUndefined()
+    await store.saveLastReplay(test.id, { steps, browser: test.browser, noConsoleErrors: true }, last)
+    expect((await store.getTest(test.id)).lastReplay).toEqual(last)
     await store.deleteTest(test.id)
     await store.saveLastReplay(test.id, { steps, browser: test.browser }, last)
     expect(await store.listTests()).toEqual([])

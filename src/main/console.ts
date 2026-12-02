@@ -15,7 +15,8 @@ interface RemoteObject {
 
 /**
  * Collects the errors a page logs: `console.error` and failed `console.assert` calls, and exceptions
- * it doesn't catch. Errors from cross-site iframes, which run in their own process, aren't seen.
+ * it doesn't catch. Not seen: errors from cross-site iframes and workers, which run apart from the page,
+ * and the browser's own messages, such as a failed resource load or a blocked script.
  * A rejected promise counts until the page handles it; one handled only after the step ends still fails it.
  */
 export class ConsoleCapture {
@@ -56,12 +57,13 @@ export class ConsoleCapture {
 
   private add(kind: ConsoleError['kind'], raw: string | undefined, source?: string, exceptionId?: number): void {
     if (this.list.length >= MAX_ERRORS) return
-    const masked = this.mask(raw?.trim() || (kind === 'exception' ? 'Uncaught exception' : '(no message)'))
-    const text = masked.length > MAX_TEXT ? masked.slice(0, MAX_TEXT) + '…' : masked
+    // Masked before trimming, so a password with spaces at its ends still matches.
+    const masked = this.mask(raw ?? '').trim() || (kind === 'exception' ? 'Uncaught exception' : '(no message)')
+    const text = cut(masked, MAX_TEXT)
     this.list.push({
       kind,
       text,
-      ...(source ? { source: this.mask(source.length > 300 ? source.slice(0, 300) + '…' : source) } : {}),
+      ...(source ? { source: cut(this.mask(source), 300) } : {}),
       at: Date.now(),
       ...(exceptionId !== undefined ? { exceptionId } : {})
     })
@@ -81,7 +83,7 @@ function formatArgs(args: RemoteObject[]): string {
         if (!rest.length) return whole
         const arg = rest.shift()!
         if (spec === 'c') return '' // CSS for the text after it
-        if ('dif'.includes(spec) && arg.type === 'number') return String(spec === 'f' ? Number(arg.value) : Math.trunc(Number(arg.value)))
+        if ('dif'.includes(spec) && typeof arg.value === 'number') return String(spec === 'f' ? Number(arg.value) : Math.trunc(Number(arg.value)))
         return argText(arg)
       })
     )
@@ -106,6 +108,11 @@ function argText(arg: RemoteObject): string {
   if (arg.unserializableValue !== undefined) return arg.unserializableValue
   if ('value' in arg) return typeof arg.value === 'object' ? JSON.stringify(arg.value) : String(arg.value)
   return arg.type ?? ''
+}
+
+/** Masked text shortened after masking, so a cut can't split a password and leave part of it. */
+function cut(text: string, max: number): string {
+  return text.length > max ? text.slice(0, max) + '…' : text
 }
 
 function frameSource(f: { url?: string; lineNumber?: number } | undefined): string | undefined {

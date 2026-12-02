@@ -354,6 +354,7 @@ export class Controller {
     let handle: BrowserHandle | undefined
     let network: NetworkCapture | undefined
     let consoleErrors: ConsoleCapture | undefined
+    let logged: ConsoleError[] | undefined
     let screencast: Screencast | undefined
     const startedAt: number[] = []
     const outcomes: StepOutcome[] = []
@@ -390,7 +391,8 @@ export class Controller {
         session: handle?.session,
         network,
         // Missing when the browser never got to the page, so the report doesn't claim it logged nothing.
-        consoleErrors: consoleErrors?.errors,
+        // As the replay ended: a pass doesn't list an error logged while its report is made.
+        consoleErrors: logged ?? consoleErrors?.errors,
         screencast,
         capture: test.capture
       })
@@ -422,6 +424,7 @@ export class Controller {
         },
         onFoundBy: (index, locator) => (foundBy[index] = locator)
       })
+      logged = consoleErrors?.errors
       const passed: ReplayResult = { ok: true, ...(totalChecks ? { checks: checks() } : {}), ...retried(), ...fallbacksUsed() }
       if (!retries.size) return passed
       // The replay passed; a report that can't be saved doesn't fail it.

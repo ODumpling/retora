@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import type { CdpSession } from '../src/main/cdp'
 import { ConsoleCapture, consoleFailure } from '../src/main/console'
+import { maskSecrets } from '../src/main/controller'
 import { replay } from '../src/main/replayer'
 import type { ConsoleError } from '../src/shared/types'
 
@@ -44,6 +45,7 @@ describe('console errors', () => {
     )
     s.fire('Runtime.consoleAPICalled', logged('error', { type: 'object', subtype: 'regexp', description: '/x/g', preview: { properties: [{ name: 'lastIndex', type: 'number', value: '0' }] } }))
     s.fire('Runtime.consoleAPICalled', logged('error'))
+    s.fire('Runtime.consoleAPICalled', logged('error', { type: 'string', value: 'Rate %f' }, { type: 'number', unserializableValue: 'Infinity', description: 'Infinity' }))
     s.fire('Runtime.consoleAPICalled', logged('error', { type: 'string', value: 'Login with hunter2 failed' }))
     s.fire('Runtime.exceptionThrown', {
       exceptionDetails: { exceptionId: 1, text: 'Uncaught', url: 'https://shop.test/app.js', lineNumber: 4, exception: { type: 'object', subtype: 'error', description: 'TypeError: x is undefined\n    at app.js:5' } }
@@ -55,9 +57,30 @@ describe('console errors', () => {
       { kind: 'console', text: 'Failed to load /api/cart (50%) [1, "two", …]', source: 'https://shop.test/app.js:12' },
       { kind: 'console', text: '/x/g', source: 'https://shop.test/app.js:12' },
       { kind: 'console', text: '(no message)', source: 'https://shop.test/app.js:12' },
+      { kind: 'console', text: 'Rate Infinity', source: 'https://shop.test/app.js:12' },
       { kind: 'console', text: 'Login with •••••• failed', source: 'https://shop.test/app.js:12' },
       { kind: 'exception', text: 'TypeError: x is undefined\n    at app.js:5', source: 'https://shop.test/app.js:5' }
     ])
+  })
+
+  it('masks a password with spaces at its ends when logged on its own', async () => {
+    const s = fakeSession()
+    const pw = ' hunter2  '
+    const c = new ConsoleCapture(s, (t) => maskSecrets(t, [{ type: 'fill', selector: '#pw', value: pw, secret: true, at: 0 }]))
+    await c.start()
+    s.fire('Runtime.consoleAPICalled', logged('error', { type: 'string', value: pw }))
+    expect(c.errors.map((e) => e.text)).toEqual(['••••••'])
+  })
+
+  it('masks a password in the source before shortening it', async () => {
+    const s = fakeSession()
+    const c = new ConsoleCapture(s, (t) => t.replaceAll('hunter2', '••••••'))
+    await c.start()
+    const url = 'https://shop.test/login?' + 'x'.repeat(267) + '&pin=hunter2'
+    s.fire('Runtime.exceptionThrown', { exceptionDetails: { exceptionId: 1, text: 'Uncaught', url, lineNumber: 0 } })
+    const [e] = c.errors
+    expect(e.source).not.toMatch(/hunt/)
+    expect(e.source).toMatch(/pin=•+…$/)
   })
 
   it('forgets a rejected promise the page handles after all', async () => {
@@ -94,6 +117,16 @@ describe('console errors', () => {
     const run = replay(fakeSession(null), steps, { checkTimeoutMs: 300, retryFailedSteps: true, onRetry: (i) => retried.push(i), consoleErrors: { errors } })
     errors.push({ kind: 'exception', text: 'TypeError: total is undefined', at: 0 })
     await expect(run).rejects.toMatchObject({ stepIndex: 0, message: expect.stringContaining('The page threw an uncaught exception') })
+    expect(retried).toEqual([])
+  })
+
+  it('doesn’t retry a step when the page logs an error while it waits to', async () => {
+    const errors: ConsoleError[] = []
+    const steps = [{ type: 'check' as const, selector: '#total', expected: 'Complete', match: 'contains' as const, at: 0 }]
+    const retried: number[] = []
+    const run = replay(fakeSession(null), steps, { checkTimeoutMs: 300, retryFailedSteps: true, onRetry: (i) => retried.push(i), consoleErrors: { errors } })
+    setTimeout(() => errors.push({ kind: 'console', text: 'late', at: 0 }), 600)
+    await expect(run).rejects.toMatchObject({ stepIndex: 0, message: expect.stringContaining('The page logged a console error: “late”') })
     expect(retried).toEqual([])
   })
 
