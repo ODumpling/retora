@@ -2841,7 +2841,7 @@ describe('record → judge → replay in Chrome', () => {
   it('says when the saved states file is damaged', async () => {
     const d = await mkdtemp(join(tmpdir(), 'retora-states-'))
     try {
-      const s = new Store(d)
+      const s = new Store(d, new MemoryVault())
       await writeFile(join(d, 'states.json'), '{ not json')
       await expect(s.listStates()).rejects.toThrow(`The saved states file is damaged: ${join(d, 'states.json')}.`)
       await expect(s.findState('Ada', 'https://shop.example')).rejects.toThrow('damaged')
