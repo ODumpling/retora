@@ -115,10 +115,14 @@ export function TestHistory(props: { test: TestCase; reports: ReportSummary[]; o
                   </div>
                   {!r.ok && r.error && !r.rows && <div className="text-[12.5px] break-words text-muted-foreground">{r.error}</div>}
                   {r.rows
-                    ?.filter((row) => !row.ok)
+                    // Failed rows, and passed ones that needed a retry, which have a report too.
+                    ?.filter((row) => !row.ok || row.retried?.length || row.reportId)
                     .map((row) => (
                       <div key={row.row} className="text-[12.5px] break-words text-muted-foreground">
-                        Row {row.row} ({rowSummary(valuesOf(row, test.data))}){row.failedStepIndex !== undefined ? ` at step ${row.failedStepIndex + 1}` : ''}: {row.error}
+                        Row {row.row} ({rowSummary(valuesOf(row, test.data))})
+                        {row.ok
+                          ? `: passed${row.retried?.length ? ` after retrying ${stepList(row.retried)}` : ''}`
+                          : `${row.failedStepIndex !== undefined ? ` at step ${row.failedStepIndex + 1}` : ''}: ${row.error}`}
                         {row.reportId && props.reports.some((p) => p.id === row.reportId) && (
                           <Button
                             variant="link"

@@ -78,6 +78,8 @@ describe('reading a CSV file', () => {
     // a header with commas is read with commas, whatever its values hold
     expect(parseCsv('name,note\nAda,a;b\n').rows).toEqual([['Ada', 'a;b']])
     expect(() => parseCsv('name;price\n"Ada" x;1\n')).toThrow('Line 2: a quoted value must end at a semicolon or the end of the line.')
+    // the header is the first line that isn't blank
+    expect(parseCsv('\n  \nname;price\nAda;1,50\n')).toEqual({ columns: ['name', 'price'], rows: [['Ada', '1,50']] })
   })
 
   it('says what’s wrong, naming the line', () => {

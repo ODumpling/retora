@@ -35,7 +35,9 @@ export function parseCsv(text: string): Pick<TestData, 'columns' | 'rows'> {
     csv = csv.slice(firstLine.length)
     firstLine = ''
   }
-  const delimiter: ',' | ';' = sep === ',' || sep === ';' ? sep : firstLine.includes(';') && !firstLine.includes(',') ? ';' : ','
+  // The header is the first line that isn't blank.
+  const headerLine = firstLine.trim() ? firstLine : (csv.split(/\r\n|\n|\r/).find((l) => l.trim() !== '') ?? '')
+  const delimiter: ',' | ';' = sep === ',' || sep === ';' ? sep : headerLine.includes(';') && !headerLine.includes(',') ? ';' : ','
   const records = csvRecords(csv, delimiter)
   if (!records.length) throw new Error('The CSV file is empty. Its first row names the columns, as in: email,name')
   const [header, ...body] = records
