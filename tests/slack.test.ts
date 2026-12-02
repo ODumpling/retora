@@ -83,6 +83,16 @@ describe('Slack message', () => {
     expect(text).toContain('&lt;!channel&gt; &amp; co')
   })
 
+  it('keeps long test and report names whole, so tests that share a long start can be told apart', () => {
+    const long = `Order ${'with a very long description '.repeat(10)}`
+    const failures = ['as Ada', 'as Grace'].map((who) => ({ test: long + who, error: 'Timed out', report: { testName: long + who, createdAt: at } }))
+    const text = slackMessages(run({ total: 2, ran: 2, failures }), false).map((m) => m.text).join('\n')
+    for (const who of ['as Ada', 'as Grace']) {
+      expect(text).toContain(`• *${long}${who}* failed: Timed out`)
+      expect(text).toContain(`Report: ${long}${who}, `)
+    }
+  })
+
   it('lists every failure, over several messages when there are many', () => {
     const failures = Array.from({ length: 60 }, (_, i) => ({ test: `T${i}`, error: 'x'.repeat(200), report: { testName: `T${i}`, createdAt: at } }))
     const messages = slackMessages(run({ total: 60, ran: 60, failures }), false)

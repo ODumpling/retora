@@ -36,6 +36,11 @@ export type Fetch = (
 const MAX_TEXT = 3500
 const MAX_ERROR = 300
 const MAX_NAME = 200
+/**
+ * Test and report names are kept whole, so two tests with a long name in common can be told apart; this only keeps a
+ * name the size of a document under Slack's 40,000-character cap on a message.
+ */
+const MAX_TEST_NAME = 2000
 /** Codes Slack answers a refused webhook post with. Anything else may echo the request, so isn't shown. */
 const SLACK_ERRORS = new Set([
   'invalid_payload',
@@ -94,8 +99,8 @@ export function slackMessages(run: SuiteRunAlert, notifyOnPass: boolean): { text
     const step = f.failedStepIndex !== undefined ? ` at step ${f.failedStepIndex + 1}` : ''
     const err = f.error ? oneLine(f.error) : ''
     const error = err ? `: ${esc(clip(err, MAX_ERROR))}` : ''
-    const report = f.report ? `Report: ${esc(clip(f.report.testName, MAX_NAME))}, ${slackDate(f.report.createdAt)}` : 'No report'
-    lines.push(`• *${esc(clip(f.test, MAX_NAME))}* failed${step}${error}\n    ${report}`)
+    const report = f.report ? `Report: ${esc(clip(f.report.testName, MAX_TEST_NAME))}, ${slackDate(f.report.createdAt)}` : 'No report'
+    lines.push(`• *${esc(clip(f.test, MAX_TEST_NAME))}* failed${step}${error}\n    ${report}`)
   }
   const messages = [`:x: ${where}: ${failed} of ${plural(run.ran, 'test')} failed ${against}.${stopped}`]
   for (const line of lines) {
