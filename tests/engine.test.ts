@@ -3797,6 +3797,37 @@ describe('record → judge → replay in Chrome', () => {
     }
   })
 
+  it('in Chrome, answers a cross-site mocked request and its preflight through Playwright, which mocks from a test file as written', async () => {
+    const handle = await launchExternal('chrome', { headless: true })
+    try {
+      const other = site.url.replace('127.0.0.1', 'localhost')
+      // as a test file written by hand might have them: a lowercase method and a #fragment
+      const mocks = new ResponseMocks([
+        { method: 'put', url: `${other}api/stock#x`, status: 202, headers: [{ name: 'X-Mock', value: 'yes' }], body: 'cross' },
+        { method: 'GET', url: `${other}api/clicked`, status: 200, headers: [], body: 'simple' }
+      ])
+      await mocks.attach(handle)
+      const page = handle.page!
+      await page.goto(site.url)
+      const call = (url: string, method: string, headers: Record<string, string> = {}): Promise<string> =>
+        page.evaluate(
+          ([url, method, headers]) =>
+            fetch(url, { method, headers }).then(
+              async (r) => `${r.status} ${await r.text()}`,
+              (e: Error) => `error ${e.message}`
+            ),
+          [url, method, headers] as const
+        )
+      const before = site.paths.length
+      expect(await call(`${other}api/stock`, 'PUT', { 'Content-Type': 'application/json', 'X-Token': 'a' })).toBe('202 cross')
+      expect(await call(`${other}api/clicked`, 'GET')).toBe('200 simple')
+      expect(site.paths.slice(before)).toEqual([]) // neither the request nor its preflight reached the site
+      expect(mocks.snapshot().map((m) => `${m.method} ${m.url}`)).toEqual([`PUT ${other}api/stock`, `GET ${other}api/clicked`])
+    } finally {
+      await handle.close()
+    }
+  })
+
   it('mocks requests in a popup and its cross-site iframe, and moves mocks of the site to an environment', async () => {
     site.payments.length = 0
     const c = controller()

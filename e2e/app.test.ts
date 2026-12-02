@@ -2137,6 +2137,10 @@ it('mocks responses from a cURL command and a HAR file on replay, and reports th
   await curl.getByRole('button', { name: 'Add mocked response' }).click()
   await curl.waitFor({ state: 'detached' })
   const mock = editor.getByRole('group', { name: 'Mocked response 1' })
+  // adding it is an edit the editor's undo takes back, and redo brings back
+  await editor.getByRole('button', { name: 'Undo' }).click()
+  await mock.waitFor({ state: 'detached' })
+  await editor.getByRole('button', { name: 'Redo' }).click()
   expect(await mock.getByLabel('Method').inputValue()).toBe('GET')
   expect(await mock.getByLabel('URL').inputValue()).toBe(stock)
   await mock.getByLabel('Headers').fill('content-type: application/json')

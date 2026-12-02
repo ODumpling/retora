@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { findMock, parseCurl, parseHar, parseHeaderLines, validateMocks } from '../src/shared/mocks'
+import { findMock, normalizedMocks, parseCurl, parseHar, parseHeaderLines, validateMocks } from '../src/shared/mocks'
 
 describe('mocked responses', () => {
   it('reads the method and URL of a cURL command', () => {
@@ -15,6 +15,28 @@ describe('mocked responses', () => {
     expect(() => parseCurl('wget https://example.com')).toThrow('starts with curl')
     expect(() => parseCurl("curl 'https://example.com")).toThrow('unclosed quote')
     expect(() => parseCurl('curl -H "a: b"')).toThrow('no URL')
+    // a value glued to its short option
+    expect(parseCurl(`curl -d'{"a":1}' https://api.example.com/x`)).toEqual({ method: 'POST', url: 'https://api.example.com/x' })
+  })
+
+  it('reads Chrome’s Copy as cURL (cmd) on Windows', () => {
+    const cmd = [
+      'curl ^"https://api.example.com/stock?a=1^&b=2^" ^',
+      '  -H ^"accept: */*^" ^',
+      '  -H ^"content-type: application/json^" ^',
+      '  --data-raw ^"^{^\\^"name^\\^":^\\^"Ada^\\^"^}^"'
+    ].join('\r\n')
+    expect(parseCurl(cmd)).toEqual({ method: 'POST', url: 'https://api.example.com/stock?a=1&b=2' })
+    expect(parseCurl('curl.exe ^"https://api.example.com/x^" -X ^"DELETE^"')).toEqual({ method: 'DELETE', url: 'https://api.example.com/x' })
+    expect(() => parseCurl('curl ^"https://api.example.com/x')).toThrow('unclosed quote')
+  })
+
+  it('reads mocks from a test file as matching expects them', () => {
+    const mocks = normalizedMocks([
+      { method: 'get', url: 'https://api.example.com/stock#x', status: 200, headers: [], body: '' },
+      { method: 'GET', url: 'not a url', status: 200, headers: [], body: '' }
+    ])
+    expect(mocks).toEqual([{ method: 'GET', url: 'https://api.example.com/stock', status: 200, headers: [], body: '' }])
   })
 
   it('reads responses from a HAR file', () => {
@@ -29,7 +51,9 @@ describe('mocked responses', () => {
               headers: [
                 { name: 'Content-Type', value: 'application/json' },
                 { name: 'Content-Encoding', value: 'gzip' },
-                { name: ':status', value: '200' }
+                { name: ':status', value: '200' },
+                { name: 'Set-Cookie', value: 'session=s3cr3t' },
+                { name: 'X-Split', value: 'a\r\nb' }
               ],
               content: { text: '{"inStock":true}' }
             }
@@ -44,7 +68,17 @@ describe('mocked responses', () => {
     expect(parseHar(har)).toEqual([
       {
         resourceType: 'fetch',
-        mock: { method: 'GET', url: 'https://api.example.com/stock', status: 200, headers: [{ name: 'Content-Type', value: 'application/json' }], body: '{"inStock":true}' }
+        // its cookie isn't kept, and a value that spans lines is joined onto one
+        mock: {
+          method: 'GET',
+          url: 'https://api.example.com/stock',
+          status: 200,
+          headers: [
+            { name: 'Content-Type', value: 'application/json' },
+            { name: 'X-Split', value: 'a b' }
+          ],
+          body: '{"inStock":true}'
+        }
       },
       { mock: { method: 'GET', url: 'https://example.com/logo.png', status: 200, headers: [], body: 'iVBORw0K', base64: true } },
       { mock: { method: 'POST', url: 'https://api.example.com/gone', status: 200, headers: [], body: '', fail: true } }
@@ -64,6 +98,12 @@ describe('mocked responses', () => {
   it('checks mocks when a test is saved', () => {
     const ok = { method: 'GET', url: 'https://a.example/x', status: 200, headers: [], body: '' }
     expect(validateMocks([{ ...ok, delayMs: 250, fail: true, status: 'oops' }])).toEqual([{ ...ok, delayMs: 250, fail: true }])
+    // a network error keeps no response: hidden headers and body aren't checked or kept
+    expect(validateMocks([{ ...ok, fail: true, headers: [{ name: 'bad name', value: '' }], body: 'x'.repeat(5_000_001) }])).toEqual([{ ...ok, fail: true }])
+    expect(() => validateMocks([{ ...ok, body: 'abc', base64: true }])).toThrow('isn’t valid base64') // not a whole number of 4-character groups
+    expect(() => validateMocks(Array.from({ length: 5 }, (_, i) => ({ ...ok, url: `https://a.example/${i}`, body: 'x'.repeat(4_500_000) })))).toThrow(
+      'bodies come to more than 20 MB'
+    )
     expect(() => validateMocks([{ ...ok, method: '' }])).toThrow('Mocked response 1: enter a method')
     expect(() => validateMocks([{ ...ok, url: 'ftp://a.example' }])).toThrow('http or https')
     expect(() => validateMocks([{ ...ok, status: 99 }])).toThrow('100 to 599')

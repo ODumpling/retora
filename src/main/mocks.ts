@@ -1,5 +1,5 @@
 import type { Route } from 'playwright-core'
-import { findMock, mockUrl } from '../shared/mocks'
+import { findMock, mockUrl, normalizedMocks } from '../shared/mocks'
 import type { MockedRequest, MockHeader, MockResponse } from '../shared/types'
 import type { BrowserHandle } from './browsers'
 import type { CdpSession } from './cdp'
@@ -23,7 +23,11 @@ export class ResponseMocks {
   /** Set when Playwright answers for the whole browser, so tabs need nothing more. */
   private routed = false
 
-  constructor(private mocks: MockResponse[]) {}
+  private mocks: MockResponse[]
+
+  constructor(mocks: MockResponse[]) {
+    this.mocks = normalizedMocks(mocks)
+  }
 
   /** Starts answering in the browser: before its first tab opens the test's page. */
   async attach(handle: BrowserHandle): Promise<void> {
@@ -83,7 +87,9 @@ export class ResponseMocks {
       // Playwright adds the CORS headers a cross-site request needs, unless the mock sets its own.
       await route.fulfill({ status: mock.status, headers: headerObject(mock.headers), body: Buffer.from(mock.body, mock.base64 ? 'base64' : 'utf8') })
     } catch {
-      // the page or browser went away while the request waited
+      // The page or browser went away while the request waited, or the browser refused the answer: fail the
+      // request rather than leave it waiting.
+      await route.abort('failed').catch(() => undefined)
     }
   }
 
@@ -108,7 +114,8 @@ export class ResponseMocks {
         body: mock.base64 ? mock.body : Buffer.from(mock.body).toString('base64')
       })
     } catch {
-      // the page or browser went away while the request waited
+      // As for Playwright's routes: a request the browser won't take this answer for fails rather than waits.
+      await s.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' }).catch(() => undefined)
     }
   }
 

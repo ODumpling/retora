@@ -6,6 +6,9 @@ export const MAX_MOCK_DELAY_MS = 120_000
 /** Largest body a mock keeps in the test file, in characters (a binary body's base64 is about 4/3 of its bytes). */
 export const MAX_MOCK_BODY = 5_000_000
 
+/** Largest total of a test's mock bodies, as the test file is read for every list and written after every replay. */
+export const MAX_MOCK_BODIES = 20_000_000
+
 /** The URL a mock matches: absolute http(s), without its #fragment. Throws if it isn't one. */
 export function mockUrl(input: string): string {
   let url: URL
@@ -19,6 +22,17 @@ export function mockUrl(input: string): string {
   return url.toString()
 }
 
+/** Mocks as matching expects them, also when a test file was written by hand: uppercase methods, URLs without a #fragment. */
+export function normalizedMocks(mocks: MockResponse[]): MockResponse[] {
+  return mocks.flatMap((m) => {
+    try {
+      return [{ ...m, method: String(m.method).trim().toUpperCase(), url: mockUrl(String(m.url)) }]
+    } catch {
+      return [] // not an http(s) URL: it can't answer anything
+    }
+  })
+}
+
 /** The mock that answers a request, if any. */
 export function findMock(mocks: MockResponse[], method: string, url: string): MockResponse | undefined {
   let key: string
@@ -30,8 +44,11 @@ export function findMock(mocks: MockResponse[], method: string, url: string): Mo
   return mocks.find((m) => m.method === method.toUpperCase() && m.url === key)
 }
 
-/** Headers the browser works out itself, or that no longer describe a body taken out of a HAR file. */
-const DROPPED_HEADERS = new Set(['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'keep-alive'])
+/**
+ * Headers the browser works out itself, or that no longer describe a body taken out of a HAR file; and cookies the
+ * site set, which would keep a signed-in session in the test file and replace the browser's own on replay.
+ */
+const DROPPED_HEADERS = new Set(['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'keep-alive', 'set-cookie'])
 
 /** A request in a HAR file, as a mock, with what kind of request it was for picking. */
 export interface HarRequest {
@@ -70,7 +87,8 @@ export function parseHar(text: string): HarRequest[] {
       url,
       status: status >= 100 && status <= 599 ? status : 200,
       headers: (Array.isArray(res.headers) ? res.headers : [])
-        .map((h: any): MockHeader => ({ name: String(h?.name ?? ''), value: String(h?.value ?? '') }))
+        // A header can't span lines; a value that does would split into another header in the editor.
+        .map((h: any): MockHeader => ({ name: String(h?.name ?? ''), value: String(h?.value ?? '').replace(/[\r\n\0]+/g, ' ') }))
         .filter((h: MockHeader) => h.name && !h.name.startsWith(':') && !DROPPED_HEADERS.has(h.name.toLowerCase())),
       body: typeof content.text === 'string' ? content.text : ''
     }
@@ -93,8 +111,9 @@ const DATA_OPTIONS = new Set(['-d', '--data', '--data-raw', '--data-binary', '--
 
 /** The method and URL of a cURL command, such as one from a browser's “Copy as cURL”. */
 export function parseCurl(command: string): { method: string; url: string } {
-  const args = shellWords(command)
-  if (args[0] !== 'curl') throw new Error('Paste a command that starts with curl.')
+  // Copy as cURL (cmd), on Windows, escapes with ^ and wraps values in ^"…^".
+  const args = /\^"|\^\r?\n/.test(command) ? cmdWords(command) : shellWords(command)
+  if (args[0] !== 'curl' && args[0] !== 'curl.exe') throw new Error('Paste a command that starts with curl.')
   let method: string | undefined
   let url: string | undefined
   let data = false
@@ -102,8 +121,9 @@ export function parseCurl(command: string): { method: string; url: string } {
   let get = false
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]
-    // -XPOST and --request=POST carry their value in the same word.
-    const glued = /^(-X)(.+)$/.exec(arg) ?? /^(--[a-z-]+)=(.*)$/.exec(arg)
+    // -XPOST, -d'{…}' and --request=POST carry their value in the same word.
+    const short = /^(-[A-Za-z])(.+)$/.exec(arg)
+    const glued = (short && VALUE_OPTIONS.has(short[1]) ? short : null) ?? /^(--[a-z-]+)=(.*)$/.exec(arg)
     const [opt, value] = glued ? [glued[1], glued[2]] : [arg, VALUE_OPTIONS.has(arg) ? args[++i] : undefined]
     if (opt === '-X' || opt === '--request') method = value
     else if (opt === '--url') url = value
@@ -166,6 +186,37 @@ function shellWords(command: string): string[] {
   return words
 }
 
+/**
+ * Splits a Windows cmd command into words as curl gets them: cmd first drops each ^ escape (a ^ at a line's end
+ * continues it), then the words split at spaces outside "quotes", with \" a quote of its own.
+ */
+function cmdWords(command: string): string[] {
+  let s = ''
+  const raw = command.replace(/\r\n/g, '\n').trim()
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== '^' || i + 1 >= raw.length) s += raw[i]
+    else if (raw[++i] !== '\n') s += raw[i]
+  }
+  const words: string[] = []
+  let word: string | undefined
+  let quoted = false
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (!quoted && /\s/.test(c)) {
+      if (word !== undefined) words.push(word)
+      word = undefined
+      continue
+    }
+    word ??= ''
+    if (c === '\\' && s[i + 1] === '"') word += s[++i]
+    else if (c === '"') quoted = !quoted
+    else word += c
+  }
+  if (quoted) throw new Error('That command has an unclosed quote.')
+  if (word !== undefined) words.push(word)
+  return words
+}
+
 function ansiEscape(c: string): string {
   return ({ n: '\n', t: '\t', r: '\r' } as Record<string, string>)[c] ?? c
 }
@@ -192,7 +243,7 @@ export function parseHeaderLines(text: string): MockHeader[] {
 export function validateMocks(raw: unknown): MockResponse[] {
   if (!Array.isArray(raw)) throw new Error('Mocked responses must be a list.')
   const seen = new Set<string>()
-  return raw.map((m: any, i): MockResponse => {
+  const mocks = raw.map((m: any, i): MockResponse => {
     const n = `Mocked response ${i + 1}`
     const method = String(m?.method ?? '').trim().toUpperCase()
     if (!/^[A-Z]+$/.test(method)) throw new Error(`${n}: enter a method, such as GET.`)
@@ -211,6 +262,8 @@ export function validateMocks(raw: unknown): MockResponse[] {
     if (!(Number.isInteger(delayMs) && delayMs >= 0 && delayMs <= MAX_MOCK_DELAY_MS)) {
       throw new Error(`${n}: the delay must be a whole number of milliseconds up to ${MAX_MOCK_DELAY_MS}.`)
     }
+    // A network error has no response: its headers and body (hidden in the editor) aren't kept.
+    if (fail) return { method, url, status: 200, headers: [], body: '', ...(delayMs ? { delayMs } : {}), fail: true }
     const headers = (Array.isArray(m.headers) ? m.headers : []).map((h: any): MockHeader => {
       const name = String(h?.name ?? '').trim()
       if (!/^[!#$%&'*+.^_`|~\w-]+$/.test(name)) throw new Error(`${n}: “${name}” isn’t a header name.`)
@@ -222,16 +275,20 @@ export function validateMocks(raw: unknown): MockResponse[] {
     // A binary body from a HAR file can be wrapped onto several lines.
     const body = base64 ? String(m.body ?? '').replace(/\s+/g, '') : String(m.body ?? '')
     if (body.length > MAX_MOCK_BODY) throw new Error(`${n}: its body is larger than ${MAX_MOCK_BODY / 1_000_000} MB, too large to keep with the test.`)
-    if (base64 && !/^[A-Za-z0-9+/]*={0,2}$/.test(body)) throw new Error(`${n}: its binary body isn’t valid base64.`)
+    if (base64 && !(body.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(body))) throw new Error(`${n}: its binary body isn’t valid base64.`)
     return {
       method,
       url,
       status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : 200,
       headers,
       body,
-      ...(m.base64 ? { base64: true } : {}),
-      ...(delayMs ? { delayMs } : {}),
-      ...(fail ? { fail: true } : {})
+      ...(base64 ? { base64: true } : {}),
+      ...(delayMs ? { delayMs } : {})
     }
   })
+  const total = mocks.reduce((n, m) => n + m.body.length, 0)
+  if (total > MAX_MOCK_BODIES) {
+    throw new Error(`The mocked responses’ bodies come to more than ${MAX_MOCK_BODIES / 1_000_000} MB, too large to keep with the test. Remove some, such as images.`)
+  }
+  return mocks
 }

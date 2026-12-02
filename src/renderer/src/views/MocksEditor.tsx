@@ -41,9 +41,15 @@ export function toDraft(m: MockResponse): MockDraft {
   }
 }
 
-/** The drafts as mocks to save. Throws on a header line that isn't Name: value; the main process checks the rest. */
+/**
+ * The drafts as mocks to save. Throws on a header line that isn't Name: value; the main process checks the rest.
+ * A network error has no response, so its hidden headers and body aren't kept (undo brings them back before saving).
+ */
 export function fromDrafts(drafts: MockDraft[]): MockResponse[] {
   return drafts.map((d, i) => {
+    if (d.fail) {
+      return { method: d.method, url: d.url, status: 200, headers: [], body: '', ...(d.delayMs.trim() ? { delayMs: Number(d.delayMs) } : {}), fail: true }
+    }
     let headers
     try {
       headers = parseHeaderLines(d.headers)
@@ -176,7 +182,7 @@ function MockFields(props: { index: number; draft: MockDraft; onChange: (p: Part
             </Field>
           )}
           <Field label="Delay (ms)" className="w-28 flex-none">
-            <Input type="number" min={0} step={100} className="tabular-nums" placeholder="0" value={d.delayMs} onChange={(e) => onChange({ delayMs: e.target.value })} />
+            <Input type="number" min={0} step={1} className="tabular-nums" placeholder="0" value={d.delayMs} onChange={(e) => onChange({ delayMs: e.target.value })} />
           </Field>
         </div>
         {!d.fail && (
@@ -228,12 +234,16 @@ function MockFields(props: { index: number; draft: MockDraft; onChange: (p: Part
   )
 }
 
-/** XHR and fetch requests are usually the backend calls worth mocking, so they start ticked. */
+/**
+ * XHR and fetch requests are usually the backend calls worth mocking, so they start ticked; unless the HAR file has
+ * no answer for them: a 304 (the browser answered from its cache) or one that never got a response.
+ */
 const API_TYPES = new Set(['xhr', 'fetch'])
+const startsTicked = (r: HarRequest): boolean => API_TYPES.has(r.resourceType ?? '') && !r.mock.fail && r.mock.status !== 304
 
 function HarPicker(props: { name: string; requests: HarRequest[]; taken: Set<string>; onClose: () => void; onAdd: (mocks: MockResponse[]) => void }) {
   const isTaken = (r: HarRequest): boolean => props.taken.has(`${r.mock.method} ${r.mock.url}`)
-  const [picked, setPicked] = useState(() => new Set(props.requests.flatMap((r, i) => (!isTaken(r) && API_TYPES.has(r.resourceType ?? '') ? [i] : []))))
+  const [picked, setPicked] = useState(() => new Set(props.requests.flatMap((r, i) => (!isTaken(r) && startsTicked(r) ? [i] : []))))
   const toggle = (i: number, on: boolean): void =>
     setPicked((prev) => {
       const next = new Set(prev)
