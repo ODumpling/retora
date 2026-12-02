@@ -63,23 +63,26 @@ export class Store {
   private async writeTest(test: TestCase): Promise<void> {
     const before = await this.readStored(test.id).catch(() => undefined)
     // A secret saved before keeps its slot, so saving a test as it is (say, with its last replay) writes nothing to the keychain.
+    // By kind and value: a slot is named for its kind.
     const slotOf = new Map<string, string>()
+    const key = (kind: string, value: string): string => `${kind}\n${value}`
     for (const slot of before ? slotsOf(before) : []) {
       const value = await this.vault.get(account(test.id, slot)).catch(() => undefined)
-      if (value !== undefined && !slotOf.has(value)) slotOf.set(value, slot)
+      const kind = slot.startsWith('database') ? 'database' : 'fill'
+      if (value !== undefined && !slotOf.has(key(kind, value))) slotOf.set(key(kind, value), slot)
     }
     const written: string[] = []
     const fresh = new Map<string, string>()
     const stored = splitSecrets(test, (kind, value) => {
-      const slot = slotOf.get(value) ?? `${kind}-${randomUUID().replaceAll('-', '').slice(0, 12)}`
-      if (!slotOf.has(value)) fresh.set(slot, value)
-      slotOf.set(value, slot)
+      const slot = slotOf.get(key(kind, value)) ?? `${kind}-${randomUUID().replaceAll('-', '').slice(0, 12)}`
+      if (!slotOf.has(key(kind, value))) fresh.set(slot, value)
+      slotOf.set(key(kind, value), slot)
       return slot
     })
     try {
       for (const [slot, value] of fresh) {
         await this.vault.set(account(test.id, slot), value).catch((err: Error) => {
-          throw new Error(`Couldn't save a password or connection string to the keychain: ${err.message}`)
+          throw new KeychainError(`Couldn't save a password or connection string to the keychain: ${err.message}`)
         })
         written.push(slot)
       }
@@ -178,9 +181,14 @@ export class Store {
       const saved = await this.loadTest(id)
       const { lastReplay: _last, noConsoleErrors: _check, ...test } = saved
       // A password this computer's keychain doesn't have, left empty in the editor, keeps naming the slot it's in elsewhere.
+      // The step is the saved one recorded at the same time, as steps may have moved; or else the one in its place with its selector.
+      const secretFills = saved.steps.filter((s) => s.type === 'fill' && s.secret)
       fields.steps.forEach((s, i) => {
-        const was = saved.steps[i]
-        if (s.type === 'fill' && s.secret && !s.value && was?.type === 'fill' && was.secret && was.selector === s.selector) keepUnresolved(was, s)
+        if (s.type !== 'fill' || !s.secret || s.value) return
+        const sameTime = secretFills.filter((w) => w.at === s.at)
+        const inPlace = saved.steps[i]
+        const was = sameTime.length === 1 ? sameTime[0] : inPlace?.type === 'fill' && inPlace.secret && inPlace.selector === s.selector ? inPlace : undefined
+        if (was) keepUnresolved(was, s)
       })
       const edited: TestCase = { ...test, ...fields, id: test.id }
       await this.writeTest(edited)
@@ -275,7 +283,10 @@ export class Store {
       const fixes = new Map(saved.map((f) => [f.stepIndex, f.selector]))
       const steps = test.steps.map((s, i) => {
         const selector = fixes.get(i)
-        return selector && 'selector' in s ? { ...s, selector } : s
+        if (!selector || !('selector' in s)) return s
+        const next = { ...s, selector }
+        keepUnresolved(s, next)
+        return next
       })
       const { foundBy, ...last } = test.lastReplay
       const left = (foundBy ?? []).filter((f) => !fixes.has(f.stepIndex))

@@ -97,12 +97,13 @@ export function splitSecrets(test: TestCase, slotFor: (kind: 'fill' | 'database'
   return { ...test, steps, capture: { ...test.capture, database } }
 }
 
-/** Slots a stored test refers to. */
+/** Slots a stored test refers to, each once. */
 export function slotsOf(stored: StoredTest): Slot[] {
   const slots = stored.steps.flatMap((s) => ('keychain' in s ? [s.keychain] : []))
   const db = stored.capture.database
   if (db && 'keychain' in db) slots.push(db.keychain)
-  return slots
+  // Secrets with the same value share a slot.
+  return [...new Set(slots)]
 }
 
 /** Whether a stored test still has a secret in plain text, from before secrets moved to the keychain. */

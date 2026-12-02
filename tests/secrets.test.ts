@@ -87,6 +87,22 @@ it('puts a changed secret under a new slot and drops the old one, and drops them
   expect(vault.entries.size).toBe(0)
 })
 
+it('keeps secrets with the same value in one slot, apart from a connection string that is the same text', async () => {
+  const same: TestCase = {
+    ...login,
+    steps: [login.steps[0], login.steps[2], { ...login.steps[3], value: 'hunter2' } as TestCase['steps'][number]],
+    capture: { network: false, database: { kind: 'postgres', connectionString: 'hunter2', queries: [] } }
+  }
+  await store.saveTest(same)
+  const saved = JSON.parse(await file())
+  expect(saved.steps[1].keychain).toBe(saved.steps[2].keychain)
+  expect(saved.capture.database.keychain).toMatch(/^database-/)
+  expect(vault.entries.size).toBe(2)
+  expect(await store.getTest(login.id)).toEqual(same)
+  await store.deleteTest(login.id)
+  expect(vault.entries.size).toBe(0)
+})
+
 it('leaves the saved test and its secrets as they were when the keychain fails part way through a save', async () => {
   await store.saveTest(login)
   const before = new Map(vault.entries)
@@ -163,6 +179,20 @@ describe('secrets this computer’s keychain doesn’t have, as in a test file f
     expect(back.steps[2]).toEqual(login.steps[2])
     expect(back.capture.database).toEqual(login.capture.database)
     expect(missingSecrets(back)).toEqual(['the password typed in step 4'])
+  })
+
+  it('keeps naming them when the editor removes or moves steps, or a selector is updated after a backup found the element', async () => {
+    const saved = await slots()
+    const opened = await store.getTest(login.id)
+    // the email step removed and the two password steps swapped, the PIN's selector changed
+    await edit([opened.steps[0], { ...opened.steps[3], selector: '#code' } as TestCase['steps'][number], { ...opened.steps[2] }])
+    const edited = JSON.parse(await file())
+    expect(edited.steps.map((s: { keychain?: string }) => s.keychain)).toEqual([undefined, saved.pin, saved.password])
+
+    const ran = await store.getTest(login.id)
+    await store.saveLastReplay(login.id, ran, { ok: true, at: 5, foundBy: [{ stepIndex: 2, locator: { kind: 'role', role: 'textbox', name: 'Password' }, selector: '#pass' }] })
+    await store.updateSelectors(login.id, [{ stepIndex: 2, selector: '#pass' }])
+    expect(JSON.parse(await file()).steps[2]).toMatchObject({ selector: '#pass', keychain: saved.password })
   })
 
   it('takes a password typed again in the editor', async () => {
