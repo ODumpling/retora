@@ -1049,6 +1049,9 @@ it('tags tests, filters the list by tag, and runs every test with a tag', async 
   await tree('Farm House').click()
   await expect.poll(() => rows.allTextContents()).toEqual([expect.stringContaining('Order as Grace')])
   await pickTag('checkout')
+  // and Run tagged there runs its tests with the tag, on the suite's environment and tests at once
+  await ui.getByRole('button', { name: 'Run tagged' }).click()
+  await ui.getByText(/^1 of 1 tagged “checkout” passed/).waitFor({ timeout: 60_000 })
   await setTags('Order as Grace', '')
   await ui.getByRole('list', { name: 'Tags of Order as Grace' }).waitFor({ state: 'detached' })
   // the tag no test has any more is gone, so every test in the suite shows again

@@ -293,7 +293,8 @@ export function TestsView(props: {
           <div className="flex min-w-0 items-center gap-2">
             <button
               id={`test-name-${t.id}`}
-              className="title truncate text-left font-semibold hover:underline"
+              // With tags, keeps room for them, which wrap beside it.
+              className={cn('title truncate text-left font-semibold hover:underline', t.tags?.length && 'max-w-[65%] shrink-0')}
               title="Show replay history"
               onClick={() => setViewing(t.id)}
             >
@@ -301,7 +302,7 @@ export function TestsView(props: {
             </button>
             <FlakyBadge replays={t.replays} />
             {t.tags?.length ? (
-              <span role="list" className="flex shrink-0 flex-wrap gap-1" aria-label={`Tags of ${t.name}`}>
+              <span role="list" className="flex min-w-0 flex-wrap gap-1" aria-label={`Tags of ${t.name}`}>
                 {t.tags.map((x) => (
                   <Badge key={x} role="listitem" variant="muted">
                     {x}
@@ -691,7 +692,7 @@ export function TestsView(props: {
       )}
       {page}
       {!viewed && tag !== null && pageTests.length > 0 && tagged(pageTests).length === 0 && (
-        <p className="mt-5 text-muted-foreground">No tests here are tagged “{tag}”.</p>
+        <p className="mt-5 text-muted-foreground" role="status">No tests here are tagged “{tag}”.</p>
       )}
       {confirmDialog}
       <FormDialog
