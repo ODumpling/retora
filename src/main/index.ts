@@ -115,6 +115,7 @@ app.whenReady().then(() => {
   ipcMain.handle('record:page-url', () => controller.pageUrl())
   ipcMain.handle('record:requests', () => controller.recentRequests())
   ipcMain.handle('record:add-step', (_e, step: NewCheckStep) => (step.type === 'request' ? controller.addRequestCheck(step) : controller.addStep(step)))
+  ipcMain.handle('record:probe', (_e, check: Parameters<Controller['probeCheck']>[0]) => controller.probeCheck(check))
   ipcMain.handle('record:remove-step', (_e, index: number) => controller.removeStep(index))
   ipcMain.handle('record:pause', () => controller.pauseRecording())
   ipcMain.handle('record:resume', () => controller.resumeRecording())

@@ -1,4 +1,17 @@
-import { comparedUrl, excerpt, fillTemplate, isValidName, normalizeText, PAGE, PAGE_URL, referencedNames, textMatches } from '../shared/checks'
+import {
+  comparedUrl,
+  excerpt,
+  fillTemplate,
+  isStateMatch,
+  isValidName,
+  normalizeText,
+  PAGE,
+  PAGE_URL,
+  referencedNames,
+  stateMatches,
+  TEXT_MATCHES,
+  textMatches
+} from '../shared/checks'
 import { MAX_WAIT_MS, stepList } from '../shared/steps'
 import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, requestMatches, windowStart } from '../shared/requests'
 import type {
@@ -17,6 +30,7 @@ import type {
   ReplayResult,
   Report,
   RequestResult,
+  StateMatch,
   Step,
   TestCase,
   TestEdit,
@@ -33,7 +47,7 @@ import { exportScript, isScriptLanguage, scriptFileName, type ScriptLanguage } f
 import { isPageOrFetch, NetworkCapture, RequestLog } from './network'
 import { Recorder } from './recorder'
 import { redactHeaders } from './report'
-import { readTextNow, replay, StepError, type StepOutcome } from './replayer'
+import { probeState, readTextNow, replay, StepError, type StepOutcome } from './replayer'
 import { Screencast } from './screencast'
 import { hasVideo, placeFields, reportSummary, Store } from './store'
 import { normalizeUrl, retarget } from './urls'
@@ -245,7 +259,20 @@ export class Controller {
     return step
   }
 
-  /** Adds a capture or check to the recording. A check is judged against what the page showed when picked. */
+  /** How a check on an element's state stands on the recorded page now, to show before it's added and to judge it by. */
+  async probeCheck(check: { selector: string; match: StateMatch; attribute?: string; expected: string }): Promise<{ ok: boolean; actual: string }> {
+    const a = this.requireLiveRecording()
+    await evaluate(a.handle.session, 'window.__retoraFlush?.()').catch(() => undefined) // typing comes before the check
+    const { text } = fillTemplate(normalizeText(String(check.expected ?? '')), capturedValues(a.recorder.steps))
+    const now = await probeState(a.handle.session, { ...check, expected: text })
+    if (!now) throw new Error('Couldn’t read the page: it’s loading, or the selector isn’t valid CSS.')
+    return now
+  }
+
+  /**
+   * Adds a capture or check to the recording. A check is judged against what the page showed when picked,
+   * or for a check on an element's state, when probeCheck last read it (`actual`).
+   */
   addStep(input: Exclude<NewCheckStep, { type: 'request' }>): Step {
     const a = this.requireLiveRecording()
     const vars = capturedValues(a.recorder.steps)
@@ -256,7 +283,24 @@ export class Controller {
       if (name in vars) throw new Error(`A value is already captured as {{${name}}}.`)
       if (!normalizeText(input.value)) throw new Error('That element shows no text to capture.')
       step = { type: 'capture', selector: input.selector, name, value: normalizeText(input.value), at: Date.now(), rect: input.rect, ...located(input) }
+    } else if (isStateMatch(input.match)) {
+      if (input.selector === PAGE_URL) throw new Error('Pick an element to check its state.')
+      const fields = stateCheckFields(input.match, input.expected, input.attribute)
+      const { text, missing } = fillTemplate(fields.expected, vars)
+      if (missing.length) throw new Error(`No value is captured as ${missing.map((n) => `{{${n}}}`).join(', ')}.`)
+      const actual = String(input.actual ?? '')
+      step = {
+        type: 'check',
+        selector: input.selector,
+        ...fields,
+        at: Date.now(),
+        rect: input.rect,
+        // A count is of what the selector matches, so backups for one element don't apply.
+        ...(input.match === 'count' ? {} : located(input)),
+        result: { ok: stateMatches(input.match, actual, text), expected: text, actual }
+      }
     } else {
+      if (!TEXT_MATCHES.includes(input.match)) throw new Error('Pick what to check.')
       const expected = normalizeText(input.expected)
       if (!expected) throw new Error('Enter what the page must show.')
       const { text, missing } = fillTemplate(expected, vars)
@@ -681,7 +725,24 @@ export function maskSecrets(body: string, steps: Step[]): string {
 const REQUEST_WAIT_MS = 5_000
 
 const BROWSER_KINDS: BrowserKind[] = ['chrome', 'msedge', 'inapp']
-const MATCHES = ['contains', 'equals', 'excludes'] as const
+
+/**
+ * The fields a check on an element's state keeps, checked: no expected text for visible, hidden, enabled and
+ * disabled; a whole number for count; an attribute name and its value (which may be empty) for attribute.
+ */
+function stateCheckFields(match: StateMatch, rawExpected: unknown, rawAttribute: unknown): { match: StateMatch; expected: string; attribute?: string } {
+  const expected = normalizeText(String(rawExpected ?? ''))
+  if (match === 'count') {
+    if (!/^\d+$/.test(expected) || expected.length > 6) throw new Error('Enter how many elements the selector must match, as a whole number.')
+    return { match, expected: String(Number(expected)) }
+  }
+  if (match === 'attribute') {
+    const attribute = String(rawAttribute ?? '').trim()
+    if (!/^[^\s"'>/=]+$/.test(attribute)) throw new Error('Name the attribute to check, such as href or aria-expanded.')
+    return { match, expected, attribute }
+  }
+  return { match, expected: '' }
+}
 
 /**
  * Checks an edited test and keeps only the fields each step type has. The first step opens
@@ -733,13 +794,28 @@ export function validateEdit(edit: TestEdit): Pick<TestCase, 'name' | 'startUrl'
           return { type: 'capture', selector: selector(), name, value: String(raw.value ?? ''), at, ...fallbacks }
         }
         case 'check': {
+          const uncaptured = (expected: string): void => {
+            const missing = referencedNames(expected).filter((v) => !captured.has(v))
+            if (missing.length) {
+              throw new Error(`Step ${n} checks ${missing.map((v) => `{{${v}}}`).join(', ')}, which isn’t captured before it.`)
+            }
+          }
+          if (isStateMatch(raw.match)) {
+            if (selector() === PAGE_URL) throw new Error(`Step ${n}: the URL has no state to check; check its text instead.`)
+            let state: ReturnType<typeof stateCheckFields>
+            try {
+              state = stateCheckFields(raw.match, raw.expected, raw.attribute)
+            } catch (err) {
+              const m = (err as Error).message
+              throw new Error(`Step ${n}: ${m[0].toLowerCase()}${m.slice(1)}`)
+            }
+            uncaptured(state.expected)
+            return { type: 'check', selector: selector(), ...state, at, ...(raw.match === 'count' ? {} : fallbacks) }
+          }
           const expected = normalizeText(String(raw.expected ?? ''))
           if (!expected) throw new Error(`Step ${n}: enter what the page must show.`)
-          const missing = referencedNames(expected).filter((v) => !captured.has(v))
-          if (missing.length) {
-            throw new Error(`Step ${n} checks ${missing.map((v) => `{{${v}}}`).join(', ')}, which isn’t captured before it.`)
-          }
-          if (!MATCHES.includes(raw.match)) throw new Error(`Step ${n}: pick how the text must match.`)
+          uncaptured(expected)
+          if (!TEXT_MATCHES.includes(raw.match)) throw new Error(`Step ${n}: pick how the text must match.`)
           return { type: 'check', selector: selector(), expected, match: raw.match, at, ...fallbacks }
         }
         case 'request':

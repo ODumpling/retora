@@ -1,4 +1,4 @@
-import { matchVerb, targetName } from './checks'
+import { checkSummary } from './checks'
 import { describeRequest } from './requests'
 import type { Step } from './types'
 
@@ -29,7 +29,7 @@ export function describeStep(step: Step): string {
     case 'capture':
       return `Remember “${step.value}” from ${step.selector} as {{${step.name}}}`
     case 'check':
-      return `Check ${targetName(step.selector)} ${matchVerb(step.match, step.selector)} “${step.expected}”`
+      return `Check ${checkSummary(step)}`
     case 'request':
       return `Check ${describeRequest(step)}`
   }

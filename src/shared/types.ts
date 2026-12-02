@@ -48,8 +48,11 @@ export type Step = (
   | { type: 'press'; selector: string; key: 'Enter'; at: number }
   /** Remembers what the element shows as `{{name}}`. `value` is what it showed in this run. */
   | { type: 'capture'; selector: string; name: string; value: string; at: number }
-  /** Acceptance criterion: the element must show `expected`, which may refer to captured `{{name}}`s. */
-  | { type: 'check'; selector: string; expected: string; match: CheckMatch; at: number; result?: CheckResult }
+  /**
+   * Acceptance criterion. For a text match, the element must show `expected`, which may refer to captured `{{name}}`s.
+   * For a state match, see StateMatch; `attribute` names the attribute an `attribute` check reads.
+   */
+  | { type: 'check'; selector: string; expected: string; match: CheckMatch; attribute?: string; at: number; result?: CheckResult }
   /**
    * Acceptance criterion: after the action before it, the page made a `method` request to a URL matching `url`
    * (`*` matches anything; a pattern starting with `/` is matched against the path) that returned `status`.
@@ -68,14 +71,27 @@ export type Step = (
 } & Located
 
 /** `excludes`: the text must not appear, e.g. no "Wrong email or password" after logging in. */
-export type CheckMatch = 'contains' | 'equals' | 'excludes'
+export type TextMatch = 'contains' | 'equals' | 'excludes'
+
+/**
+ * Checks on an element's state rather than its text. `visible`, `hidden`, `enabled` and `disabled` have an empty
+ * `expected`; `attribute` requires the named attribute to equal `expected`; `count` requires the selector to match
+ * `expected` (a whole number) elements.
+ */
+export type StateMatch = 'visible' | 'hidden' | 'enabled' | 'disabled' | 'attribute' | 'count'
+
+export type CheckMatch = TextMatch | StateMatch
 
 /** How a check went in one run. */
 export interface CheckResult {
   ok: boolean
   /** `expected` with captured values filled in. */
   expected: string
-  /** What the element showed; for a whole-page check, the part around the text or the start of the page. */
+  /**
+   * What the element showed; for a whole-page check, the part around the text or the start of the page.
+   * For a state check: `visible`/`hidden`, `enabled`/`disabled`, the number of elements, the attribute's value,
+   * or NOT_FOUND / NO_ATTRIBUTE (see checks.ts) when the element or attribute isn’t there.
+   */
   actual: string
 }
 
@@ -111,12 +127,14 @@ export interface PickedElement {
   text: string
   rect?: StepRect
   fallbacks?: Locator[]
+  /** The element's attributes, to check one of them. */
+  attributes?: Record<string, string>
 }
 
 export type NewCheckStep =
   | { type: 'capture'; selector: string; name: string; value: string; rect?: StepRect; fallbacks?: Locator[] }
   /** `actual` is what the element showed when it was picked. */
-  | { type: 'check'; selector: string; expected: string; match: CheckMatch; actual: string; rect?: StepRect; fallbacks?: Locator[] }
+  | { type: 'check'; selector: string; expected: string; match: CheckMatch; attribute?: string; actual: string; rect?: StepRect; fallbacks?: Locator[] }
   | { type: 'request'; method: string; url: string; status: number }
 
 /** A screencast frame: base64 JPEG and when it was received. */

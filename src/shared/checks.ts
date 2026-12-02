@@ -4,6 +4,8 @@
  * `{{name}}`. On replay the values are read again, so checks follow the data the run sees.
  */
 
+import type { CheckMatch, StateMatch, TextMatch } from './types'
+
 export type Vars = Record<string, string>
 
 /** Collapses whitespace so layout differences don't fail a check. */
@@ -65,7 +67,96 @@ export function comparedUrl(url: string, expected: string): string {
   return normalizeText(expected).startsWith('/') ? url.replace(new RegExp(URL_ORIGIN, 'i'), '') : url
 }
 
-export type Match = 'contains' | 'equals' | 'excludes'
+export type Match = TextMatch
+
+export const TEXT_MATCHES: readonly TextMatch[] = ['contains', 'equals', 'excludes']
+export const STATE_MATCHES: readonly StateMatch[] = ['visible', 'hidden', 'enabled', 'disabled', 'attribute', 'count']
+
+export const isStateMatch = (m: CheckMatch): m is StateMatch => (STATE_MATCHES as readonly string[]).includes(m)
+
+/** A state check's `actual` when the element isn't on the page. */
+export const NOT_FOUND = '(not found)'
+/** An attribute check's `actual` when the element has no such attribute. */
+export const NO_ATTRIBUTE = '(none)'
+
+/** What a state check is about, the parts its wording needs. */
+export interface CheckSpec {
+  selector: string
+  match: CheckMatch
+  expected: string
+  attribute?: string
+}
+
+const plural = (n: string, word: string): string => `${n} ${word}${n === '1' ? '' : 's'}`
+
+/**
+ * The check as a sentence about the page: "the page shows “x”", "#save is disabled", "a.next has href “/2”",
+ * ".item matches 3 elements". `expected` may be the template or the filled-in text.
+ */
+export function checkSummary(c: CheckSpec): string {
+  const t = targetName(c.selector)
+  switch (c.match) {
+    case 'visible':
+    case 'hidden':
+    case 'enabled':
+    case 'disabled':
+      return `${t} is ${c.match}`
+    case 'attribute':
+      return `${t} has ${c.attribute ?? ''} “${c.expected}”`
+    case 'count':
+      return `${c.selector} matches ${plural(c.expected, 'element')}`
+    default:
+      return `${t} ${matchVerb(c.match, c.selector)} “${c.expected}”`
+  }
+}
+
+/** Whether a state check is met by what the element showed (`actual`, as STATE_PROBE reads it). */
+export function stateMatches(match: StateMatch, actual: string, expected: string): boolean {
+  if (match === 'hidden') return actual === 'hidden' || actual === NOT_FOUND
+  if (match === 'count' || match === 'attribute') return actual !== NO_ATTRIBUTE && actual !== NOT_FOUND && actual === normalizeText(expected)
+  return actual === match
+}
+
+/**
+ * Runs in the page (as a string, so exported scripts run the very same code): how a state check on an element
+ * stands now, `el` being the element found (null if none). Takes { match, attribute, expected, target }, `target`
+ * naming the element for people, and returns { ok, actual, failure }, where `failure` says what went wrong in a
+ * sentence. A missing element counts as hidden. Not for `count`, which STATE_PROBE judges.
+ */
+export const STATE_OF_SOURCE = `(el, { match, attribute, expected, target }) => {
+  const norm = (v) => v.replace(/\s+/g, ' ').trim();
+  const want = match === 'attribute' ? \`to have \${attribute} “\${norm(expected)}”\` : 'to be ' + match;
+  if (!el) return { ok: match === 'hidden', actual: ${JSON.stringify(NOT_FOUND)}, failure: \`Expected \${target} \${want}, but it was not found.\` };
+  if (match === 'attribute') {
+    const v = el.getAttribute(attribute);
+    if (v === null) return { ok: false, actual: ${JSON.stringify(NO_ATTRIBUTE)}, failure: \`Expected \${target} \${want}, but it had no \${attribute} attribute.\` };
+    const actual = norm(v);
+    return { ok: actual === norm(expected), actual, failure: \`Expected \${target} \${want}, but it was “\${actual}”.\` };
+  }
+  let actual;
+  if (match === 'visible' || match === 'hidden') {
+    const r = el.getBoundingClientRect();
+    actual = r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' ? 'visible' : 'hidden';
+  } else {
+    actual = el.matches(':disabled') || el.closest('[aria-disabled="true"]') ? 'disabled' : 'enabled';
+  }
+  return { ok: actual === match, actual, failure: \`Expected \${target} \${want}, but it was \${actual}.\` };
+}`
+
+/**
+ * Runs in the page: how a state check stands now, finding the element by its selector alone. Takes
+ * { selector, match, attribute, expected } and returns { ok, actual, failure } as STATE_OF_SOURCE does; a `count`
+ * check counts the elements the selector matches. Throws on an invalid selector. Exported scripts use it as is.
+ */
+export const STATE_PROBE = `({ selector, match, attribute, expected }) => {
+  const els = document.querySelectorAll(selector);
+  if (match === 'count') {
+    const n = String(els.length);
+    const want = expected.replace(/\s+/g, ' ').trim();
+    return { ok: n === want, actual: n, failure: \`Expected \${selector} to match \${want} element\${want === '1' ? '' : 's'}, but it matched \${n}.\` };
+  }
+  return (${STATE_OF_SOURCE})(els[0] ?? null, { match, attribute, expected, target: selector === ${JSON.stringify(PAGE)} ? 'the page' : selector });
+}`
 
 export function textMatches(actual: string, expected: string, match: Match): boolean {
   const a = normalizeText(actual)
@@ -83,8 +174,17 @@ export const matchVerb = (match: Match, selector?: string): string =>
     ? { contains: 'contains', equals: 'is', excludes: 'doesn’t contain' }[match]
     : { contains: 'shows', equals: 'is exactly', excludes: 'doesn’t show' }[match]
 
-/** One line on how a check went. */
-export function resultText(match: Match, r: { ok: boolean; expected: string; actual: string }, selector?: string): string {
+/**
+ * One line on how a check went. `on`: the check's selector, to tell a URL check from an element's, and the
+ * attribute an `attribute` check reads.
+ */
+export function resultText(
+  match: CheckMatch,
+  r: { ok: boolean; expected: string; actual: string },
+  on: { selector?: string; attribute?: string } = {}
+): string {
+  if (isStateMatch(match)) return stateResultText(match, r, on.attribute ?? '')
+  const { selector } = on
   if (selector === PAGE_URL) {
     const verb = matchVerb(match, selector)
     return r.ok
@@ -95,6 +195,19 @@ export function resultText(match: Match, r: { ok: boolean; expected: string; act
     return r.ok ? `Doesn’t show “${r.expected}”` : `Must not show “${r.expected}”, but the page showed “${r.actual}”`
   }
   return r.ok ? `Shows “${r.expected}”` : `Expected “${r.expected}”, the page showed “${r.actual || 'nothing'}”`
+}
+
+function stateResultText(match: StateMatch, r: { ok: boolean; expected: string; actual: string }, attribute: string): string {
+  const seen = r.actual === NOT_FOUND ? 'not found' : r.actual || 'unreadable'
+  if (match === 'count') {
+    return r.ok ? `Matches ${plural(r.expected, 'element')}` : `Expected ${plural(r.expected, 'element')}, the page had ${r.actual || 'none readable'}`
+  }
+  if (match === 'attribute') {
+    if (r.ok) return `${attribute} is “${r.expected}”`
+    const had = r.actual === NOT_FOUND ? 'the element was not found' : r.actual === NO_ATTRIBUTE ? `it had no ${attribute}` : `it was “${r.actual}”`
+    return `Expected ${attribute} “${r.expected}”, ${had}`
+  }
+  return r.ok ? `Is ${match}` : `Expected ${match}, the element was ${seen}`
 }
 
 const EXCERPT = 120
