@@ -885,6 +885,26 @@ it('runs a suite against one of its environments', async () => {
     await farm.getByRole('button', { name: 'Run suite' }).click()
     await farm.getByText('1 of 1 passed', { exact: true }).waitFor({ timeout: 60_000 })
     expect(site.orders.at(-1)).toBe('customer=Grace&pin=&size=s')
+    // a value generated for each replay: one Retora doesn't make is refused, and the result shows the one typed
+    await graceRow.getByRole('button', { name: 'Edit' }).click()
+    await typed.fill('Grace {{random.mail}}')
+    await editor.getByText('{{random.mail}} isn’t a value Retora generates: use {{random.email}}, {{random.number}}, {{now}}.').waitFor()
+    await typed.fill('Grace {{random.email}}')
+    await ui.getByRole('button', { name: 'Save changes' }).click()
+    await graceRow.waitFor()
+    const used: string[] = []
+    for (let run = 0; run < 2; run++) {
+      await graceRow.getByRole('button', { name: 'Replay', exact: true }).click()
+      // the second run's result, once it replaces the first's
+      const shown = graceRow.locator('.ok', { hasText: 'Generated {{random.email}} = “retora-' })
+      const result = used.length ? shown.filter({ hasNotText: used[0] }) : shown
+      await result.waitFor({ timeout: 60_000 })
+      const email = /“(retora-[a-z0-9]{10}@example\.com)”/.exec((await result.textContent())!)![1]
+      expect(new URLSearchParams(site.orders.at(-1)).get('customer')).toBe(`Grace ${email}`)
+      used.push(email)
+    }
+    expect(used[1]).not.toBe(used[0])
+    if (shots) await ui.screenshot({ path: join(shots, '24-generated.png'), fullPage: true })
     // back to typing the name as it is, then the variable goes
     await graceRow.getByRole('button', { name: 'Edit' }).click()
     await typed.fill('Grace')

@@ -2,6 +2,7 @@ import { isStateMatch, PAGE_URL, referencedNames, STATE_PROBE, templatePieces, T
 import { isCriterion } from '../shared/requests'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, DEFAULT_WAIT_MS, describeStep, oneLine, readsOnly, stepList, usesTabs } from '../shared/steps'
 import { formatBytes, MAX_UPLOAD_BYTES } from '../shared/uploads'
+import { generatedKind, isUnknownRandom, type GeneratedKind } from '../shared/generated'
 import { startsWithOrigin } from './urls'
 import type { BoxPoint, BrowserKind, ScriptLanguage, Step, SuiteVariable, TestCase, TestEnvironment, UploadFile } from '../shared/types'
 import { SCROLL_GROWTH_WAIT_MS, SCROLL_TO_SOURCE, scrollOffset } from '../shared/scroll'
@@ -14,7 +15,8 @@ export type { ScriptLanguage }
  * elements, settles after each action, reads captured values again and checks what the page shows.
  * Typed passwords stay out of the file; the script reads them from environment variables.
  * Suite variables the test uses default to their value on the recorded site; an environment variable
- * or --var replaces them.
+ * or --var replaces them. Generated values, such as {{random.email}}, are made as the script starts, as Retora
+ * makes them for a replay, and printed.
  */
 
 export const SCRIPT_LANGUAGES: Record<ScriptLanguage, { label: string; ext: string }> = {
@@ -105,6 +107,8 @@ interface Plan {
   vars: { name: string; env: string; value?: string; byEnv: { env: string; value: string }[] }[]
   /** The saved state the test starts from in Retora, which the script doesn't load. */
   startState?: string
+  /** Values the script makes up as it starts, such as `{{random.email}}`, in the order the steps first use them. */
+  generated: { name: string; kind: GeneratedKind }[]
   /** Files the test uploads, base64-encoded; the script carries them. */
   files: { name: string; mimeType: string; data: string }[]
 }
@@ -227,11 +231,18 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
   const suiteVars = ctx.suite?.variables ?? []
   const envs = ctx.suite?.environments ?? []
   // Names a step uses before any capture gives them a value. Database checks aren't exported, so only typed text and page checks count.
+  // A generated value is made unless a suite variable has its name (`now`) or a capture gave it a value first.
   const captured = new Set<string>()
   const used = new Set<string>()
+  const generated = new Map<string, GeneratedKind>()
   for (const s of test.steps) {
     const names = s.type === 'check' ? referencedNames(s.expected) : s.type === 'fill' && !s.secret ? referencedNames(s.value) : []
-    for (const name of names) if (!captured.has(name)) used.add(name)
+    for (const name of names) {
+      const kind = generatedKind(name)
+      if (captured.has(name) || isUnknownRandom(name)) continue // an unknown {{random.…}} fails at its step, as in Retora
+      if (kind && !suiteVars.some((v) => v.name === name)) generated.set(name, kind)
+      else used.add(name)
+    }
     if (s.type === 'capture') captured.add(s.name)
   }
   const vars = [...used].map((name): Plan['vars'][number] => {
@@ -253,6 +264,7 @@ function plan(test: TestCase, lang: ScriptLanguage, ctx: ExportContext): Plan {
     suite: ctx.suite,
     vars,
     ...(test.startState ? { startState: test.startState } : {}),
+    generated: [...generated].map(([name, kind]) => ({ name, kind })),
     files
   }
 }
@@ -342,6 +354,14 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
       )
     )
   }
+  if (p.generated.length) {
+    const width = Math.max(...p.generated.map((g) => g.name.length + 4))
+    lines.push(
+      '',
+      'Values made up for each run, as Retora makes them; the script prints them as it starts:',
+      ...p.generated.map((g) => `  ${`{{${g.name}}}`.padEnd(width)}  ${GENERATED_ABOUT[g.kind]}`)
+    )
+  }
   if (p.files.length) {
     lines.push('', `The ${p.files.length === 1 ? 'file' : `${p.files.length} files`} it uploads ${p.files.length === 1 ? 'is' : 'are'} kept at the end of this script.`)
   }
@@ -371,6 +391,16 @@ function headerLines(p: Plan, lang: ScriptLanguage, recordedIn: string): string[
   )
   return lines
 }
+
+/** What each kind of generated value is, for the script's header. */
+const GENERATED_ABOUT: Record<GeneratedKind, string> = {
+  email: 'a new email address at example.com',
+  number: 'a new number of 8 digits',
+  now: 'the time the run starts, in UTC (ISO 8601)'
+}
+
+/** The GENERATED table's comment, the same in each language. */
+const GENERATED_DOC = 'Values made up as the run starts, used as {{name}}, and their kind: an email address, a number or the time'
 
 /** A word for a POSIX shell, quoted when it needs to be. */
 const shellWord = (s: string): string => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`)
@@ -488,6 +518,7 @@ function nodeScript(p: Plan, recordedIn: string): string {
 ${comment(headerLines(p, 'node', recordedIn), '//')}
 
 import { spawnSync } from 'node:child_process'
+import { randomInt } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -498,6 +529,8 @@ const RECORDED_SITE = ${p.site ? lit(p.site) : 'null'}
 const DEFAULT_BROWSER = ${lit(p.browser)}
 /** Environment variables holding typed passwords. */
 const SECRETS = {${p.secrets.map((s) => `\n  ${lit(s.env)}: ${lit(s.field)}`).join(',')}${p.secrets.length ? '\n' : ''}}
+/** ${GENERATED_DOC}. */
+const GENERATED = {${p.generated.map((g) => `\n  ${lit(g.name)}: ${lit(g.kind)}`).join(',')}${p.generated.length ? '\n' : ''}}
 /** ${VARIABLES_DOC} (null: none). --var replaces both. */
 const VARIABLES = {${p.vars.map((v) => `\n  ${lit(v.name)}: { env: ${lit(v.env)}, value: ${v.value !== undefined ? lit(v.value) : 'null'} }`).join(',')}${p.vars.length ? '\n' : ''}}
 const PLAYWRIGHT_VERSION = ${lit(PLAYWRIGHT.node)}
@@ -539,8 +572,8 @@ page.on('requestfailed', (request) => {
   const e = requests.findLast((r) => r.request === request)
   if (e && e.status === undefined) e.failed = request.failure()?.errorText ?? 'failed'
 })
-/** Variables, and values captured so far, by name. */
-const values = readVariables()
+/** Variables, generated values, and values captured so far, by name. */
+const values = { ...readVariables(), ...generateValues() }
 let currentStep = 0
 /** How long the current step waits for its element, and a check for its text. */
 let actionTimeout = ACTION_TIMEOUT
@@ -948,9 +981,23 @@ function readVariables() {
     if (set !== null) v[name] = set
   }
   for (const name of Object.keys(options.vars)) {
-    if (!Object.hasOwn(VARIABLES, name)) console.error(\`--var \${name} has no effect: no step uses {{\${name}}} before a capture gives it a value.\`)
+    if (Object.hasOwn(GENERATED, name)) console.error(\`--var \${name} has no effect: {{\${name}}} is made up for each run.\`)
+    else if (!Object.hasOwn(VARIABLES, name)) console.error(\`--var \${name} has no effect: no step uses {{\${name}}} before a capture gives it a value.\`)
   }
   return Object.assign(v, options.vars)
+}
+
+/** A new value for each generated name, made as Retora makes them, and printed so the run can be followed up. */
+function generateValues() {
+  const now = new Date().toISOString().replace(/\\.\\d+Z$/, 'Z')
+  const pick = (chars, n) => Array.from({ length: n }, () => chars[randomInt(chars.length)]).join('')
+  const made = {}
+  for (const [name, kind] of Object.entries(GENERATED)) {
+    made[name] =
+      kind === 'now' ? now : kind === 'number' ? pick('123456789', 1) + pick('0123456789', 7) : \`retora-\${pick('abcdefghijklmnopqrstuvwxyz0123456789', 10)}@example.com\`
+    console.log(\`Generated {{\${name}}} = \${made[name]}\`)
+  }
+  return made
 }
 
 /** Playwright from where the script is, or from ~/.cache/retora, installing it there on first run. */
@@ -1035,6 +1082,8 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
+from random import SystemRandom
 
 try:
     from playwright.sync_api import Error as PlaywrightError
@@ -1050,6 +1099,8 @@ RECORDED_SITE = ${p.site ? lit(p.site) : 'None'}
 DEFAULT_BROWSER = ${lit(p.browser)}
 # Environment variables holding typed passwords.
 SECRETS = {${p.secrets.map((s) => `\n    ${lit(s.env)}: ${lit(s.field)},`).join('')}${p.secrets.length ? '\n' : ''}}
+# ${GENERATED_DOC}.
+GENERATED = {${p.generated.map((g) => `\n    ${lit(g.name)}: ${lit(g.kind)},`).join('')}${p.generated.length ? '\n' : ''}}
 # ${VARIABLES_DOC} (None: none). --var replaces both.
 VARIABLES = {${p.vars.map((v) => `\n    ${lit(v.name)}: (${lit(v.env)}, ${v.value !== undefined ? lit(v.value) : 'None'}),`).join('')}${p.vars.length ? '\n' : ''}}
 FAILURE_SCREENSHOT = ${lit(p.file.replace(/\.\w+$/, '') + '-failure.png')}
@@ -1065,7 +1116,7 @@ EXCLUDES_QUIET = 1.5  # seconds unwanted text must stay away
 
 page = None
 options = None
-values = {}  # variables, and values captured so far, by name
+values = {}  # variables, generated values, and values captured so far, by name
 current_step = 0
 # How long the current step waits for its element, and a check for its text, in seconds.
 action_timeout = ACTION_TIMEOUT
@@ -1089,6 +1140,7 @@ def main():
     options = parse_args()
     secrets = read_secrets()
     values.update(read_variables())
+    values.update(generate_values())
     with sync_playwright() as pw:
         if options.browser == "chromium":
             if subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"]).returncode != 0:
@@ -1578,10 +1630,32 @@ def read_variables():
         if val is not None:
             found[name] = val
     for name in options.vars:
-        if name not in VARIABLES:
+        if name in GENERATED:
+            print(f"--var {name} has no effect: {{{{{name}}}}} is made up for each run.", file=sys.stderr)
+        elif name not in VARIABLES:
             print(f"--var {name} has no effect: no step uses {{{{{name}}}}} before a capture gives it a value.", file=sys.stderr)
     found.update(options.vars)
     return found
+
+
+def generate_values():
+    """A new value for each generated name, made as Retora makes them, and printed so the run can be followed up."""
+    rng = SystemRandom()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def pick(chars, n):
+        return "".join(rng.choice(chars) for _ in range(n))
+
+    made = {}
+    for name, kind in GENERATED.items():
+        if kind == "now":
+            made[name] = now
+        elif kind == "number":
+            made[name] = pick("123456789", 1) + pick("0123456789", 7)
+        else:
+            made[name] = "retora-" + pick("abcdefghijklmnopqrstuvwxyz0123456789", 10) + "@example.com"
+        print(f"Generated {{{{{name}}}}} = {made[name]}", flush=True)
+    return made
 
 ${
   p.files.length
@@ -1647,6 +1721,9 @@ const string ScrollTo = """
 // Environment variables holding typed passwords.
 var secretFields = new Dictionary<string, string>
 {${p.secrets.map((s) => `\n    [${lit(s.env)}] = ${lit(s.field)},`).join('')}${p.secrets.length ? '\n' : ''}};
+// ${GENERATED_DOC}.
+var generated = new Dictionary<string, string>
+{${p.generated.map((g) => `\n    [${lit(g.name)}] = ${lit(g.kind)},`).join('')}${p.generated.length ? '\n' : ''}};
 // ${VARIABLES_DOC} (null: none). --var replaces both.
 var variables = new Dictionary<string, (string Env, string? Value)>
 {${p.vars.map((v) => `\n    [${lit(v.name)}] = (${lit(v.env)}, ${v.value !== undefined ? lit(v.value) : 'null'}),`).join('')}${p.vars.length ? '\n' : ''}};
@@ -1769,7 +1846,7 @@ page.RequestFailed += (_, request) =>
         if (e is not null && e.Status is null) e.Failed = request.Failure ?? "failed";
     }
 };
-// Variables, and values captured so far, by name. A variable comes from --var, its environment variable, or the recorded site.
+// Variables, generated values, and values captured so far, by name. A variable comes from --var, its environment variable, or the recorded site.
 var values = new Dictionary<string, string>();
 foreach (var (varName, (envName, recorded)) in variables)
 {
@@ -1778,8 +1855,21 @@ foreach (var (varName, (envName, recorded)) in variables)
 }
 foreach (var (varName, flagValue) in varFlags)
 {
-    if (!variables.ContainsKey(varName)) Console.Error.WriteLine($"--var {varName} has no effect: no step uses {{{{{varName}}}}} before a capture gives it a value.");
+    if (generated.ContainsKey(varName)) Console.Error.WriteLine($"--var {varName} has no effect: {{{{{varName}}}}} is made up for each run.");
+    else if (!variables.ContainsKey(varName)) Console.Error.WriteLine($"--var {varName} has no effect: no step uses {{{{{varName}}}}} before a capture gives it a value.");
     values[varName] = flagValue;
+}
+// A new value for each generated name, made as Retora makes them, and printed so the run can be followed up.
+var startedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+foreach (var (genName, genKind) in generated)
+{
+    values[genName] = genKind switch
+    {
+        "now" => startedUtc,
+        "number" => PickRandom("123456789", 1) + PickRandom("0123456789", 7),
+        _ => $"retora-{PickRandom("abcdefghijklmnopqrstuvwxyz0123456789", 10)}@example.com",
+    };
+    Console.WriteLine($"Generated {{{{{genName}}}}} = {values[genName]}");
 }
 var currentStep = 0;
 // How long the current step waits for its element, and a check for its text.
@@ -1835,6 +1925,14 @@ void Step(int n, string title, int? wait = null)
 string Value(string name) => values.TryGetValue(name, out var v)
     ? v
     : throw new Exception($"{{{{{name}}}}} has no value: it isn’t a suite variable or captured before this step. Set it with --var {name}=…");
+
+// n characters picked at random from chars, for a generated value.
+static string PickRandom(string chars, int n)
+{
+    var picked = new char[n];
+    for (var k = 0; k < n; k++) picked[k] = chars[System.Security.Cryptography.RandomNumberGenerator.GetInt32(chars.Length)];
+    return new string(picked);
+}
 
 // An address on the site under test: the recorded site, or --base-url.
 string Site(string path) => (baseUrl ?? recordedSite) + path;

@@ -3,7 +3,8 @@
  * first value (first column of the first row) to match, say `select status from orders where id = {{orderId}}`
  * returning `paid`. Captured values are sent as parameters, never pasted into the SQL.
  */
-import { referencedNames, TOKEN, type Match, type Vars } from './checks'
+import { referencedNames, TOKEN, WHOLE_LITERAL, type Match, type Vars } from './checks'
+import { generateValues, type GeneratedValue } from './generated'
 import type { DbConfig, QueryResult, Step } from './types'
 
 export type QueryStep = Extract<Step, { type: 'query' }>
@@ -106,9 +107,6 @@ const STRING_PREFIX: Record<SqlDialect, RegExp> = {
   // A character set may stand apart from its string: _utf8mb4 'abc'.
   mysql: /(^|[^\w$])(n|b|x|_[a-z0-9]+\s*)$/i
 }
-
-/** A string literal that is just one captured value, '{{name}}': sent as that value. */
-const WHOLE_LITERAL = /^'\{\{\s*([A-Za-z_][\w-]*)\s*\}\}'$/
 
 /**
  * The captured values a query uses, and any it can't: a `{{name}}` inside a longer string or a quoted
@@ -216,3 +214,16 @@ export function namesUsed(step: Step, dialect?: SqlDialect): string[] {
   if (step.type === 'fill') return step.secret ? [] : referencedNames(step.value)
   return step.type === 'query' ? queryStepNames(step, dialect) : []
 }
+
+/**
+ * The generated values a run of `steps` uses (see generated.ts), each made once as the run starts: for typed text
+ * (not a typed password), checks and database checks. `variables`: the suite's variable names, which win over a
+ * generated name.
+ */
+export const generatedForRun = (steps: Step[], variables: Iterable<string>, dialect?: SqlDialect, now?: Date): GeneratedValue[] =>
+  generateValues(
+    steps.map((s) => namesUsed(s, dialect)),
+    steps.map((s) => (s.type === 'capture' ? s.name : undefined)),
+    variables,
+    now
+  )

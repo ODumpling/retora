@@ -295,6 +295,45 @@ describe('exported scripts', () => {
     expect(script).toContain('//   RETORA_VAR_TOTAL  {{total}}, not a suite variable: no value')
   })
 
+  it.each(LANGS)('makes up generated values as the %s script starts, and lists them in the header', (lang) => {
+    const script = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'fill', selector: '#email', value: '{{random.email}} {{random.number.b}}' },
+        { type: 'check', selector: '#who', expected: '{{random.email}} at {{now}}', match: 'contains' }
+      ]),
+      lang
+    )
+    const c = lang === 'python' ? '#' : '//'
+    expect(script).toContain(`${c} Values made up for each run, as Retora makes them; the script prints them as it starts:`)
+    expect(script).toContain(`${c}   {{random.email}}     a new email address at example.com`)
+    expect(script).toContain(`${c}   {{random.number.b}}  a new number of 8 digits`)
+    expect(script).toContain(`${c}   {{now}}              the time the run starts, in UTC (ISO 8601)`)
+    const table = {
+      node: ["'random.email': 'email'", "'random.number.b': 'number'", "'now': 'now'"].map((s) => s.replace(/'/g, '"')),
+      python: ['"random.email": "email",', '"random.number.b": "number",', '"now": "now",'],
+      dotnet: ['["random.email"] = "email",', '["random.number.b"] = "number",', '["now"] = "now",']
+    }[lang]
+    for (const row of table) expect(script).toContain(row)
+    // generated, not read from RETORA_VAR_*
+    expect(script).not.toContain('RETORA_VAR_RANDOM')
+    expect(script).not.toContain('RETORA_VAR_NOW')
+    expect(script).toMatch(/[vV]alue\("random\.email"\)/)
+  })
+
+  it('reads {{now}} from a suite variable of that name instead of making it up', () => {
+    const script = exportScript(
+      testCase([
+        { type: 'navigate', url: 'https://shop.example/' },
+        { type: 'fill', selector: '#when', value: '{{now}}' }
+      ]),
+      'node',
+      { suite: { name: 'Shop', environments: [], variables: [{ id: 'v', name: 'now', value: 'yesterday', byEnv: {} }] } }
+    )
+    expect(script).toContain('//   RETORA_VAR_NOW  {{now}}, “yesterday” on the recorded site')
+    expect(script).not.toContain('Values made up for each run')
+  })
+
   it('keeps a password’s environment variable apart from the suite variables’', () => {
     const script = exportScript(
       testCase([
@@ -496,6 +535,40 @@ describe('exported Node.js script', () => {
     expect(r.code).toBe(1)
     expect(r.err).toContain('Failed at step 2: {{who}} has no value: it isn’t a suite variable or captured before this step. Set it with --var who=…')
     expect(await run(unknown, ['--var', 'who=Di'])).toMatchObject({ code: 0, err: '' })
+  })
+
+  it('types values it makes up for each run, which a later check uses, and prints them', async () => {
+    const typed = 'Ada {{random.email}} #{{random.number}} at {{now}}'
+    const file = await save(
+      testCase(
+        [
+          { type: 'navigate', url: site.url },
+          { type: 'fill', selector: 'input[name=customer]', value: typed },
+          { type: 'check', selector: 'input[name=customer]', expected: typed, match: 'equals' },
+          { type: 'click', selector: 'button[type=submit]', text: 'Place order' }
+        ],
+        { name: 'Sign up' }
+      )
+    )
+    const made = async (): Promise<Record<string, string>> => {
+      const r = await run(file, [])
+      expect(r).toMatchObject({ code: 0, err: '' })
+      const values = Object.fromEntries([...r.out.matchAll(/^Generated \{\{(\S+)\}\} = (.*)$/gm)].map((m) => [m[1], m[2]]))
+      expect(Object.keys(values)).toEqual(['random.email', 'random.number', 'now'])
+      expect(values['random.email']).toMatch(/^retora-[a-z0-9]{10}@example\.com$/)
+      expect(values['random.number']).toMatch(/^[1-9]\d{7}$/)
+      expect(values.now).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)
+      // printed before the steps, so a failing run's values show too
+      expect(r.out.indexOf('Generated {{now}}')).toBeLessThan(r.out.indexOf('  1. '))
+      expect(new URLSearchParams(site.orders.at(-1)).get('customer')).toBe(`Ada ${values['random.email']} #${values['random.number']} at ${values.now}`)
+      return values
+    }
+    const first = await made()
+    const second = await made()
+    expect(second['random.email']).not.toBe(first['random.email'])
+    // --var can't set one
+    expect(await run(file, ['--var', 'random.email=a@b'])).toMatchObject({ code: 0, err: '--var random.email has no effect: {{random.email}} is made up for each run.\n' })
+    expect(site.orders.at(-1)).not.toContain('a%40b')
   })
 
   it('passes when the page meets its checks, following the captured value', async () => {

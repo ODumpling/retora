@@ -27,8 +27,8 @@ beforeEach(async () => {
 afterEach(() => rm(dir, { recursive: true, force: true }))
 
 it('renames a test and keeps the rest', async () => {
-  expect(await store.renameTest(test.id, '  Checkout with saved card ')).toEqual({ ...test, name: 'Checkout with saved card', templates: 2 })
-  expect(await store.listTests()).toEqual([{ ...test, name: 'Checkout with saved card', templates: 2 }])
+  expect(await store.renameTest(test.id, '  Checkout with saved card ')).toEqual({ ...test, name: 'Checkout with saved card', templates: 3 })
+  expect(await store.listTests()).toEqual([{ ...test, name: 'Checkout with saved card', templates: 3 }])
 })
 
 it('rejects an empty name', async () => {

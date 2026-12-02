@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { Braces, Ellipsis, Eye, Globe, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { passedOnRetry, stepList } from '../../../shared/steps'
+import { generatedSummary } from '../../../shared/generated'
 import { MAX_PARALLEL, type ReplayResult, type ReportSummary, type SuiteVariable, type TestCase, type TestEnvironment, type TestSuite } from '../../../shared/types'
 import { foundBySummary, selectorUpdates } from '../../../shared/locators'
 import {
@@ -286,6 +287,7 @@ export function TestsView(props: {
                 ? `${'retried' in r && r.retried?.length ? ` after retrying ${stepList(r.retried)}` : ''}${'checks' in r && r.checks ? ` · ${r.checks.passed} of ${r.checks.total} checks met` : ''}`
                 : `${'failedStepIndex' in r && r.failedStepIndex !== undefined ? ` at step ${r.failedStepIndex + 1}${r.retried?.includes(r.failedStepIndex) ? ' after a retry' : ''}` : ''}: ${r.error}${'retried' in r ? passedOnRetry(r.retried, r.failedStepIndex) : ''}`}
               {'foundBy' in r && r.foundBy?.length ? ` · ${foundBySummary(r.foundBy)}.` : ''}
+              {'generated' in r && r.generated?.length ? ` · Generated ${generatedSummary(r.generated)}.` : ''}
               {'foundBy' in r && selectorUpdates(r).length > 0 && (
                 <Button
                   variant="link"

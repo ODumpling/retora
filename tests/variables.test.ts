@@ -90,7 +90,7 @@ describe('tests saved before suite variables', () => {
       await mkdir(join(dir, 'tests'), { recursive: true })
       await writeFile(join(dir, 'tests', 'old.json'), JSON.stringify(legacy))
       const read = await store.getTest('old')
-      expect(read.templates).toBe(2)
+      expect(read.templates).toBe(3)
       expect(read.steps.map((s) => ('value' in s ? s.value : 'expected' in s ? s.expected : ''))).toEqual([
         '',
         'Dear \\{{first_name}}',

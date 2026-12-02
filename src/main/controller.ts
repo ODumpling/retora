@@ -14,10 +14,12 @@ import {
   TEXT_MATCHES,
   textMatches,
   unknownNamesText,
+  unknownRandomText,
   type Vars
 } from '../shared/checks'
+import { generatedKind, isUnknownRandom } from '../shared/generated'
 import { cleanBoxPoint, DEFAULT_CHECK_WAIT_MS, MAX_WAIT_MS, runsInTab, stepList } from '../shared/steps'
-import { namesUsed, queryNames, quotedNamesProblem, queryStepNames, type SqlDialect } from '../shared/queries'
+import { generatedForRun, namesUsed, queryNames, quotedNamesProblem, queryStepNames, type SqlDialect } from '../shared/queries'
 import { isCriterion, isUnmet, isValidStatus, isValidUrlPattern, judgeRequest, normalizeMethod, normalizeUrlPattern, requestMatches, windowStart } from '../shared/requests'
 import type {
   BrowserKind,
@@ -694,6 +696,9 @@ export class Controller {
     vars: Vars
   ): Promise<ReplayResult> {
     const id = test.id
+    // Made once as the run starts, so a check later in the run sees the value typed earlier.
+    const generated = generatedForRun(test.steps, Object.keys(vars), test.capture.database?.kind)
+    const made = (): Pick<ReplayResult, 'generated'> => (generated.length ? { generated } : {})
     let handle: BrowserHandle | undefined
     let network: NetworkCapture | undefined
     let consoleErrors: ConsoleCapture | undefined
@@ -725,6 +730,7 @@ export class Controller {
         browser: test.browser,
         startUrl: test.startUrl,
         environment: environment && { name: environment.name, baseUrl: environment.baseUrl },
+        generated,
         ...o,
         steps: test.steps.map((s, i) => {
           const step = withOutcome({ ...s, at: startedAt[i] ?? 0, ...(foundBy[i] ? { foundBy: foundBy[i].locator } : {}) }, outcomes[i])
@@ -768,7 +774,7 @@ export class Controller {
       })
       await replay(tabs, test.steps, {
         retryFailedSteps,
-        vars,
+        vars: { ...Object.fromEntries(generated.map((g) => [g.name, g.value])), ...vars },
         consoleErrors,
         onTab: (index, session) => {
           tab = { index, session }
@@ -793,7 +799,7 @@ export class Controller {
         }
       })
       logged = consoleErrors?.errors
-      const passed: ReplayResult = { ok: true, ...(totalChecks ? { checks: checks() } : {}), ...retried(), ...fallbacksUsed() }
+      const passed: ReplayResult = { ok: true, ...(totalChecks ? { checks: checks() } : {}), ...retried(), ...fallbacksUsed(), ...made() }
       if (!retries.size) return passed
       // The replay passed; a report that can't be saved doesn't fail it.
       const reportId = await report({ qaNote: `Automated replay${against} passed after retrying ${stepList([...retries.keys()])}.`, passed: true })
@@ -818,7 +824,7 @@ export class Controller {
       })
         .then(async (r) => (await this.store.saveReport(r), r.id))
         .catch(() => undefined)
-      return { ok: false, error, failedStepIndex, ...retried(), ...(reportId ? { reportId } : {}), ...(totalChecks ? { checks: checks() } : {}), ...fallbacksUsed() }
+      return { ok: false, error, failedStepIndex, ...retried(), ...(reportId ? { reportId } : {}), ...(totalChecks ? { checks: checks() } : {}), ...fallbacksUsed(), ...made() }
     } finally {
       await handle?.close()
     }
@@ -876,6 +882,7 @@ export class Controller {
     browser: BrowserKind
     startUrl: string
     environment?: Report['environment']
+    generated?: Report['generated']
     qaNote: string
     steps: Step[]
     failedStepIndex?: number
@@ -906,6 +913,7 @@ export class Controller {
       browser: o.browser,
       startUrl: o.startUrl,
       ...(o.environment ? { environment: o.environment } : {}),
+      ...(o.generated?.length ? { generated: o.generated } : {}),
       qaNote: o.qaNote,
       steps: o.steps.map((s) => {
         if (s.type === 'fill' && s.secret) return { ...s, value: '••••••' }
@@ -1021,9 +1029,11 @@ export function validateEdit(
     }
     const wait = stepWait(raw.waitMs, n)
     const fallbacks = located(raw)
-    /** Throws if the step uses a `{{name}}` that's neither a suite variable nor captured before it. */
+    /** Throws if the step uses a `{{name}}` that's neither a suite variable, captured before it, nor generated. */
     const requireKnown = (names: string[], verb: 'types' | 'checks'): void => {
-      const missing = names.filter((v) => !captured.has(v) && !variables.includes(v))
+      const random = names.filter(isUnknownRandom)
+      if (random.length) throw new Error(`Step ${n}: ${unknownRandomText(random)}`)
+      const missing = names.filter((v) => !captured.has(v) && !variables.includes(v) && !generatedKind(v))
       if (missing.length) {
         const what = missing.length === 1 ? 'which isn’t a suite variable or captured before it' : 'which aren’t suite variables or captured before it'
         const literally = verb === 'types' ? ` To type it as it is, write \\{{${missing[0]}}}.` : ''

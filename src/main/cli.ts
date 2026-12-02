@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { foundBySummary } from '../shared/locators'
+import { generatedSummary } from '../shared/generated'
 import { findPlace, placePath, type FoundPlace } from '../shared/places'
 import { passedOnRetry, stepList } from '../shared/steps'
 import type { ReplayResult, TestCase, TestEnvironment, TestSuite } from '../shared/types'
@@ -275,6 +276,8 @@ export async function runCli(cmd: CliCommand, deps: CliDeps): Promise<number> {
     deps.out(message)
     // Which steps' selectors missed, so they can be updated.
     if (result.foundBy?.length) deps.out(`${foundBySummary(result.foundBy)}.`)
+    // So a run's account can be found, or a failure followed up.
+    if (result.generated?.length) deps.out(`Generated ${generatedSummary(result.generated)}.`)
     if (report) deps.out(`Report: ${report}`)
     else if (!result.ok) deps.err('Its report could not be saved.')
     run({ result, message, ...(report ? { report } : {}) })
